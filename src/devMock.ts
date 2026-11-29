@@ -267,6 +267,7 @@ const state = (): AppState => ({
   appliedAt: 0,
   deployedFiles: 42,
   unmanaged: [],
+  overwrite: [],
   gameUpdated: false,
   dllConflicts: [],
   nexusUser: null,

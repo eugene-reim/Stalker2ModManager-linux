@@ -257,6 +257,7 @@ export interface AppState {
   appliedAt: number;
   deployedFiles: number;
   unmanaged: string[];
+  overwrite: string[];
   gameUpdated: boolean;
   dllConflicts: DllConflict[];
   nexusUser: NexusUser | null;

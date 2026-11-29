@@ -574,20 +574,34 @@ export function ModsPage() {
           <Banner
             tone="accent"
             action={
-              <Button
-                size="sm"
-                onClick={async () => {
-                  const r = await run(() => api.importUnmanaged(state.unmanaged), { busy: t("Übernehme Dateien …") });
-                  if (r) {
-                    setState(r.state);
-                    r.errors.forEach((e) => toast("error", e));
-                    if (r.added.length)
-                      toast("success", t("{n} Mod(s) übernommen. Zum Aktivieren „Anwenden“ klicken.", { n: r.added.length }));
-                  }
-                }}
-              >
-                {t("In S2MM übernehmen")}
-              </Button>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    const r = await run(() => api.overwriteImport(state.unmanaged), { busy: t("Übernehme Dateien …") });
+                    if (r) {
+                      setState(r);
+                      toast("success", t("Dateien in Overwrite verschoben."));
+                    }
+                  }}
+                >
+                  {t("In Overwrite")}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    const r = await run(() => api.importUnmanaged(state.unmanaged), { busy: t("Übernehme Dateien …") });
+                    if (r) {
+                      setState(r.state);
+                      r.errors.forEach((e) => toast("error", e));
+                      if (r.added.length)
+                        toast("success", t("{n} Mod(s) übernommen. Zum Aktivieren „Anwenden“ klicken.", { n: r.added.length }));
+                    }
+                  }}
+                >
+                  {t("In S2MM übernehmen")}
+                </Button>
+              </div>
             }
           >
             {t(

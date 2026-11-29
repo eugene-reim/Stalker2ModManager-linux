@@ -43,6 +43,7 @@ pub struct Paths {
     pub mods: PathBuf,
     pub downloads: PathBuf,
     pub backups: PathBuf,
+    pub overwrite: PathBuf,
     pub state: PathBuf,
     pub deployment: PathBuf,
 }
@@ -53,6 +54,7 @@ impl Paths {
             mods: data.join("mods"),
             downloads: data.join("downloads"),
             backups: data.join("backups"),
+            overwrite: data.join("overwrite"),
             state: data.join("state.json"),
             deployment: data.join("deployment.json"),
             data,
@@ -159,6 +161,42 @@ impl Core {
             .unwrap_or_else(|| self.paths.mods.clone())
     }
 
+    fn overwrite_dir(&self) -> PathBuf {
+        self.paths.overwrite.clone()
+    }
+
+    fn overwrite_files(&self) -> Vec<String> {
+        let root = self.overwrite_dir();
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| crate::util::rel_path(&root, e.path()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn clear_overwrite(&self) -> Result<()> {
+        let root = self.overwrite_dir();
+        if !root.is_dir() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path)?;
+            } else {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     fn refresh_live_map(&mut self) -> Result<()> {
         let Some(id) = self.tool_mod(self.db.settings.livemap_mod_id.as_ref(), "s2mm live-map").mod_id else { return Ok(()) };
         let Some(entry) = self.db.find_mod(&id) else { return Ok(()) };
@@ -254,6 +292,7 @@ impl Core {
             applied_at: self.deployment.applied_at,
             deployed_files: self.deployment.files.len(),
             unmanaged,
+            overwrite: self.overwrite_files(),
             game_updated,
             nexus_user: self.nexus_user.clone(),
             nexus_enabled: nexus::ENABLED,
@@ -347,6 +386,8 @@ struct StateView {
     applied_at: u64,
     deployed_files: usize,
     unmanaged: Vec<String>,
+    /// Files captured in the Overwrite layer, relative to `<data>/overwrite`.
+    overwrite: Vec<String>,
     game_updated: bool,
     nexus_user: Option<NexusUser>,
     nexus_enabled: bool,
@@ -1377,6 +1418,117 @@ fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<Strin
     Ok(id)
 }
 
+fn overwrite_relative(path: &str) -> String {
+    path.replace('\\', "/").trim_start_matches('/').to_string()
+}
+
+fn overwrite_mod_logical(path: &str) -> String {
+    let p = overwrite_relative(path);
+    for prefix in [
+        "Stalker2/Content/Paks/~mods/",
+        "Stalker2/Mods/",
+        "Stalker2/Binaries/Win64/",
+        "Stalker2/",
+        "~mods/",
+    ] {
+        if let Some(rest) = p.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    p
+}
+
+fn overwrite_import_impl(c: &mut Core, paths: &[String]) -> Result<usize> {
+    let g = c.require_game()?;
+    let root = c.overwrite_dir();
+    let mut n = 0;
+    for path in paths {
+        let rel = overwrite_relative(path);
+        if rel.is_empty() {
+            continue;
+        }
+        let src = g.abs(&rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = root.join(&rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&src, &dst)?;
+        std::fs::remove_file(&src)?;
+        n += 1;
+    }
+    if n > 0 {
+        c.save()?;
+    }
+    Ok(n)
+}
+
+fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result<usize> {
+    let g = c.require_game()?;
+    let library = c.mods_dir();
+    let prio = c.db.profile().mods.iter().position(|m| m.id == mod_id).map(|i| i + 1).unwrap_or(1);
+    let (planned, _) = plan::plan_mod(&c.db, &g, &library, mod_id, prio);
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for f in planned {
+        by_name.entry(target_basename(&f.target)).or_insert(f.logical);
+    }
+    let files = c.overwrite_files();
+    let mut n = 0;
+    for rel in files {
+        if let Some(only) = only {
+            if !rel.eq_ignore_ascii_case(only) {
+                continue;
+            }
+        }
+        let src = c.overwrite_dir().join(&rel);
+        if !src.is_file() {
+            continue;
+        }
+        let logical = by_name.get(&target_basename(&rel)).cloned().unwrap_or_else(|| overwrite_mod_logical(&rel));
+        let dst = plan::mod_files_dir(&library, mod_id).join(&logical);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = dst.with_extension("overwrite.tmp");
+        std::fs::copy(&src, &tmp)?;
+        std::fs::rename(&tmp, &dst)?;
+        let _ = std::fs::remove_file(&src);
+        n += 1;
+    }
+    if n > 0 {
+        if let Some(entry) = c.db.find_mod_mut(mod_id) {
+            entry.updated_at = now();
+        }
+        c.save()?;
+    }
+    Ok(n)
+}
+
+fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!(tr!("Name darf nicht leer sein", "Name must not be empty", "Имя не может быть пустым"));
+    }
+    let files = c.overwrite_files();
+    if files.is_empty() {
+        bail!(tr!("Overwrite ist leer", "Overwrite is empty", "Overwrite пуст"));
+    }
+    let library = c.mods_dir();
+    let entry = install::stage(
+        &library,
+        &c.overwrite_dir(),
+        InstallMeta { name: Some(name.to_string()), ..Default::default() },
+        None,
+    )?;
+    let id = entry.id.clone();
+    c.clear_overwrite()?;
+    c.insert_mod(entry, true);
+    c.save()?;
+    Ok(id)
+}
+
 /// A tool can drop a new pak into ~mods. Match it against the enabled mods:
 /// - if a generated/duplicate entry with that pak name already exists, update its
 ///   library file and attach it to the base mod;
@@ -1391,6 +1543,7 @@ fn adopt_unmanaged_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
         id: String,
         name: String,
         generated: bool,
+        generated_from: Option<String>,
         logical: String,
     }
     let mut owners: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
@@ -1402,6 +1555,7 @@ fn adopt_unmanaged_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
                 id: pm.id.clone(),
                 name: entry.name.clone(),
                 generated: entry.generated_from.is_some(),
+                generated_from: entry.generated_from.clone(),
                 logical: f.logical,
             });
         }
@@ -1426,7 +1580,7 @@ fn adopt_unmanaged_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
             .filter(|c| Some(&c.id) != patch.map(|p| &p.id) && !c.generated)
             .find(|c| !looks_generated_name(&c.name))
             .or_else(|| candidates.iter().find(|c| Some(&c.id) != patch.map(|p| &p.id) && !c.generated));
-        if let (Some(patch), Some(base)) = (patch, base) {
+        if let Some(patch) = patch {
             let abs = g.abs(&path);
             let src = plan::mod_files_dir(library, &patch.id).join(&patch.logical);
             if let Some(parent) = src.parent() {
@@ -1438,7 +1592,9 @@ fn adopt_unmanaged_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
             if let Some(entry) = c.db.find_mod_mut(&patch.id) {
                 entry.updated_at = now();
             }
-            if attach_generated_impl(c, &patch.id, &base.id).is_ok() {
+            let attached = patch.generated_from.is_some()
+                || base.map(|b| attach_generated_impl(c, &patch.id, &b.id).is_ok()).unwrap_or(false);
+            if attached {
                 let _ = std::fs::remove_file(&abs);
                 adopted.push(name);
             }
@@ -1617,6 +1773,47 @@ async fn attach_generated(core: State<'_, AppCore>, generated_id: String, base_i
 async fn adopt_generated(core: State<'_, AppCore>, path: String, base_id: String) -> Res<StateView> {
     with_core(&core, move |c| {
         adopt_generated_impl(c, &path, &base_id)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn overwrite_list(core: State<'_, AppCore>) -> Res<Vec<String>> {
+    with_core(&core, |c| Ok(c.overwrite_files())).await
+}
+
+#[tauri::command]
+async fn overwrite_import(core: State<'_, AppCore>, paths: Vec<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        overwrite_import_impl(c, &paths)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn overwrite_sync(core: State<'_, AppCore>, mod_id: String, path: Option<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        overwrite_sync_impl(c, &mod_id, path.as_deref())?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn overwrite_create_mod(core: State<'_, AppCore>, name: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        overwrite_create_mod_impl(c, &name)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn overwrite_clear(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, |c| {
+        c.clear_overwrite()?;
         Ok(c.state_view())
     })
     .await
@@ -2826,7 +3023,7 @@ fn load_headless_core() -> Result<Core> {
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "mod" | "help" | "--help" | "-h")
     )
 }
 
@@ -2840,6 +3037,14 @@ fn cli_usage() {
            s2mm apply [--yes] [--json]\n\
            s2mm verify [--json]\n\
            s2mm doctor [--json]\n\
+           s2mm overwrite list\n\
+           s2mm overwrite import <game-relative path...>\n\
+           s2mm overwrite sync <mod-id> [--path <overwrite path>]\n\
+           s2mm overwrite create-mod <name>\n\
+           s2mm overwrite clear\n\
+           s2mm mod list\n\
+           s2mm mod enable <mod-id>\n\
+           s2mm mod disable <mod-id>\n\
          \n\
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
@@ -3126,6 +3331,86 @@ pub fn run_cli() -> Result<()> {
                 }
             });
         }
+        "overwrite" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let files = core.overwrite_files();
+                    json_or(json, serde_json::json!({ "files": files }), || {
+                        println!("{} file(s) in Overwrite", files.len());
+                        for f in files {
+                            println!("  {f}");
+                        }
+                    });
+                }
+                "import" => {
+                    let paths: Vec<String> = args.iter().skip(2).cloned().collect();
+                    if paths.is_empty() {
+                        bail!("usage: overwrite import <game-relative path...>");
+                    }
+                    let n = overwrite_import_impl(&mut core, &paths)?;
+                    println!("imported {n} file(s) into Overwrite");
+                }
+                "sync" => {
+                    let Some(mod_id) = args.get(2) else {
+                        bail!("usage: overwrite sync <mod-id> [--path <overwrite path>]");
+                    };
+                    let only = args.iter().position(|a| a == "--path").and_then(|i| args.get(i + 1)).cloned();
+                    let name = core.db.find_mod(mod_id).map(|m| m.name.clone()).unwrap_or_else(|| mod_id.clone());
+                    let n = overwrite_sync_impl(&mut core, mod_id, only.as_deref())?;
+                    println!("synced {n} file(s) into {name}");
+                }
+                "create-mod" => {
+                    let Some(name) = args.get(2) else {
+                        bail!("usage: overwrite create-mod <name>");
+                    };
+                    let id = overwrite_create_mod_impl(&mut core, name)?;
+                    println!("created mod {id} from Overwrite");
+                }
+                "clear" => {
+                    core.clear_overwrite()?;
+                    println!("Overwrite cleared");
+                }
+                _ => bail!("unknown overwrite command: {sub}"),
+            }
+        }
+        "mod" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let mut rows = Vec::new();
+                    for pm in &core.db.profile().mods {
+                        if let Some(entry) = core.db.find_mod(&pm.id) {
+                            rows.push(serde_json::json!({
+                                "id": entry.id,
+                                "name": entry.name,
+                                "enabled": pm.enabled,
+                            }));
+                        }
+                    }
+                    json_or(json, serde_json::json!({ "mods": rows }), || {
+                        for pm in &core.db.profile().mods {
+                            if let Some(entry) = core.db.find_mod(&pm.id) {
+                                println!("{} {:5} {}", if pm.enabled { "+" } else { "-" }, &entry.id[..entry.id.len().min(8)], entry.name);
+                            }
+                        }
+                    });
+                }
+                "enable" | "disable" => {
+                    let Some(id) = args.get(2) else {
+                        bail!("usage: mod enable|disable <mod-id>");
+                    };
+                    let enabled = sub == "enable";
+                    let Some(pm) = core.db.profile_mut().mods.iter_mut().find(|m| &m.id == id) else {
+                        bail!("mod not in active profile: {id}");
+                    };
+                    pm.enabled = enabled;
+                    core.save()?;
+                    println!("{} {}", if enabled { "enabled" } else { "disabled" }, id);
+                }
+                _ => bail!("unknown mod command: {sub}"),
+            }
+        }
         _ => cli_usage(),
     }
     Ok(())
@@ -3254,6 +3539,11 @@ pub fn run() {
             apply,
             attach_generated,
             adopt_generated,
+            overwrite_list,
+            overwrite_import,
+            overwrite_sync,
+            overwrite_create_mod,
+            overwrite_clear,
             purge,
             restore_vanilla,
             finish_first_run,

@@ -49,6 +49,13 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
       items: [
         { id: "mods", label: t("Mods"), icon: Layers, count: state?.mods.length },
         { id: "conflicts", label: t("Konflikte"), icon: Swords, count: conflictCount || undefined, tone: "text-accent" },
+        {
+          id: "overwrite",
+          label: t("Overwrite"),
+          icon: FolderOpen,
+          count: state?.overwrite.length || undefined,
+          tone: "text-accent",
+        },
         ...(state?.nexusEnabled
           ? [{ id: "downloads" as Page, label: t("Downloads"), icon: Download, count: running || undefined, tone: "text-accent" }]
           : []),

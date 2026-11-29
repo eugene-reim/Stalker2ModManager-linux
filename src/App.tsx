@@ -6,6 +6,7 @@ import { useStore } from "./store";
 import { BusyOverlay, DropOverlay, Sidebar, Toasts, TopBar } from "./components/Shell";
 import { ModsPage } from "./pages/ModsPage";
 import { ConflictsPage } from "./pages/ConflictsPage";
+import { OverwritePage } from "./pages/OverwritePage";
 import { TweaksPage } from "./pages/TweaksPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -107,6 +108,7 @@ export default function App() {
         <main className="min-h-0 flex-1">
           {page === "mods" && <ModsPage />}
           {page === "conflicts" && <ConflictsPage />}
+          {page === "overwrite" && <OverwritePage />}
           {page === "tweaks" && <TweaksPage />}
           {page === "keybinds" && <KeybindsPage />}
           {page === "mcm" && <McmPage />}

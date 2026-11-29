@@ -68,6 +68,11 @@ export const api = {
   apply: () => invoke<ApplyOutcome>("apply"),
   attachGenerated: (generatedId: string, baseId: string) => invoke<AppState>("attach_generated", { generatedId, baseId }),
   adoptGenerated: (path: string, baseId: string) => invoke<AppState>("adopt_generated", { path, baseId }),
+  overwriteList: () => invoke<string[]>("overwrite_list"),
+  overwriteImport: (paths: string[]) => invoke<AppState>("overwrite_import", { paths }),
+  overwriteSync: (modId: string, path?: string | null) => invoke<AppState>("overwrite_sync", { modId, path: path ?? null }),
+  overwriteCreateMod: (name: string) => invoke<AppState>("overwrite_create_mod", { name }),
+  overwriteClear: () => invoke<AppState>("overwrite_clear"),
   restoreVanilla: (options: { ue4ss: boolean; engineIni: boolean; foreignMods: boolean }) =>
     invoke<{ state: AppState; report: VanillaReport }>("restore_vanilla", { options }),
   finishFirstRun: () => invoke<AppState>("finish_first_run"),

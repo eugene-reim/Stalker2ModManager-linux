@@ -240,6 +240,27 @@ fn dump_real_plan() {
 }
 
 #[test]
+fn overwrite_paths_map_to_mod_logical_paths() {
+    assert_eq!(
+        crate::overwrite_mod_logical("Stalker2/Content/Paks/~mods/Foo.pak"),
+        "Foo.pak"
+    );
+    assert_eq!(
+        crate::overwrite_mod_logical("Stalker2/Content/Paks/~mods/S2MM/Foo.pak"),
+        "S2MM/Foo.pak"
+    );
+    assert_eq!(
+        crate::overwrite_mod_logical("Stalker2/Binaries/Win64/Foo.dll"),
+        "Foo.dll"
+    );
+    assert_eq!(crate::overwrite_mod_logical("~mods/Foo.pak"), "Foo.pak");
+    assert_eq!(
+        crate::overwrite_mod_logical("Stalker2/Content/Paks/~mods/Improving_Stashes_Loot_P.pak"),
+        "Improving_Stashes_Loot_P.pak"
+    );
+}
+
+#[test]
 fn generated_patch_uses_base_target() {
     let tmp = std::env::temp_dir().join(format!("s2mm-generated-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
