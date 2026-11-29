@@ -1,4 +1,4 @@
-import { t } from "./i18n";
+import { t, type MessageKey } from "./i18n";
 
 // Key name conversions between the browser, UE4SS (`Key.F5`), Unreal FKey names (`F5`,
 // `SpaceBar`, `NumPadOne`) and Windows virtual-key codes (`0x74`).
@@ -70,16 +70,33 @@ export function keyForStyle(code: string, source: string, style: string): string
 }
 
 const aliases: Record<string, string> = {
-  SPACEBAR: "SPACE", ENTER: "RETURN", INSERT: "INS", DELETE: "DEL", LEFT: "LEFTARROW", RIGHT: "RIGHTARROW",
-  UP: "UPARROW", DOWN: "DOWNARROW", HYPHEN: "OEMMINUS", EQUALS: "OEMPLUS", COMMA: "OEMCOMMA", PERIOD: "OEMPERIOD",
-  LEFTSHIFT: "LEFTSHIFT", ADD: "ADD",
+  SPACEBAR: "SPACE",
+  ENTER: "RETURN",
+  INSERT: "INS",
+  DELETE: "DEL",
+  LEFT: "LEFTARROW",
+  RIGHT: "RIGHTARROW",
+  UP: "UPARROW",
+  DOWN: "DOWNARROW",
+  HYPHEN: "OEMMINUS",
+  EQUALS: "OEMPLUS",
+  COMMA: "OEMCOMMA",
+  PERIOD: "OEMPERIOD",
+  LEFTSHIFT: "LEFTSHIFT",
+  ADD: "ADD",
 };
 
 /** Canonical form for conflict detection across styles. */
 export function canonicalKey(key: string): string {
   if (/^0x[0-9a-f]+$/i.test(key)) {
     const vk = parseInt(key, 16);
-    for (const code of [...Object.keys(special), ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((c) => `Key${c}`), ...[...Array(10).keys()].map((d) => `Digit${d}`), ...[...Array(24).keys()].map((i) => `F${i + 1}`), ...[...Array(10).keys()].map((d) => `Numpad${d}`)]) {
+    for (const code of [
+      ...Object.keys(special),
+      ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((c) => `Key${c}`),
+      ...[...Array(10).keys()].map((d) => `Digit${d}`),
+      ...[...Array(24).keys()].map((i) => `F${i + 1}`),
+      ...[...Array(10).keys()].map((d) => `Numpad${d}`),
+    ]) {
       const n = namesFor(code);
       if (n?.vk === vk) return canonicalKey(n.ue4ss);
     }
@@ -91,14 +108,37 @@ export function canonicalKey(key: string): string {
   return aliases[k] ?? k;
 }
 
-const labels: Record<string, string> = {
-  SPACE: "keys.space", RETURN: "keys.enter", ESCAPE: "keys.escape", BACKSPACE: "keys.backspace", INS: "keys.insert",
-  DEL: "keys.delete", HOME: "keys.home", END: "keys.end", PAGEUP: "keys.pageUp", PAGEDOWN: "keys.pageDown",
-  LEFTARROW: "keys.left", RIGHTARROW: "keys.right", UPARROW: "keys.up", DOWNARROW: "keys.down",
-  LEFTSHIFT: "keys.shiftLeft", TAB: "keys.tab", CAPSLOCK: "keys.capsLock", ZERO: "keys.digit.zero",
-  ONE: "keys.digit.one", TWO: "keys.digit.two", THREE: "keys.digit.three", FOUR: "keys.digit.four",
-  FIVE: "keys.digit.five", SIX: "keys.digit.six", SEVEN: "keys.digit.seven", EIGHT: "keys.digit.eight",
-  NINE: "keys.digit.nine", CONTROL: "keys.ctrl", SHIFT: "keys.shift", ALT: "keys.alt",
+const labels: Record<string, MessageKey> = {
+  SPACE: "keys.space",
+  RETURN: "keys.enter",
+  ESCAPE: "keys.escape",
+  BACKSPACE: "keys.backspace",
+  INS: "keys.insert",
+  DEL: "keys.delete",
+  HOME: "keys.home",
+  END: "keys.end",
+  PAGEUP: "keys.pageUp",
+  PAGEDOWN: "keys.pageDown",
+  LEFTARROW: "keys.left",
+  RIGHTARROW: "keys.right",
+  UPARROW: "keys.up",
+  DOWNARROW: "keys.down",
+  LEFTSHIFT: "keys.shiftLeft",
+  TAB: "keys.tab",
+  CAPSLOCK: "keys.capsLock",
+  ZERO: "keys.digit.zero",
+  ONE: "keys.digit.one",
+  TWO: "keys.digit.two",
+  THREE: "keys.digit.three",
+  FOUR: "keys.digit.four",
+  FIVE: "keys.digit.five",
+  SIX: "keys.digit.six",
+  SEVEN: "keys.digit.seven",
+  EIGHT: "keys.digit.eight",
+  NINE: "keys.digit.nine",
+  CONTROL: "keys.ctrl",
+  SHIFT: "keys.shift",
+  ALT: "keys.alt",
 };
 
 export function keyLabel(key: string): string {

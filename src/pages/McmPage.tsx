@@ -10,7 +10,7 @@ import { t, tp } from "../i18n";
 type Draft = Record<string, boolean | number | string>;
 
 function groupKey(l: SaveLeaf) {
-  return l.path.filter((p) => p !== "").join(" › ") || "mcm.group.general";
+  return l.path.filter((p) => p !== "").join(" › ") || t("mcm.group.general");
 }
 
 export function McmPage() {
@@ -192,8 +192,8 @@ export function McmPage() {
               <div className="mt-5 space-y-5">
                 {visible.map(([group, leaves]) => (
                   <section key={group}>
-                    <h2 className="mb-2 truncate text-sm font-medium text-accent" title={t(group)}>
-                      {t(group)}
+                    <h2 className="mb-2 truncate text-sm font-medium text-accent" title={group}>
+                      {group}
                     </h2>
                     <div className="divide-y divide-line rounded-lg border border-line bg-panel">
                       {leaves.map((l) => {
@@ -235,7 +235,7 @@ export function McmPage() {
                             {l.kind === "key" && (
                               <>
                                 <KeyChip k={String(v)} />
-                                <IconButton label={t("mcm.changeKey")} onClick={() => setKeyLeaf(l)}>
+                                <IconButton label={t("keys.changeKey")} onClick={() => setKeyLeaf(l)}>
                                   <Pencil size={14} />
                                 </IconButton>
                               </>
@@ -250,7 +250,7 @@ export function McmPage() {
             )}
 
             <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-line bg-bg/95 py-4 backdrop-blur">
-              <span className="text-xs text-muted">{dirty ? tp("mcm.unsaved", dirty) : t("mcm.allSaved")}</span>
+              <span className="text-xs text-muted">{dirty ? tp("common.state.unsavedChanges", dirty) : t("common.state.allSaved")}</span>
               <Button
                 variant="ghost"
                 size="sm"

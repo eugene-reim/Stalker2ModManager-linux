@@ -26,7 +26,11 @@ export function LiveMapPage() {
 
   useEffect(() => {
     let alive = true;
-    const poll = () => api.livemapStatus().then((s) => alive && setStatus(s)).catch(() => {});
+    const poll = () =>
+      api
+        .livemapStatus()
+        .then((s) => alive && setStatus(s))
+        .catch(() => {});
     poll();
     const timer = setInterval(poll, 1500);
     return () => {
@@ -46,20 +50,20 @@ export function LiveMapPage() {
   const ue4ssFailed = ue4ssLog?.state === "failed" && !live;
 
   const apply = async () => {
-    const r = await run(() => api.apply(), { busy: t("Mods werden angewendet …") });
+    const r = await run(() => api.apply(), { busy: t("common.state.applying") });
     if (r) setState(r.state);
   };
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-8 py-7">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("Live-Karte")}</h1>
+        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.liveMap")}</h1>
         <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-          {t("Zeigt deine Position im Spiel live auf")}{" "}
+          {t("livemap.intro.before")}{" "}
           <button className="text-accent hover:underline" onClick={() => run(() => api.openUrl("https://github.com/joric/stalker"))}>
-            {t("joric's interaktiver Stalker-2-Karte")}
+            {t("livemap.intro.link")}
           </button>
-          {t(". S2MM startet dafür einen lokalen Server (nur auf diesem PC erreichbar), der die Karte im Browser öffnet. Eine kleine UE4SS-Mod meldet die Position einmal pro Sekunde.")}
+          {t("livemap.intro.after")}
         </p>
 
         <Ue4ssSignatureWarning className="mt-6" />
@@ -67,21 +71,23 @@ export function LiveMapPage() {
           <div role="alert" className="mt-5 rounded-lg border border-danger/40 bg-danger-soft px-4 py-3">
             <div className="flex items-center gap-2 text-sm font-medium text-danger">
               <AlertTriangle size={17} className="shrink-0" />
-              {t("UE4SS konnte beim letzten Spielstart nicht starten.")}
+              {t("livemap.ue4ss.failed.title")}
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-text">{t("Ohne funktionierendes UE4SS laufen keine Lua-Mods und keine Live-Positionsdaten. Prüfe eine zur Spielversion passende UE4SS-Version und die Stalker-2-Konfiguration.")}</p>
-            {ue4ssLog.detail && <pre className="mt-3 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted">{ue4ssLog.detail}</pre>}
+            <p className="mt-2 text-xs leading-relaxed text-text">{t("livemap.ue4ss.failed.body")}</p>
+            {ue4ssLog.detail && (
+              <pre className="mt-3 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted">{ue4ssLog.detail}</pre>
+            )}
             {ue4ssLog.logPath && <p className="mt-2 break-all font-mono text-[10px] text-dim">{ue4ssLog.logPath}</p>}
           </div>
         )}
         <ol className="mt-6 divide-y divide-line rounded-lg border border-line bg-panel">
           <Step
             done={ue4ssReady && !ue4ssFailed}
-            title={t("UE4SS")}
+            title="UE4SS"
             action={
               ue4ss.modId ? (
                 <Toggle
-                  label={t("UE4SS aktiv")}
+                  label={t("settings.ue4ss.enabled")}
                   checked={ue4ss.enabled}
                   onChange={async (v) => {
                     const s = await run(() => api.setToolEnabled("ue4ss", v));
@@ -90,29 +96,36 @@ export function LiveMapPage() {
                 />
               ) : (
                 !ue4ssInGame && (
-                  <Button size="sm" icon={<Download size={14} />} onClick={async () => {
-                    const s = await run(() => api.ue4ssInstall(), { busy: t("UE4SS wird heruntergeladen …"), success: t("UE4SS installiert – zum Aktivieren „Anwenden“ klicken.") });
-                    if (s) setState(s);
-                  }}>
-                    {t("Installieren")}
+                  <Button
+                    size="sm"
+                    icon={<Download size={14} />}
+                    onClick={async () => {
+                      const s = await run(() => api.ue4ssInstall(), {
+                        busy: t("common.state.downloadingUe4ss"),
+                        success: t("settings.ue4ss.installedToast"),
+                      });
+                      if (s) setState(s);
+                    }}
+                  >
+                    {t("common.action.install")}
                   </Button>
                 )
               )
             }
           >
             {ue4ss.modId
-              ? t("Von S2MM verwaltet{v}.", { v: ue4ss.version ? ` (${ue4ss.version})` : "" })
+              ? t("livemap.ue4ss.managed", { v: ue4ss.version ? ` (${ue4ss.version})` : "" })
               : ue4ssInGame
-                ? t("Manuell installiert gefunden.")
-                : t("Lua-Scripting-Framework – wird von GitHub geladen, inklusive Stalker-2-Konfiguration.")}
+                ? t("livemap.ue4ss.manual")
+                : t("livemap.ue4ss.description")}
           </Step>
           <Step
             done={modReady}
-            title={t("S2MM-Live-Map-Mod")}
+            title={t("livemap.mod.title")}
             action={
               liveMapMod.modId ? (
                 <Toggle
-                  label={t("Live-Map-Mod aktiv")}
+                  label={t("livemap.mod.toggle")}
                   checked={liveMapMod.enabled}
                   onChange={async (v) => {
                     const s = await run(() => api.setToolEnabled("livemap", v));
@@ -120,35 +133,46 @@ export function LiveMapPage() {
                   }}
                 />
               ) : (
-                <Button size="sm" icon={<Download size={14} />} onClick={async () => {
-                  const s = await run(() => api.livemapInstallMod(), { success: t("Live-Map-Mod hinzugefügt.") });
-                  if (s) setState(s);
-                }}>
+                <Button
+                  size="sm"
+                  icon={<Download size={14} />}
+                  onClick={async () => {
+                    const s = await run(() => api.livemapInstallMod(), { success: t("livemap.mod.added") });
+                    if (s) setState(s);
+                  }}
+                >
                   {t("common.action.add")}
                 </Button>
               )
             }
           >
-            {t("Kleines Lua-Skript, das die Position nach")} <code className="font-mono">{"%LOCALAPPDATA%\\S2MM-Live\\live.json"}</code> {t("schreibt.")}
+            {t("livemap.mod.body.before")} <code className="font-mono">{"%LOCALAPPDATA%\\S2MM-Live\\live.json"}</code>{" "}
+            {t("livemap.mod.body.after")}
           </Step>
           <Step
             done={applied}
-            title={t("Im Spiel anwenden")}
-            action={state.pending && <Button size="sm" variant="primary" icon={<Upload size={14} />} onClick={apply}>{t("common.action.apply")}</Button>}
+            title={t("livemap.apply.title")}
+            action={
+              state.pending && (
+                <Button size="sm" variant="primary" icon={<Upload size={14} />} onClick={apply}>
+                  {t("common.action.apply")}
+                </Button>
+              )
+            }
           >
-            {t("Danach Stalker 2 (neu) starten.")}
+            {t("livemap.apply.hint")}
           </Step>
           <Step
             done={!!status?.running}
-            title={t("Karten-Server")}
+            title={t("livemap.server.title")}
             action={
               status?.running ? (
                 <div className="flex gap-2">
                   <Button size="sm" variant="primary" icon={<ExternalLink size={14} />} onClick={() => run(() => api.livemapStart(true))}>
-                    {t("Im Browser öffnen")}
+                    {t("livemap.server.open")}
                   </Button>
                   <Button size="sm" icon={<Square size={13} />} onClick={() => run(() => api.livemapStop()).then((s) => s && setStatus(s))}>
-                    {t("Stoppen")}
+                    {t("livemap.server.stop")}
                   </Button>
                 </div>
               ) : (
@@ -160,16 +184,16 @@ export function LiveMapPage() {
                     const s = await run(() => api.livemapStart(true));
                     if (s) {
                       setStatus(s);
-                      toast("info", t("Karte wird im Browser geöffnet. Der erste Start lädt die Kartendaten (ca. 50 MB)."));
+                      toast("info", t("livemap.server.opening"));
                     }
                   }}
                 >
-                  {t("Starten")}
+                  {t("livemap.server.start")}
                 </Button>
               )
             }
           >
-            {status?.url ? <span className="font-mono">{status.url}</span> : t("Port {port} (änderbar in den Einstellungen)", { port: state.settings.mapPort })}
+            {status?.url ? <span className="font-mono">{status.url}</span> : t("livemap.server.port", { port: state.settings.mapPort })}
           </Step>
         </ol>
 
@@ -178,18 +202,16 @@ export function LiveMapPage() {
           <div className="flex-1">
             <div className="flex items-center gap-2 text-sm font-medium">
               <span className={`h-2 w-2 rounded-full ${live ? "pulse-dot bg-ok" : "bg-dim"}`} />
-              {live ? t("Spiel verbunden") : pos?.ok ? t("Letzte Position vor {n} s", { n: pos.age }) : t("Noch keine Positionsdaten")}
+              {live ? t("livemap.status.connected") : pos?.ok ? t("livemap.status.last", { n: pos.age }) : t("livemap.status.none")}
             </div>
             {pos?.ok && (
               <div className="mt-1 font-mono text-xs text-muted">
-                X {Math.round(pos.x)} · Y {Math.round(pos.y)} · Z {Math.round(pos.z)} · {t("Blick")} {Math.round(pos.yaw)}°
+                X {Math.round(pos.x)} · Y {Math.round(pos.y)} · Z {Math.round(pos.z)} · {t("livemap.facing")} {Math.round(pos.yaw)}°
               </div>
             )}
           </div>
         </div>
-        <p className="mt-3 text-xs leading-relaxed text-dim">
-          {t("Kartendaten und -kacheln stammen von joric.github.io (Unlicense) und werden lokal zwischengespeichert. Im Browser lässt sich „Folgen“ ein- und ausschalten; Ziehen der Karte beendet das Folgen.")}
-        </p>
+        <p className="mt-3 text-xs leading-relaxed text-dim">{t("livemap.footer")}</p>
       </div>
     </div>
   );
