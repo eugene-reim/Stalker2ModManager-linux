@@ -264,6 +264,17 @@ try {
   );
   console.log("PASS right-click keeps the details panel closed; Open opens it");
 
+  await open("lang=en");
+  await clickNav("Settings");
+  const language = '[aria-haspopup="listbox"]';
+  await page.waitForSelector(language);
+  await page.click(language);
+  await page.waitForSelector('[role="listbox"]');
+  assert.equal(await page.$$eval('[role="option"]', (nodes) => nodes.length), 4, "language select should list four choices");
+  await page.evaluate(() => [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "Deutsch").click());
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent.trim() === "Einstellungen");
+  console.log("PASS custom select applies the chosen language");
+
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();

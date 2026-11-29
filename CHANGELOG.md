@@ -19,6 +19,18 @@ All notable changes to the Linux build of S2MM.
 - `check_updates` accepts an optional mod id, so the update check can target a
   single mod instead of the whole library.
 
+### Changed
+
+- Menus and dropdowns size themselves to their content instead of fixed
+  widths: the mod context menu, the profile switcher, the Run menu and every
+  form select.
+- One `Menu` component now powers the context menu, the profile switcher, the
+  Run menu and all selects; one `Select` component replaces every native
+  `<select>` (language, platform, launch method, Lutris game, MCM file,
+  Overwrite sync target, DLL injection name, mod config file), so dropdowns
+  follow the app palette instead of the GTK theme.
+- The Run menu lists external tools by name only.
+
 ## [0.3.1] — 2026-11-29
 
 ### Changed

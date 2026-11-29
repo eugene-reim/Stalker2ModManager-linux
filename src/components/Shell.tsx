@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -26,6 +26,7 @@ import {
 import { api } from "../api";
 import { useStore, type Page } from "../store";
 import { Button, confirmDialog, Input, Modal, platformLabel, profileName } from "./ui";
+import { Menu, type MenuItem } from "./Menu";
 import { t } from "../i18n";
 
 export function Logo() {
@@ -129,7 +130,8 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
 
 function ProfileMenu() {
   const { state, run, setState } = useStore();
-  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [dialog, setDialog] = useState<null | "new" | "rename">(null);
   const [name, setName] = useState("");
   const [copy, setCopy] = useState(true);
@@ -144,81 +146,83 @@ function ProfileMenu() {
     setDialog(null);
   };
 
+  const items: MenuItem[] = [
+    ...state.profiles.map((profile) => ({
+      key: profile.id,
+      label: profileName(profile.id, profile.name),
+      checked: profile.id === state.activeProfile,
+      icon: <span className={`h-1.5 w-1.5 rounded-full ${profile.id === state.activeProfile ? "bg-accent" : "bg-transparent"}`} />,
+      trailing: profile.id === "vanilla" ? <Lock size={13} aria-label={t("shell.profile.readOnly")} /> : undefined,
+      onSelect: async () => {
+        const s = await run(() => api.switchProfile(profile.id));
+        if (s) setState(s);
+      },
+    })),
+    {
+      key: "new",
+      label: t("shell.profile.new"),
+      icon: <Plus size={15} />,
+      separated: true,
+      onSelect: () => {
+        setName("");
+        setDialog("new");
+      },
+    },
+    {
+      key: "rename",
+      label: t("common.action.rename"),
+      icon: <Pencil size={15} />,
+      disabled: state.activeProfile === "vanilla",
+      onSelect: () => {
+        setName(profileName(active?.id, active?.name));
+        setDialog("rename");
+      },
+    },
+    {
+      key: "delete",
+      label: t("shell.profile.delete"),
+      icon: <Trash2 size={15} />,
+      disabled: state.activeProfile === "vanilla" || state.profiles.length < 3,
+      onSelect: async () => {
+        const ok = await confirmDialog(
+          t("shell.profile.deleteConfirm", { name: profileName(active?.id, active?.name) }),
+          t("common.action.delete"),
+        );
+        if (!ok) return;
+        const s = await run(() => api.deleteProfile(state.activeProfile));
+        if (s) setState(s);
+      },
+    },
+  ];
+
+  const openMenu = () => {
+    if (!trigger.current) return;
+    const box = trigger.current.getBoundingClientRect();
+    setAnchor({ x: box.left, y: box.bottom + 4 });
+  };
+
   return (
     <div className="relative">
       <button
-        onClick={() => setOpen((o) => !o)}
+        ref={trigger}
+        onClick={openMenu}
         className="flex h-9 items-center gap-2 rounded-md border border-line-strong bg-raised px-3 text-sm hover:bg-hover"
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={!!anchor}
       >
         <span className="label-caps text-[11px] text-dim">{t("shell.profile.title")}</span>
         <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
         <ChevronDown size={15} className="text-dim" />
       </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-          <div role="menu" className="absolute left-0 top-11 z-30 w-64 rounded-lg border border-line-strong bg-raised p-1.5 shadow-xl">
-            {state.profiles.map((p) => (
-              <button
-                key={p.id}
-                role="menuitemradio"
-                aria-checked={p.id === state.activeProfile}
-                onClick={async () => {
-                  setOpen(false);
-                  const s = await run(() => api.switchProfile(p.id));
-                  if (s) setState(s);
-                }}
-                className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-hover"
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${p.id === state.activeProfile ? "bg-accent" : "bg-transparent"}`} />
-                <span className="truncate">{profileName(p.id, p.name)}</span>
-                {p.id === "vanilla" && <Lock size={13} className="ml-auto text-dim" aria-label={t("shell.profile.readOnly")} />}
-              </button>
-            ))}
-            <div className="my-1.5 h-px bg-line" />
-            <MenuItem
-              icon={<Plus size={15} />}
-              onClick={() => {
-                setOpen(false);
-                setName("");
-                setDialog("new");
-              }}
-            >
-              {t("shell.profile.new")}
-            </MenuItem>
-            <MenuItem
-              icon={<Pencil size={15} />}
-              disabled={state.activeProfile === "vanilla"}
-              onClick={() => {
-                setOpen(false);
-                setName(profileName(active?.id, active?.name));
-                setDialog("rename");
-              }}
-            >
-              {t("common.action.rename")}
-            </MenuItem>
-            <MenuItem
-              icon={<Trash2 size={15} />}
-              disabled={state.activeProfile === "vanilla" || state.profiles.length < 3}
-              onClick={async () => {
-                setOpen(false);
-                if (
-                  !(await confirmDialog(
-                    t("shell.profile.deleteConfirm", { name: profileName(active?.id, active?.name) }),
-                    t("common.action.delete"),
-                  ))
-                )
-                  return;
-                const s = await run(() => api.deleteProfile(state.activeProfile));
-                if (s) setState(s);
-              }}
-            >
-              {t("shell.profile.delete")}
-            </MenuItem>
-          </div>
-        </>
+      {anchor && (
+        <Menu
+          x={anchor.x}
+          y={anchor.y}
+          items={items}
+          ignore={trigger.current}
+          returnFocus={trigger.current}
+          onClose={() => setAnchor(null)}
+        />
       )}
       {dialog && (
         <Modal
@@ -255,34 +259,10 @@ function ProfileMenu() {
   );
 }
 
-function MenuItem({
-  icon,
-  children,
-  onClick,
-  disabled,
-}: {
-  icon: React.ReactNode;
-  children: React.ReactNode;
-  onClick: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      role="menuitem"
-      disabled={disabled}
-      onClick={onClick}
-      title={typeof children === "string" ? children : undefined}
-      className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-muted hover:bg-hover hover:text-text disabled:opacity-40"
-    >
-      <span className="shrink-0">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-    </button>
-  );
-}
-
 export function TopBar() {
   const { state, run, setState, refresh } = useStore();
-  const [runMenu, setRunMenu] = useState(false);
+  const runTrigger = useRef<HTMLButtonElement>(null);
+  const [runAnchor, setRunAnchor] = useState<{ x: number; y: number } | null>(null);
   if (!state) return null;
   const game = state.game;
   const runState = state.run;
@@ -296,7 +276,7 @@ export function TopBar() {
   };
 
   const start = async (toolId?: string) => {
-    setRunMenu(false);
+    setRunAnchor(null);
     if (!(await confirmConflicts())) return;
     const next = await run(() => (toolId ? api.runTool(toolId) : api.runGame()), {
       busy: toolId ? t("common.state.startingTool") : t("common.state.startingGame"),
@@ -345,34 +325,45 @@ export function TopBar() {
               {t("shell.topbar.run")}
             </Button>
             <button
+              ref={runTrigger}
               type="button"
               aria-label={t("shell.topbar.runMenu")}
               aria-haspopup="menu"
-              aria-expanded={runMenu}
+              aria-expanded={!!runAnchor}
               disabled={!game?.valid || external}
-              onClick={() => setRunMenu((open) => !open)}
+              onClick={() => {
+                if (!runTrigger.current) return;
+                const box = runTrigger.current.getBoundingClientRect();
+                setRunAnchor({ x: box.right, y: box.bottom + 4 });
+              }}
               className="flex h-9 items-center rounded-r-md border-l border-accent-ink/20 bg-accent px-2 text-accent-ink disabled:pointer-events-none disabled:opacity-40"
             >
               <ChevronDown size={15} />
             </button>
-            {runMenu && (
-              <>
-                <div className="fixed inset-0 z-20" onClick={() => setRunMenu(false)} />
-                <div
-                  role="menu"
-                  className="absolute right-0 top-11 z-30 w-80 max-w-[min(22rem,90vw)] rounded-lg border border-line-strong bg-raised p-1.5 shadow-xl"
-                >
-                  <MenuItem icon={<Play size={15} />} onClick={() => start()}>
-                    {t("shell.topbar.runGame")}
-                  </MenuItem>
-                  {state.externalTools.length > 0 && <div className="my-1.5 h-px bg-line" />}
-                  {state.externalTools.map((tool) => (
-                    <MenuItem key={tool.id} icon={<Wrench size={15} />} onClick={() => start(tool.id)}>
-                      {t("shell.topbar.runTool", { name: tool.name })}
-                    </MenuItem>
-                  ))}
-                </div>
-              </>
+            {runAnchor && (
+              <Menu
+                x={runAnchor.x}
+                y={runAnchor.y}
+                align="end"
+                ignore={runTrigger.current}
+                returnFocus={runTrigger.current}
+                items={[
+                  {
+                    key: "run",
+                    label: t("shell.topbar.runGame"),
+                    icon: <Play size={15} />,
+                    onSelect: () => start(),
+                  },
+                  ...state.externalTools.map((tool, index) => ({
+                    key: tool.id,
+                    label: tool.name,
+                    icon: <Wrench size={15} />,
+                    separated: index === 0,
+                    onSelect: () => start(tool.id),
+                  })),
+                ]}
+                onClose={() => setRunAnchor(null)}
+              />
             )}
           </div>
         )}

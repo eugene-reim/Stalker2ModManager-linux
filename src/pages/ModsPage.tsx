@@ -38,7 +38,7 @@ import { api, nexusModUrl } from "../api";
 import { useStore, type ModTab } from "../store";
 import { useInstall } from "../App";
 import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel, profileName } from "../components/ui";
-import { ContextMenu, type MenuItem } from "../components/ContextMenu";
+import { Menu, type MenuItem } from "../components/Menu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { AutosortDialog } from "./AutosortDialog";
@@ -924,7 +924,7 @@ export function ModsPage() {
       {selected && <ModDetail key={selected.id} mod={selected} />}
       {sorting && <AutosortDialog onClose={() => setSorting(false)} />}
       {menu && (
-        <ContextMenu
+        <Menu
           x={menu.x}
           y={menu.y}
           heading={menu.ids.length > 1 ? tp("mods.menu.selected", menu.ids.length) : menu.mod.name}

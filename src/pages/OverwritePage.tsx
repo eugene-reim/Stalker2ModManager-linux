@@ -3,6 +3,7 @@ import { Archive, Eraser, FileArchive, Merge } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Empty, Input, confirmDialog } from "../components/ui";
+import { Select } from "../components/Select";
 import { t } from "../i18n";
 
 export function OverwritePage() {
@@ -11,7 +12,11 @@ export function OverwritePage() {
   const [modId, setModId] = useState("");
   const files = state?.overwrite ?? [];
   const mods = useMemo(
-    () => (state?.mods ?? []).filter((m) => m.enabled).slice().sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      (state?.mods ?? [])
+        .filter((m) => m.enabled)
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [state?.mods],
   );
   const selected = modId || mods[0]?.id || "";
@@ -47,9 +52,7 @@ export function OverwritePage() {
       <div className="flex items-center justify-between border-b border-line px-6 py-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-wide">{t("overwrite.page.title")}</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted">
-            {t("overwrite.page.description")}
-          </p>
+          <p className="mt-1 max-w-3xl text-sm text-muted">{t("overwrite.page.description")}</p>
           <p className="mt-1 max-w-3xl text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</p>
         </div>
         <span className="font-mono text-sm text-dim">{files.length}</span>
@@ -75,17 +78,14 @@ export function OverwritePage() {
             {t("overwrite.sync.title")}
           </div>
           <div className="flex gap-2">
-            <select
+            <Select
+              align="start"
+              className="min-w-0"
+              ariaLabel={t("overwrite.sync.title")}
               value={selected}
-              onChange={(e) => setModId(e.target.value)}
-              className="h-9 min-w-0 flex-1 rounded-md border border-line-strong bg-raised px-2 text-sm"
-            >
-              {mods.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
+              onChange={setModId}
+              options={mods.map((m) => ({ value: m.id, label: m.name }))}
+            />
             <Button disabled={!selected || files.length === 0} onClick={sync}>
               {t("common.action.sync")}
             </Button>

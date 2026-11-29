@@ -4,6 +4,7 @@ import { api, NEXUS_GAME_URL } from "../api";
 import { useStore } from "../store";
 import { KeyCapture, KeyChip } from "../components/KeyCapture";
 import { Button, Empty, IconButton, Toggle, confirmDialog, formatDate } from "../components/ui";
+import { Select } from "../components/Select";
 import type { SaveFileInfo, SaveLeaf, SaveView } from "../types";
 import { t, tp } from "../i18n";
 
@@ -132,18 +133,13 @@ export function McmPage() {
         ) : (
           <>
             <div className="mt-6 flex flex-wrap items-center gap-2">
-              <select
+              <Select
+                className="min-w-0"
+                ariaLabel={t("mcm.settingsFile")}
                 value={current ?? ""}
-                onChange={(e) => setCurrent(e.target.value)}
-                aria-label={t("mcm.settingsFile")}
-                className="h-9 rounded-md border border-line-strong bg-bg pl-2.5 pr-8 text-sm text-text focus:border-accent focus:outline-none"
-              >
-                {files.map((f) => (
-                  <option key={f.path} value={f.path}>
-                    {f.name} · {formatDate(f.modified)}
-                  </option>
-                ))}
-              </select>
+                onChange={setCurrent}
+                options={files.map((f) => ({ value: f.path, label: `${f.name} · ${formatDate(f.modified)}` }))}
+              />
               <IconButton label={t("mcm.reload")} onClick={readCurrent}>
                 <RefreshCw size={15} />
               </IconButton>

@@ -681,7 +681,6 @@
   "shell.topbar.run": "Запустить",
   "shell.topbar.runMenu": "Параметры запуска",
   "shell.topbar.runGame": "Запустить игру",
-  "shell.topbar.runTool": "Запустить инструмент: {name}",
   "shell.topbar.stop": "Остановить",
   "shell.topbar.stopConfirm": "Остановить {label}? S2MM завершит дерево процессов и восстановит папку игры.",
   "shell.topbar.externalGame": "Stalker 2 запущен вне S2MM. S2MM не может его остановить.",

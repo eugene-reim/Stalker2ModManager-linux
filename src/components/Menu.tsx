@@ -6,67 +6,86 @@ export interface MenuItem {
   key: string;
   label: string;
   icon?: ReactNode;
-  shortcut?: string;
+  /** Right-aligned node such as a lock or badge. */
+  trailing?: ReactNode;
+  /** Marks the current entry for `menuitemradio`/`listbox` semantics. */
+  checked?: boolean;
   /** Explains why an item is disabled; shown as a tooltip. */
   hint?: string;
   disabled?: boolean;
   danger?: boolean;
   /** Draw a divider above this entry. */
   separated?: boolean;
-  onSelect: () => void;
+  onSelect: () => void | Promise<void>;
 }
 
 /**
- * Cursor-anchored context menu. Renders in a portal, clamps itself into the
- * viewport, closes on Escape/outside click/scroll/resize/blur and supports
- * arrow-key navigation for keyboard users.
+ * Popup menu anchored to a point or to a trigger's edge. Renders in a portal,
+ * sizes itself to its content, clamps into the viewport, closes on
+ * Escape/outside click/scroll/resize/blur and supports arrow-key navigation.
  */
-export function ContextMenu({
+export function Menu({
   x,
   y,
+  align = "start",
+  role = "menu",
+  minWidth,
   items,
   heading,
+  ignore,
+  returnFocus,
   onClose,
 }: {
+  /** Anchor point: the menu's left edge (`start`) or right edge (`end`). */
   x: number;
   y: number;
+  align?: "start" | "end";
+  role?: "menu" | "listbox";
+  minWidth?: number;
   items: MenuItem[];
   heading?: string;
+  /** Trigger element; pointer events on it do not count as an outside click. */
+  ignore?: HTMLElement | null;
+  /** Element that receives focus again when the menu closes. */
+  returnFocus?: HTMLElement | null;
   onClose: () => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
-  const [position, setPosition] = useState({ left: x, top: y });
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const enabled = items.flatMap((item, index) => (item.disabled ? [] : [index]));
   const [active, setActive] = useState<number | null>(enabled[0] ?? null);
   // The parent passes a fresh closure every render; keep the listeners stable.
   const close = useRef(onClose);
   close.current = onClose;
 
-  // Keep the whole menu inside the window before the first paint.
+  // Size first (content-based), then place the menu before the first paint.
   useLayoutEffect(() => {
     const el = menu.current;
     if (!el) return;
     const box = el.getBoundingClientRect();
     const margin = 8;
+    const aligned = align === "end" ? x - box.width : x;
     setPosition({
-      left: Math.max(margin, Math.min(x, window.innerWidth - box.width - margin)),
+      left: Math.max(margin, Math.min(aligned, window.innerWidth - box.width - margin)),
       top: Math.max(margin, Math.min(y, window.innerHeight - box.height - margin)),
     });
-  }, [x, y]);
+  }, [x, y, align]);
 
   useEffect(() => {
     menu.current?.focus();
     const dismiss = () => close.current();
     const onPointerDown = (event: PointerEvent) => {
-      if (!menu.current?.contains(event.target as Node)) dismiss();
+      const target = event.target as Node;
+      if (menu.current?.contains(target) || ignore?.contains(target)) return;
+      dismiss();
     };
     const onScroll = (event: Event) => {
       if (!menu.current?.contains(event.target as Node)) dismiss();
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      // Keep Escape from also cancelling the list's selection mode.
+      // Keep Escape from also cancelling an outer mode such as list selection.
       event.stopPropagation();
       dismiss();
     };
@@ -81,8 +100,9 @@ export function ContextMenu({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
+      returnFocus?.focus();
     };
-  }, []);
+  }, [ignore, returnFocus]);
 
   const select = (item: MenuItem) => {
     if (item.disabled) return;
@@ -127,18 +147,21 @@ export function ContextMenu({
     }
   };
 
+  const optionRole = (item: MenuItem) => (role === "listbox" ? "option" : item.checked !== undefined ? "menuitemradio" : "menuitem");
+
   return createPortal(
     <div
       ref={menu}
-      role="menu"
+      role={role}
       aria-label={heading}
       aria-activedescendant={active === null ? undefined : `${id}-${items[active].key}`}
+      aria-multiselectable={role === "listbox" ? false : undefined}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       // Inline because the global `:focus-visible` rule in styles.css is
       // unlayered and therefore outranks Tailwind's outline utilities.
-      style={{ ...position, outline: "none" }}
-      className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[228px] max-w-[336px] overflow-y-auto rounded-md border border-line-strong bg-panel py-0.5 text-[13px] shadow-2xl"
+      style={{ left: position?.left ?? 0, top: position?.top ?? 0, visibility: position ? "visible" : "hidden", minWidth, outline: "none" }}
+      className="fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(22rem,calc(100vw-16px))] overflow-y-auto rounded-md border border-line-strong bg-panel py-0.5 text-[13px] shadow-2xl"
     >
       {heading && (
         <div className="truncate px-3 pb-1 pt-1 font-display text-[10.5px] uppercase tracking-[0.06em] text-dim" title={heading}>
@@ -150,7 +173,9 @@ export function ContextMenu({
           {item.separated && <div className="my-0.5 border-t border-line" />}
           <div
             id={`${id}-${item.key}`}
-            role="menuitem"
+            role={optionRole(item)}
+            aria-selected={role === "listbox" ? !!item.checked : undefined}
+            aria-checked={role === "menu" && item.checked !== undefined ? item.checked : undefined}
             aria-disabled={item.disabled || undefined}
             title={item.disabled ? item.hint : undefined}
             onMouseEnter={() => !item.disabled && setActive(index)}
@@ -167,9 +192,9 @@ export function ContextMenu({
                     : "cursor-pointer text-text"
             }`}
           >
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">{item.icon}</span>
-            <span className="flex-1 truncate">{item.label}</span>
-            {item.shortcut && <span className="ml-3 shrink-0 font-mono text-[10.5px] text-dim">{item.shortcut}</span>}
+            {item.icon !== undefined && <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">{item.icon}</span>}
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            {item.trailing && <span className="shrink-0 text-dim">{item.trailing}</span>}
           </div>
         </div>
       ))}
