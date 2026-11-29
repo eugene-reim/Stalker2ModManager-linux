@@ -44,6 +44,12 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+/// Environment snapshot taken by the wrapper before the AppImage runtime
+/// modifies `LD_LIBRARY_PATH`, `PYTHONHOME`, `PATH` and friends.
+pub fn env_snapshot_path(data: &Path) -> PathBuf {
+    data.join("overlay").join("original-env")
+}
+
 /// Rewrites the wrapper script so it always points at the current executable.
 pub fn write_wrapper(data: &Path) -> Result<PathBuf> {
     let path = wrapper_path(data);
@@ -55,7 +61,12 @@ pub fn write_wrapper(data: &Path) -> Result<PathBuf> {
         "#!/bin/sh\n\
          # Managed by S2MM. Runs the game inside the mod overlay when an overlay\n\
          # session is active and passes the command through otherwise.\n\
+         # The AppImage runtime modifies LD_LIBRARY_PATH/PYTHONHOME/PATH; keep the\n\
+         # caller's environment so Wine, umu-run and mangohud start normally.\n\
+         umask 077\n\
+         env -0 > {}\n\
          S2MM_DATA={} exec {} overlay-session-exec \"$@\"\n",
+        shell_quote(&env_snapshot_path(data).to_string_lossy()),
         shell_quote(&data.to_string_lossy()),
         shell_quote(&app.to_string_lossy())
     );
@@ -82,6 +93,7 @@ pub fn session_active(session: &OverlaySession, now: u64) -> bool {
 /// executes it unchanged (this is what makes the Lutris prefix safe to keep).
 pub fn exec_session() -> Result<()> {
     let data = crate::portable_data_dir();
+    restore_environment(&data);
     let argv: Vec<String> = std::env::args().skip(2).collect();
     if argv.is_empty() {
         bail!("overlay-session-exec: missing command");
@@ -111,6 +123,34 @@ pub fn exec_session() -> Result<()> {
     }
     #[cfg(not(unix))]
     bail!("overlay-session-exec is only supported on Linux");
+}
+
+/// Replaces the AppImage-injected environment with the caller's original one.
+/// Without this, `LD_LIBRARY_PATH`/`PYTHONHOME` from the AppImage break Wine,
+/// `umu-run` and Proton inside the wrapper.
+pub fn restore_environment(data: &Path) {
+    let path = env_snapshot_path(data);
+    let Ok(raw) = fs::read(&path) else { return };
+    let _ = fs::remove_file(&path);
+    let mut restored: Vec<(String, String)> = Vec::new();
+    for entry in raw.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(entry);
+        let Some((key, value)) = text.split_once('=') else { continue };
+        if key.is_empty() || key == "S2MM_DATA" {
+            continue;
+        }
+        restored.push((key.to_string(), value.to_string()));
+    }
+    let current: Vec<std::ffi::OsString> = std::env::vars_os().map(|(key, _)| key).collect();
+    for key in current {
+        std::env::remove_var(key);
+    }
+    for (key, value) in restored {
+        std::env::set_var(key, value);
+    }
 }
 
 /// Adds `system.prefix_command` to a Lutris game config. Never overwrites a
@@ -241,6 +281,16 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
         }
+    }
+
+    #[test]
+    fn wrapper_snapshots_the_environment_before_the_appimage_runs() {
+        let dir = temp("env-wrapper");
+        let path = write_wrapper(&dir).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("env -0 >"));
+        assert!(text.contains("umask 077"));
+        assert!(text.contains(&format!("S2MM_DATA='{}'", dir.display())));
     }
 
     #[test]

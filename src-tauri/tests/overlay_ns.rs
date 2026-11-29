@@ -187,3 +187,33 @@ fn session_exec_applies_the_overlay_and_passes_through_without_a_session() {
 
     assert!(remove_root(&root));
 }
+
+#[test]
+fn session_exec_restores_the_callers_environment() {
+    let root = temp("env-restore");
+    let data = root.join("data");
+    fs::create_dir_all(data.join("overlay")).unwrap();
+    // The wrapper snapshots this before the AppImage runtime runs.
+    fs::write(
+        data.join("overlay/original-env"),
+        b"PATH=/usr/bin:/bin\0HOME=/home/tester\0CUSTOM=kept\0",
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .arg("overlay-session-exec")
+        .args(["sh", "-c", "echo \"PH=${PYTHONHOME-unset}\"; echo \"LD=${LD_LIBRARY_PATH-unset}\"; echo \"PATH=$PATH\"; echo \"CUSTOM=$CUSTOM\""])
+        .env("S2MM_DATA", &data)
+        .env("PYTHONHOME", "/tmp/appimage/usr")
+        .env("LD_LIBRARY_PATH", "/tmp/appimage/usr/lib")
+        .env("CUSTOM", "overwritten")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success());
+    assert!(text.contains("PH=unset"), "{text}");
+    assert!(text.contains("LD=unset"), "{text}");
+    assert!(text.contains("PATH=/usr/bin:/bin"), "{text}");
+    assert!(text.contains("CUSTOM=kept"), "{text}");
+    assert!(!data.join("overlay/original-env").exists(), "snapshot is consumed");
+    assert!(remove_root(&root));
+}

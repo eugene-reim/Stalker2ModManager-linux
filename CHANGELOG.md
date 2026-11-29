@@ -34,6 +34,14 @@ All notable changes to the Linux build of S2MM.
 - `check_updates` accepts an optional mod id, so the update check can target a
   single mod instead of the whole library.
 
+### Fixed
+
+- Overlay mode no longer leaks the AppImage runtime environment
+  (`PYTHONHOME`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PATH`, `GTK_*`, …) into the
+  game launch. `umu-run`/Proton previously aborted before the game started
+  with `ModuleNotFoundError: No module named 'encodings'`. The Lutris wrapper
+  snapshots the caller environment and the helper restores it before exec.
+
 ### Changed
 
 - Menus and dropdowns size themselves to their content instead of fixed
