@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Extracts one version's section from CHANGELOG.md for release notes.
 //   node scripts/changelog-notes.mjs <version> <output.md> [--changelog <file>]
+//   node scripts/changelog-notes.mjs --check <version> [--changelog <file>]
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,18 +41,26 @@ export function extractSectionFromFile(changelogPath, version) {
   return extractSection(readFileSync(changelogPath, "utf8"), version);
 }
 
+function usage() {
+  console.error("usage: node scripts/changelog-notes.mjs <version> <output.md> [--changelog <file>]");
+  console.error("       node scripts/changelog-notes.mjs --check <version> [--changelog <file>]");
+}
+
 function main(argv) {
-  const args = [...argv];
+  const checkOnly = argv.includes("--check");
+  const args = argv.filter((arg) => arg !== "--check");
   const changelogFlag = args.indexOf("--changelog");
+  const hasChangelogFlag = changelogFlag !== -1;
   let changelogPath = join(root, "CHANGELOG.md");
-  if (changelogFlag !== -1) {
+  if (hasChangelogFlag) {
     changelogPath = args[changelogFlag + 1];
     args.splice(changelogFlag, 2);
   }
 
   const [version, outputPath] = args;
-  if (!version || !outputPath || (changelogFlag !== -1 && !changelogPath)) {
-    console.error("usage: node scripts/changelog-notes.mjs <version> <output.md> [--changelog <file>]");
+  const arityOk = checkOnly ? args.length === 1 : args.length === 2;
+  if (!version || !arityOk || (hasChangelogFlag && !changelogPath)) {
+    usage();
     process.exit(1);
   }
   if (!versionPattern.test(version)) {
@@ -61,9 +70,14 @@ function main(argv) {
 
   try {
     const notes = extractSectionFromFile(changelogPath, version);
+    const normalized = version.replace(/^v/, "");
+    if (checkOnly) {
+      console.log(`release notes for ${normalized} are present`);
+      return;
+    }
     mkdirSync(dirname(resolve(outputPath)), { recursive: true });
     writeFileSync(outputPath, notes);
-    console.log(`wrote release notes for ${version.replace(/^v/, "")} to ${outputPath}`);
+    console.log(`wrote release notes for ${normalized} to ${outputPath}`);
   } catch (error) {
     console.error(error.message);
     process.exit(1);
