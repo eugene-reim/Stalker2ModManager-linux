@@ -275,6 +275,8 @@ const state = (): AppState => ({
   },
   externalTools,
   run: mockRun,
+  asiLoader: params.has("asiMissing") ? null : "dsound.dll",
+  asiPlugins: params.has("asiMissing") ? 2 : 0,
 });
 
 const CFG = "Stalker2/Content/GameLite/GameData";

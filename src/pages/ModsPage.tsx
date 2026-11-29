@@ -497,6 +497,18 @@ export function ModsPage() {
             {t("mods.banner.vanilla")}
           </Banner>
         )}
+        {state.asiPlugins > 0 && !state.asiLoader && (
+          <Banner
+            tone="danger"
+            action={
+              <Button size="sm" onClick={() => run(() => api.openUrl("https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases"))}>
+                {t("mods.action.getAsiLoader")}
+              </Button>
+            }
+          >
+            {t("mods.banner.asiLoader")}
+          </Banner>
+        )}
         {state.gameUpdated && <Banner tone="info">{t("mods.banner.gameUpdated")}</Banner>}
         {s2mmMod && mcmMod && (
           <Banner

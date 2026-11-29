@@ -575,7 +575,6 @@
   "shell.recovery.title": "Bitte prüfen",
   "shell.topbar.applyAnyway": "Trotzdem anwenden",
   "shell.topbar.dllConflictConfirm": "DLL-Konflikte: {files}. Beim Anwenden gewinnt der Mod weiter unten in der Ladereihenfolge. Trotzdem fortfahren?",
-  "shell.topbar.notApplied": "Nicht bereitgestellt — „Starten“ wendet an",
   "shell.topbar.openGameFolder": "Spielordner öffnen",
   "tools.add": "Tool hinzufügen",
   "tools.confirm.remove": "„{name}“ entfernen?",
@@ -673,5 +672,9 @@
   "shell.topbar.stopConfirm": "{label} beenden? S2MM beendet den Prozessbaum und stellt den Spielordner wieder her.",
   "shell.topbar.externalGame": "Stalker 2 wurde außerhalb von S2MM gestartet. S2MM kann es nicht beenden.",
   "shell.topbar.externalShort": "Externes Spiel",
-  "tools.runWhileBusy": "Beende zuerst das laufende Spiel oder Tool."
+  "tools.runWhileBusy": "Beende zuerst das laufende Spiel oder Tool.",
+  "kinds.asi.label": "ASI",
+  "kinds.asi.title": "ASI-Plugin (benötigt einen ASI-Loader)",
+  "mods.banner.asiLoader": "ASI-Plugins gefunden, aber Ultimate ASI Loader wurde nicht erkannt. Aktiviere einen Mod mit dsound.dll/version.dll oder installiere Ultimate ASI Loader x64.",
+  "mods.action.getAsiLoader": "ASI Loader holen"
 }
