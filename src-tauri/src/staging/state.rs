@@ -1,0 +1,811 @@
+//! Persistent mode-C run state, execution and crash recovery.
+
+use super::manifest::Manifest;
+use super::recovery::{recovery_plan_with_known_baseline, RecoveryAction, RecoveryPlan};
+use super::snapshot::{snapshot, Snapshot, SnapshotOptions};
+use crate::model::Deployment;
+use crate::plan::Plan;
+use crate::tr;
+use crate::util::{join_rel, move_path, now, read_json, rel_path, write_json};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub(crate) const RUN_STATE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug)]
+pub struct StagingPaths {
+    pub root: PathBuf,
+    pub run: PathBuf,
+    pub baseline: PathBuf,
+    pub manifest: PathBuf,
+    pub lock: PathBuf,
+}
+
+impl StagingPaths {
+    pub fn new(data: &Path) -> Self {
+        let root = data.join("staging");
+        StagingPaths {
+            run: root.join("run.json"),
+            baseline: root.join("baseline.json"),
+            manifest: root.join("manifest.json"),
+            lock: root.join("lock"),
+            root,
+        }
+    }
+}
+
+fn run_state_version() -> u32 {
+    RUN_STATE_VERSION
+}
+
+/// A deployment session that has been started but not finished.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunState {
+    #[serde(default = "run_state_version")]
+    pub version: u32,
+    pub game_path: String,
+    pub fingerprint: String,
+    pub started_at: u64,
+    pub baseline_files: usize,
+    pub manifest_files: usize,
+    /// Game-relative folders that did not exist before the deployment and may be
+    /// removed again when they are empty.
+    pub created_dirs: Vec<String>,
+}
+
+impl Default for RunState {
+    fn default() -> Self {
+        RunState {
+            version: RUN_STATE_VERSION,
+            game_path: String::new(),
+            fingerprint: String::new(),
+            started_at: 0,
+            baseline_files: 0,
+            manifest_files: 0,
+            created_dirs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct LockInfo {
+    pid: u32,
+    started_at: u64,
+    game_path: String,
+}
+
+/// Typed refusal to start a second staging run.
+#[derive(Debug)]
+pub enum BeginRunError {
+    AlreadyRunning { lock: PathBuf, run: PathBuf },
+    Staging(anyhow::Error),
+}
+
+impl fmt::Display for BeginRunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BeginRunError::AlreadyRunning { .. } => write!(
+                f,
+                "a staging run is already active; run `staging recover` first"
+            ),
+            BeginRunError::Staging(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for BeginRunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            BeginRunError::AlreadyRunning { .. } => None,
+            BeginRunError::Staging(error) => Some(error.as_ref()),
+        }
+    }
+}
+
+impl From<anyhow::Error> for BeginRunError {
+    fn from(error: anyhow::Error) -> Self {
+        BeginRunError::Staging(error)
+    }
+}
+
+impl From<std::io::Error> for BeginRunError {
+    fn from(error: std::io::Error) -> Self {
+        BeginRunError::Staging(error.into())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedRun {
+    pub state: RunState,
+}
+
+/// One file that was captured from the game into Overwrite.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OverwriteMove {
+    /// Original game-relative path.
+    pub source: String,
+    /// Path relative to the Overwrite layer (may include a conflict suffix).
+    pub target: String,
+    /// A different name was chosen because the target already existed.
+    pub renamed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryOutcome {
+    pub game_path: String,
+    pub actions: usize,
+    pub removed: usize,
+    pub restored: usize,
+    pub moved_to_overwrite: usize,
+    pub left_alone: usize,
+    pub removed_dirs: usize,
+    pub overwrite: Vec<OverwriteMove>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingStatus {
+    pub running: bool,
+    /// A lock or run file is present, but no usable run state was found.
+    pub stale_lock: bool,
+    pub run: Option<RunState>,
+    pub manifest_files: usize,
+    pub baseline_files: usize,
+}
+
+/// Context for one S2MM data directory/Overwrite layer.
+pub struct Staging {
+    pub paths: StagingPaths,
+    data: PathBuf,
+    overwrite: PathBuf,
+}
+
+impl Staging {
+    pub fn new(data: &Path, overwrite: &Path) -> Self {
+        Staging {
+            paths: StagingPaths::new(data),
+            data: data.to_path_buf(),
+            overwrite: overwrite.to_path_buf(),
+        }
+    }
+
+    /// Takes the pre-deployment baseline, writes the manifest and takes the lock.
+    pub fn begin_run(
+        &self,
+        game_path: &Path,
+        plan: &Plan,
+        deployment: &Deployment,
+    ) -> std::result::Result<StartedRun, BeginRunError> {
+        if self.paths.run.exists() || self.paths.lock.exists() {
+            return Err(BeginRunError::AlreadyRunning {
+                lock: self.paths.lock.clone(),
+                run: self.paths.run.clone(),
+            });
+        }
+        if !game_path.is_dir() {
+            return Err(BeginRunError::Staging(anyhow!(tr!(
+                "Spielordner {} existiert nicht",
+                "Game folder {} does not exist",
+                "Папка игры {} не существует",
+                game_path.display()
+            ))));
+        }
+        if !deployment.game_path.is_empty() && !same_path(Path::new(&deployment.game_path), game_path) {
+            return Err(BeginRunError::Staging(anyhow!(tr!(
+                "Deployment gehört zu einem anderen Spielordner: {}",
+                "Deployment belongs to a different game folder: {}",
+                "Развёртывание относится к другой папке игры: {}",
+                deployment.game_path
+            ))));
+        }
+        self.begin_run_inner(game_path, plan, deployment)
+    }
+
+    fn begin_run_inner(
+        &self,
+        game_path: &Path,
+        plan: &Plan,
+        deployment: &Deployment,
+    ) -> std::result::Result<StartedRun, BeginRunError> {
+        std::fs::create_dir_all(&self.paths.root).map_err(BeginRunError::from)?;
+        let lock_info = LockInfo {
+            pid: std::process::id(),
+            started_at: now(),
+            game_path: game_path.to_string_lossy().into_owned(),
+        };
+        let mut lock = match std::fs::OpenOptions::new().write(true).create_new(true).open(&self.paths.lock) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(BeginRunError::AlreadyRunning {
+                    lock: self.paths.lock.clone(),
+                    run: self.paths.run.clone(),
+                })
+            }
+            Err(error) => return Err(BeginRunError::Staging(error.into())),
+        };
+        if let Err(error) = (|| -> Result<()> {
+            lock.write_all(&serde_json::to_vec_pretty(&lock_info)?)?;
+            lock.sync_all()?;
+            Ok(())
+        })() {
+            drop(lock);
+            let _ = std::fs::remove_file(&self.paths.lock);
+            return Err(BeginRunError::Staging(error));
+        }
+        drop(lock);
+
+        let result = (|| -> Result<StartedRun> {
+            let baseline = snapshot(game_path, &self.snapshot_options())?;
+            let mut manifest = Manifest::from_plan_and_deployment(plan, deployment);
+            manifest.game_path = game_path.to_string_lossy().into_owned();
+            let state = RunState {
+                version: RUN_STATE_VERSION,
+                game_path: game_path.to_string_lossy().into_owned(),
+                fingerprint: plan.fingerprint.clone(),
+                started_at: now(),
+                baseline_files: baseline.files.len(),
+                manifest_files: manifest.files.len(),
+                created_dirs: created_dirs(game_path, plan, deployment),
+            };
+            write_json(&self.paths.baseline, &baseline)?;
+            manifest.save(&self.paths.manifest)?;
+            write_json(&self.paths.run, &state)?;
+            Ok(StartedRun { state })
+        })();
+        if result.is_err() {
+            let _ = self.clear_run_state();
+        }
+        result.map_err(BeginRunError::Staging)
+    }
+
+    /// Executes recovery for the current run and clears its state.
+    pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
+        ensure_not_running()?;
+        let Some(state) = self.load_run_state()? else {
+            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+        };
+        if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
+            bail!(tr!(
+                "Staging-Lauf gehört zu einem anderen Spielordner: {}",
+                "Staging run belongs to a different game folder: {}",
+                "Staging-запуск относится к другой папке игры: {}",
+                state.game_path
+            ));
+        }
+        self.recover_state(&state, game_path)
+    }
+
+    /// Restores a run left behind by a crash. Safe to call repeatedly.
+    pub fn recover_pending(&self) -> Result<RecoveryOutcome> {
+        ensure_not_running()?;
+        let Some(state) = self.load_run_state()? else {
+            // A crash between taking the lock and writing run.json leaves only a
+            // stale lock. No deployment happened yet, so removing it is safe.
+            if self.paths.lock.exists() {
+                std::fs::remove_file(&self.paths.lock)
+                    .with_context(|| tr!("Sperre {} entfernen", "Removing lock {}", "Удаление блокировки {}", self.paths.lock.display()))?;
+            }
+            return Ok(RecoveryOutcome::default());
+        };
+        let game_path = PathBuf::from(&state.game_path);
+        if !game_path.is_dir() {
+            bail!(tr!(
+                "Spielordner {} aus dem Staging-Lauf existiert nicht",
+                "Game folder {} from the staging run does not exist",
+                "Папка игры {} из staging-запуска не существует",
+                game_path.display()
+            ));
+        }
+        self.recover_state(&state, &game_path)
+    }
+
+    pub fn status(&self) -> Result<StagingStatus> {
+        let run = self.load_run_state()?;
+        let manifest_files = if self.paths.manifest.exists() { Manifest::load(&self.paths.manifest)?.files.len() } else { 0 };
+        let baseline_files = if self.paths.baseline.exists() {
+            read_json::<Snapshot>(&self.paths.baseline)?.files.len()
+        } else {
+            0
+        };
+        let lock = self.paths.lock.exists();
+        Ok(StagingStatus {
+            running: run.is_some(),
+            stale_lock: lock && run.is_none(),
+            run,
+            manifest_files,
+            baseline_files,
+        })
+    }
+
+    fn recover_state(&self, state: &RunState, game_path: &Path) -> Result<RecoveryOutcome> {
+        if !self.paths.manifest.exists() {
+            bail!(tr!(
+                "Staging-Manifest fehlt: {}",
+                "Staging manifest is missing: {}",
+                "Отсутствует staging-манифест: {}",
+                self.paths.manifest.display()
+            ));
+        }
+        if !self.paths.baseline.exists() {
+            bail!(tr!(
+                "Staging-Baseline fehlt: {}",
+                "Staging baseline is missing: {}",
+                "Отсутствует staging-baseline: {}",
+                self.paths.baseline.display()
+            ));
+        }
+        let manifest = Manifest::load(&self.paths.manifest)?;
+        let baseline: Snapshot = read_json(&self.paths.baseline)?;
+        let current = snapshot(game_path, &self.snapshot_options())?;
+        let plan = recovery_plan_with_known_baseline(&manifest, &baseline, &current);
+        let mut outcome = execute_plan(&plan, game_path, &self.overwrite)?;
+        outcome.game_path = game_path.to_string_lossy().into_owned();
+        outcome.removed_dirs = cleanup_empty_dirs(game_path, &state.created_dirs);
+        self.clear_run_state()?;
+        Ok(outcome)
+    }
+
+    fn load_run_state(&self) -> Result<Option<RunState>> {
+        if !self.paths.run.exists() {
+            return Ok(None);
+        }
+        let state: RunState = read_json(&self.paths.run)?;
+        Ok(Some(state))
+    }
+
+    fn snapshot_options(&self) -> SnapshotOptions {
+        SnapshotOptions::for_s2mm(&self.data, &self.paths.root, &self.overwrite)
+    }
+
+    fn clear_run_state(&self) -> Result<()> {
+        // run.json first: once it is gone the run is considered finished even if a
+        // later cleanup step fails. The lock is removed last.
+        let mut first_error = None;
+        for path in [&self.paths.run, &self.paths.manifest, &self.paths.baseline, &self.paths.lock] {
+            if path.exists() {
+                if let Err(error) = std::fs::remove_file(path) {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error).with_context(|| tr!("Staging-Status aufräumen", "Cleaning up staging state", "Очистка staging-состояния")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn ensure_not_running() -> Result<()> {
+    if !cfg!(test) && crate::game::is_running() {
+        bail!(tr!(
+            "Stalker 2 läuft gerade. Bitte das Spiel schließen und erneut versuchen.",
+            "Stalker 2 is running. Please close the game and try again.",
+            "Stalker 2 запущен. Закройте игру и попробуйте снова."
+        ));
+    }
+    Ok(())
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Folders that will be created by this deployment and can be cleaned up when
+/// they are empty afterwards. Existing folders are never candidates.
+fn created_dirs(game_path: &Path, plan: &Plan, deployment: &Deployment) -> Vec<String> {
+    let mut dirs = BTreeSet::new();
+    for dir in &deployment.dirs {
+        dirs.insert(dir.target.clone());
+    }
+    for dir in &plan.dirs {
+        let exists = safe_game_path(game_path, &dir.target).map(|path| path.is_dir()).unwrap_or(false);
+        if !exists {
+            dirs.insert(dir.target.clone());
+        }
+    }
+    for file in &plan.files {
+        let mut parent = Path::new(&file.target).parent();
+        while let Some(path) = parent {
+            if path.as_os_str().is_empty() {
+                break;
+            }
+            let rel = path.to_string_lossy().replace('\\', "/");
+            if !safe_game_path(game_path, &rel).map(|path| path.is_dir()).unwrap_or(false) {
+                dirs.insert(rel);
+            }
+            parent = path.parent();
+        }
+    }
+    dirs.into_iter().collect()
+}
+
+fn execute_plan(plan: &RecoveryPlan, game_path: &Path, overwrite: &Path) -> Result<RecoveryOutcome> {
+    let mut outcome = RecoveryOutcome { game_path: plan.game_path.clone(), actions: plan.actions.len(), ..RecoveryOutcome::default() };
+    for action in &plan.actions {
+        match action {
+            RecoveryAction::Restore { target, backup, .. } => restore_file(game_path, target, backup, &mut outcome)?,
+            RecoveryAction::Remove { target, .. } => remove_file(game_path, target, &mut outcome)?,
+            RecoveryAction::MoveToOverwrite { target } => move_to_overwrite(game_path, overwrite, target, &mut outcome)?,
+            RecoveryAction::LeaveAlone { .. } => outcome.left_alone += 1,
+        }
+    }
+    Ok(outcome)
+}
+
+fn restore_file(game_path: &Path, target: &str, backup: &str, outcome: &mut RecoveryOutcome) -> Result<()> {
+    let path = safe_game_path(game_path, target)?;
+    let backup = PathBuf::from(backup);
+    // A missing backup means an earlier attempt already restored it. Never delete
+    // the current file in that case.
+    if !backup.exists() {
+        outcome.left_alone += 1;
+        return Ok(());
+    }
+    if path.exists() {
+        if path.is_dir() {
+            bail!(tr!(
+                "Ziel ist ein Ordner, kein Deployment-File: {}",
+                "Target is a folder, not a deployment file: {}",
+                "Цель является папкой, а не файлом развёртывания: {}",
+                path.display()
+            ));
+        }
+        std::fs::remove_file(&path).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", target))?;
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    move_path(&backup, &path)
+        .with_context(|| tr!("Original {} wiederherstellen", "Restoring original {}", "Восстановление оригинала {}", target))?;
+    outcome.restored += 1;
+    Ok(())
+}
+
+fn remove_file(game_path: &Path, target: &str, outcome: &mut RecoveryOutcome) -> Result<()> {
+    let path = safe_game_path(game_path, target)?;
+    if path.exists() {
+        if path.is_dir() {
+            bail!(tr!(
+                "Ziel ist ein Ordner, kein Deployment-File: {}",
+                "Target is a folder, not a deployment file: {}",
+                "Цель является папкой, а не файлом развёртывания: {}",
+                path.display()
+            ));
+        }
+        std::fs::remove_file(&path).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", target))?;
+        outcome.removed += 1;
+    } else {
+        outcome.left_alone += 1;
+    }
+    Ok(())
+}
+
+fn move_to_overwrite(game_path: &Path, overwrite: &Path, target: &str, outcome: &mut RecoveryOutcome) -> Result<()> {
+    let source = safe_game_path(game_path, target)?;
+    if !source.exists() {
+        outcome.left_alone += 1;
+        return Ok(());
+    }
+    if source.is_dir() {
+        bail!(tr!(
+            "Nur Dateien können nach Overwrite verschoben werden: {}",
+            "Only files can be moved to Overwrite: {}",
+            "В Overwrite можно перемещать только файлы: {}",
+            target
+        ));
+    }
+    let (destination, renamed) = unique_overwrite_path(overwrite, target)?;
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    move_path(&source, &destination)
+        .with_context(|| tr!("{} nach Overwrite verschieben", "Moving {} to Overwrite", "Перемещение {} в Overwrite", target))?;
+    outcome.moved_to_overwrite += 1;
+    outcome.overwrite.push(OverwriteMove {
+        source: target.to_string(),
+        target: rel_path(overwrite, &destination),
+        renamed,
+    });
+    Ok(())
+}
+
+fn unique_overwrite_path(overwrite: &Path, target: &str) -> Result<(PathBuf, bool)> {
+    let rel = normalize_relative(target)?;
+    let base = join_rel(overwrite, &rel);
+    if !base.exists() {
+        return Ok((base, false));
+    }
+    let rel_path = Path::new(&rel);
+    let parent = rel_path.parent().filter(|path| !path.as_os_str().is_empty());
+    let stem = rel_path.file_stem().map(|value| value.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let extension = rel_path.extension().map(|value| value.to_string_lossy().into_owned());
+    for suffix in 1..=10_000u32 {
+        let name = match &extension {
+            Some(extension) => format!("{stem}.{suffix}.{extension}"),
+            None => format!("{stem}.{suffix}"),
+        };
+        let candidate_rel = match parent {
+            Some(parent) => format!("{}/{name}", parent.to_string_lossy().replace('\\', "/")),
+            None => name,
+        };
+        let candidate = join_rel(overwrite, &candidate_rel);
+        if !candidate.exists() {
+            return Ok((candidate, true));
+        }
+    }
+    bail!(tr!(
+        "Kein freier Overwrite-Name für {}",
+        "No free Overwrite name for {}",
+        "Нет свободного имени Overwrite для {}",
+        target
+    ))
+}
+
+fn cleanup_empty_dirs(game_path: &Path, dirs: &[String]) -> usize {
+    let mut sorted: Vec<&String> = dirs.iter().collect();
+    sorted.sort_by_key(|dir| std::cmp::Reverse(dir.matches('/').count()));
+    let mut removed = 0;
+    for rel in sorted {
+        let Ok(path) = safe_game_path(game_path, rel) else { continue };
+        if path.is_dir() && std::fs::remove_dir(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn normalize_relative(value: &str) -> Result<String> {
+    let value = value.replace('\\', "/");
+    if value.is_empty() || value.starts_with('/') || value.contains(':') {
+        bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+    }
+    let mut parts = Vec::new();
+    for part in value.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+    }
+    Ok(parts.join("/"))
+}
+
+fn safe_game_path(game_path: &Path, target: &str) -> Result<PathBuf> {
+    Ok(join_rel(game_path, &normalize_relative(target)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::TargetKind;
+    use crate::model::DeployedFile;
+    use crate::plan::PlannedFile;
+
+    struct Fixture {
+        root: PathBuf,
+        data: PathBuf,
+        overwrite: PathBuf,
+        game: PathBuf,
+        staging: Staging,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn fixture(tag: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("s2mm-staging-state-{tag}-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        let game = root.join("game");
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks/~mods")).unwrap();
+        std::fs::create_dir_all(&overwrite).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let staging = Staging::new(&data, &overwrite);
+        Fixture { root, data, overwrite, game, staging }
+    }
+
+    fn write(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
+        let path = join_rel(root, rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn plan(target: &str, src: &Path) -> Plan {
+        let (size, mtime) = crate::util::file_meta(src);
+        Plan {
+            files: vec![PlannedFile {
+                mod_id: "mod".into(),
+                src: src.to_path_buf(),
+                logical: "file".into(),
+                target: target.into(),
+                kind: TargetKind::Pak,
+                size,
+                mtime,
+            }],
+            fingerprint: "fp".into(),
+            ..Plan::default()
+        }
+    }
+
+    fn empty_plan() -> Plan {
+        Plan { fingerprint: "empty".into(), ..Plan::default() }
+    }
+
+    #[test]
+    fn begin_finish_happy_path_removes_deployed_file() {
+        let f = fixture("happy");
+        let baseline_file = write(&f.game, "Stalker2/Content/Paks/game.pak", b"game");
+        let src = write(&f.root, "mods/m/files/mod.pak", b"moddata");
+        let plan = plan("Stalker2/Content/Paks/~mods/mod.pak", &src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+
+        let started = f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        assert_eq!(started.state.baseline_files, 1);
+        assert!(f.staging.paths.run.exists());
+        assert!(f.staging.paths.baseline.exists());
+        assert!(f.staging.paths.manifest.exists());
+        assert!(f.staging.paths.lock.exists());
+
+        // Simulate the deployment itself (phase 3 will do this).
+        write(&f.game, "Stalker2/Content/Paks/~mods/mod.pak", b"moddata");
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.removed, 1);
+        assert_eq!(std::fs::read(&baseline_file).unwrap(), b"game");
+        assert!(!f.game.join("Stalker2/Content/Paks/~mods/mod.pak").exists());
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.baseline.exists());
+        assert!(!f.staging.paths.manifest.exists());
+        assert!(!f.staging.paths.lock.exists());
+    }
+
+    #[test]
+    fn begin_refuses_second_run_with_typed_error() {
+        let f = fixture("double");
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
+        let error = f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap_err();
+        assert!(matches!(error, BeginRunError::AlreadyRunning { .. }), "unexpected error: {error:?}");
+        f.staging.finish_run(&f.game).unwrap();
+    }
+
+    #[test]
+    fn crash_between_begin_and_finish_recovers_and_is_idempotent() {
+        let f = fixture("crash");
+        let src = write(&f.root, "mods/m/files/mod.pak", b"moddata");
+        let plan = plan("Stalker2/Content/Paks/~mods/mod.pak", &src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        write(&f.game, "Stalker2/Content/Paks/~mods/mod.pak", b"moddata");
+
+        let first = f.staging.recover_pending().unwrap();
+        assert_eq!(first.removed, 1);
+        assert!(!f.game.join("Stalker2/Content/Paks/~mods/mod.pak").exists());
+        assert!(!f.staging.paths.lock.exists());
+
+        let second = f.staging.recover_pending().unwrap();
+        assert_eq!(second.actions, 0);
+        assert_eq!(second.removed, 0);
+        assert_eq!(second.restored, 0);
+    }
+
+    #[test]
+    fn stale_lock_is_removed_without_touching_the_game() {
+        let f = fixture("lock");
+        write(&f.game, "Stalker2/Content/Paks/game.pak", b"game");
+        write(&f.data, "staging/lock", b"stale");
+        assert!(f.staging.status().unwrap().stale_lock);
+        let outcome = f.staging.recover_pending().unwrap();
+        assert_eq!(outcome.actions, 0);
+        assert!(!f.staging.paths.lock.exists());
+        assert_eq!(std::fs::read(f.game.join("Stalker2/Content/Paks/game.pak")).unwrap(), b"game");
+    }
+
+    #[test]
+    fn user_files_are_preserved_in_overwrite_and_unchanged_files_stay() {
+        let f = fixture("users");
+        write(&f.game, "Stalker2/Saved/user.sav", b"save");
+        write(&f.game, "Stalker2/Config/keep.ini", b"keep");
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
+
+        write(&f.game, "Stalker2/Saved/user.sav", b"save-updated");
+        write(&f.game, "Stalker2/Saved/new.sav", b"new-save");
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+
+        assert_eq!(outcome.removed, 0);
+        assert_eq!(outcome.moved_to_overwrite, 2);
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/user.sav")).unwrap(), b"save-updated");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new.sav")).unwrap(), b"new-save");
+        assert!(!f.game.join("Stalker2/Saved/user.sav").exists());
+        assert!(!f.game.join("Stalker2/Saved/new.sav").exists());
+        assert_eq!(std::fs::read(f.game.join("Stalker2/Config/keep.ini")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn overwrite_move_preserves_paths_and_never_overwrites() {
+        let f = fixture("overwrite");
+        write(&f.overwrite, "Stalker2/Saved/new/config.ini", b"existing");
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
+        write(&f.game, "Stalker2/Saved/new/config.ini", b"captured");
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.moved_to_overwrite, 1);
+        assert!(outcome.overwrite[0].renamed);
+        assert_eq!(outcome.overwrite[0].target, "Stalker2/Saved/new/config.1.ini");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new/config.ini")).unwrap(), b"existing");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new/config.1.ini")).unwrap(), b"captured");
+    }
+
+    #[test]
+    fn restore_moves_backup_content_back() {
+        let f = fixture("restore");
+        let target = "Stalker2/Config/engine.ini";
+        write(&f.game, target, b"vanilla");
+        let src = write(&f.root, "mods/m/files/engine.ini", b"modded");
+        let backup = write(&f.data, "backups/Stalker2/Config/engine.ini", b"vanilla");
+        let plan = plan(target, &src);
+        let deployment = Deployment {
+            game_path: f.game.to_string_lossy().into_owned(),
+            files: vec![DeployedFile {
+                target: target.into(),
+                source: src.to_string_lossy().into_owned(),
+                mod_id: "mod".into(),
+                size: 7,
+                mtime: 1,
+                backup: Some(backup.to_string_lossy().into_owned()),
+            }],
+            ..Deployment::default()
+        };
+        f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        // deploy: original moved to backup, mod file placed at the target
+        std::fs::remove_file(f.game.join(target)).unwrap();
+        write(&f.game, target, b"modded");
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.restored, 1);
+        assert_eq!(std::fs::read(f.game.join(target)).unwrap(), b"vanilla");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn created_empty_directories_are_removed() {
+        let f = fixture("dirs");
+        let src = write(&f.root, "mods/m/files/mod.pak", b"moddata");
+        let plan = plan("Stalker2/Content/Paks/~mods/newdir/mod.pak", &src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        let created = f.game.join("Stalker2/Content/Paks/~mods/newdir");
+        write(&f.game, "Stalker2/Content/Paks/~mods/newdir/mod.pak", b"moddata");
+        assert!(created.is_dir());
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.removed, 1);
+        assert_eq!(outcome.removed_dirs, 1);
+        assert!(!created.exists());
+        assert!(f.game.join("Stalker2/Content/Paks/~mods").is_dir());
+    }
+}

@@ -57,13 +57,22 @@ pub struct RecoveryPlan {
 /// An empty baseline is treated as unknown: non-deployment files are left alone
 /// instead of being moved into Overwrite, which would capture the whole game.
 pub fn recovery_plan(manifest: &Manifest, baseline: &Snapshot, current: &Snapshot) -> RecoveryPlan {
+    build_recovery_plan(manifest, baseline, current, !baseline.files.is_empty())
+}
+
+/// Recovery for a baseline that is known to be valid even when it contains no
+/// files (a persisted baseline written by `begin_run`).
+pub fn recovery_plan_with_known_baseline(manifest: &Manifest, baseline: &Snapshot, current: &Snapshot) -> RecoveryPlan {
+    build_recovery_plan(manifest, baseline, current, true)
+}
+
+fn build_recovery_plan(manifest: &Manifest, baseline: &Snapshot, current: &Snapshot, baseline_known: bool) -> RecoveryPlan {
     let current_by_key: BTreeMap<String, &SnapshotEntry> =
         current.files.iter().map(|entry| (entry.path.to_lowercase(), entry)).collect();
     let baseline_by_key: BTreeMap<String, &SnapshotEntry> =
         baseline.files.iter().map(|entry| (entry.path.to_lowercase(), entry)).collect();
     let manifest_by_key: BTreeMap<String, &super::manifest::ManifestEntry> =
         manifest.files.iter().map(|entry| (entry.target.to_lowercase(), entry)).collect();
-    let baseline_known = !baseline.files.is_empty();
 
     let mut actions = Vec::new();
 
@@ -121,8 +130,7 @@ mod tests {
     use super::*;
     use crate::staging::manifest::ManifestEntry;
 
-    fn entry(path: &str, size: u64, mtime: u64) -> SnapshotEntry {
-        SnapshotEntry { path: path.into(), size, mtime }
+    fn entry(path: &str, size: u64, mtime: u64) -> SnapshotEntry {        SnapshotEntry { path: path.into(), size, mtime }
     }
 
     fn manifest_entry(target: &str, backup: Option<&str>) -> ManifestEntry {
@@ -228,5 +236,16 @@ mod tests {
             RecoveryAction::LeaveAlone { reason: LeaveReason::NoBaseline, .. }
         ));
         assert!(plan.actions.iter().all(|action| !matches!(action, RecoveryAction::MoveToOverwrite { .. })));
+    }
+
+    #[test]
+    fn known_empty_baseline_still_captures_new_files() {
+        let current = Snapshot {
+            root: "/game".into(),
+            taken_at: 1,
+            files: vec![entry("Stalker2/Saved/new.sav", 4, 40)],
+        };
+        let plan = recovery_plan_with_known_baseline(&Manifest::default(), &Snapshot::default(), &current);
+        assert!(matches!(&plan.actions[0], RecoveryAction::MoveToOverwrite { .. }));
     }
 }
