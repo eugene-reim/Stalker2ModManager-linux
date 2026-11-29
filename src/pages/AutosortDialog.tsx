@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Modal } from "../components/ui";
 import type { SortEntry } from "../types";
-import { t } from "../i18n";
+import { t, tp } from "../i18n";
 
 export function AutosortDialog({ onClose }: { onClose: () => void }) {
   const { state, run, setState, toast } = useStore();
@@ -24,33 +24,33 @@ export function AutosortDialog({ onClose }: { onClose: () => void }) {
     const s = await run(() => api.reorderMods(entries.map((e) => e.id)));
     if (s) {
       setState(s);
-      toast("success", t("Reihenfolge übernommen – zum Aktivieren „Anwenden“ klicken."));
+      toast("success", t("autosort.toast.applied"));
       onClose();
     }
   };
 
   return (
     <Modal
-      title={t("Automatisch sortieren")}
+      title={t("autosort.title")}
       onClose={onClose}
       width="max-w-2xl"
       footer={
         <>
           <span className="mr-auto self-center text-xs text-muted">
-            {entries ? (changed ? t("{n} Mod(s) werden verschoben", { n: changed }) : t("Die Reihenfolge ist bereits optimal")) : ""}
+            {entries ? (changed ? tp("autosort.summary", changed) : t("autosort.optimal")) : ""}
           </span>
           <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
           <Button variant="primary" icon={<Wand2 size={15} />} disabled={!changed} onClick={accept}>
-            {t("Übernehmen")}
+            {t("common.action.accept")}
           </Button>
         </>
       }
     >
       <p className="text-[13px] leading-relaxed text-muted">
-        {t("Grundlagen (UE4SS, MCM, Frameworks) zuerst, dann Skript-Mods, dann Pak-Mods – große Überarbeitungen vor kleinen, gezielten Änderungen, damit diese gewinnen. Patches und Kompatibilitäts-Mods kommen ans Ende bzw. direkt hinter die Mod, die sie betreffen.")}
+        {t("autosort.description")}
       </p>
       {!entries ? (
-        <p className="mt-4 text-sm text-muted">{t("Analysiere Mods …")}</p>
+        <p className="mt-4 text-sm text-muted">{t("autosort.analyzing")}</p>
       ) : (
         <ol className="mt-4 divide-y divide-line rounded-lg border border-line">
           {entries.map((e) => {
