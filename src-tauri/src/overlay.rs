@@ -1,0 +1,373 @@
+//! P3.1: a per-process overlay over the game folder.
+//!
+//! Enabled mods become ordered hardlink farms (lower layers), Overwrite is the
+//! writable upper layer and the real game folder is the bottom layer. A private
+//! user + mount namespace mounts the union over the game path, so the running
+//! game sees the merged files while the real folder stays untouched.
+//!
+//! The layer builder is pure file-system work and testable without namespaces.
+//! The mount and exec live in [`ns`] and are Linux-only.
+
+use crate::plan::{Plan, OVERWRITE_MOD_ID};
+use crate::util::slugify;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+pub mod ns;
+
+/// One mod's contribution to the overlay, in ascending load order.
+#[derive(Debug, Clone)]
+pub struct LayerSpec {
+    pub mod_id: String,
+    pub files: Vec<LayerFile>,
+    pub dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayerFile {
+    pub src: PathBuf,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerInfo {
+    pub mod_id: String,
+    pub dir: PathBuf,
+    pub files: usize,
+}
+
+/// Everything the namespace helper needs. Serialized into the child process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecSpec {
+    /// Game root, also the overlay mount point inside the namespace.
+    pub game: String,
+    /// Overwrite directory; the writable upper layer.
+    pub upper: String,
+    pub work: String,
+    /// Layer directories in ascending load order (lowest priority first).
+    pub layers: Vec<String>,
+    pub cwd: String,
+    pub argv: Vec<String>,
+}
+
+pub fn layers_root(data: &Path) -> PathBuf {
+    data.join("overlay").join("layers")
+}
+
+pub fn work_root(data: &Path) -> PathBuf {
+    data.join("overlay").join("work")
+}
+
+/// Groups the resolved plan by mod, following the profile's load order.
+pub fn specs_from_plan(plan: &Plan, db: &crate::model::Db) -> Vec<LayerSpec> {
+    let mut files: HashMap<&str, Vec<LayerFile>> = HashMap::new();
+    for file in &plan.files {
+        if file.mod_id == OVERWRITE_MOD_ID {
+            continue;
+        }
+        files.entry(file.mod_id.as_str()).or_default().push(LayerFile {
+            src: file.src.clone(),
+            target: file.target.clone(),
+        });
+    }
+    let mut specs = Vec::new();
+    for pm in &db.profile().mods {
+        if !pm.enabled {
+            continue;
+        }
+        let mod_files = files.remove(pm.id.as_str()).unwrap_or_default();
+        let dirs: Vec<String> = plan.dirs.iter().filter(|d| d.mod_id == pm.id).map(|d| d.target.clone()).collect();
+        if mod_files.is_empty() && dirs.is_empty() {
+            continue;
+        }
+        specs.push(LayerSpec {
+            mod_id: pm.id.clone(),
+            files: mod_files,
+            dirs,
+        });
+    }
+    specs
+}
+
+/// Rejects absolute paths, `..`, drive prefixes and empty results.
+pub fn sanitize_target(target: &str) -> Option<String> {
+    let normalized = target.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in normalized.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return None;
+        }
+        parts.push(part);
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Builds the merged lower layer.
+///
+/// The resolved plan already contains only winning files, so one merged
+/// directory is functionally identical to per-mod layers and keeps the
+/// `mount(2)` option string inside the kernel's one-page limit.
+pub fn build_layers(specs: &[LayerSpec], root: &Path) -> Result<Vec<LayerInfo>> {
+    if root.exists() {
+        fs::remove_dir_all(root).with_context(|| format!("clear overlay layers {}", root.display()))?;
+    }
+    let dir = root.join("merged");
+    fs::create_dir_all(&dir)?;
+
+    // lower-case target -> (winning layer index, exact target)
+    let mut winners: HashMap<String, (usize, String)> = HashMap::new();
+    for (index, spec) in specs.iter().enumerate() {
+        for file in &spec.files {
+            if let Some(target) = sanitize_target(&file.target) {
+                winners.insert(target.to_lowercase(), (index, target));
+            }
+        }
+    }
+
+    let mut files = 0usize;
+    for (index, spec) in specs.iter().enumerate() {
+        for file in &spec.files {
+            let Some(target) = sanitize_target(&file.target) else { continue };
+            if winners.get(&target.to_lowercase()) != Some(&(index, target.clone())) {
+                continue;
+            }
+            let destination = crate::util::join_rel(&dir, &target);
+            let Some(parent) = destination.parent() else { continue };
+            fs::create_dir_all(parent)?;
+            if destination.exists() {
+                continue;
+            }
+            if fs::hard_link(&file.src, &destination).is_err() {
+                // Different filesystem or a filesystem without hardlinks.
+                fs::copy(&file.src, &destination)
+                    .with_context(|| format!("link or copy {} -> {}", file.src.display(), destination.display()))?;
+            }
+            files += 1;
+        }
+    }
+    for spec in specs {
+        for target in &spec.dirs {
+            if let Some(target) = sanitize_target(target) {
+                fs::create_dir_all(crate::util::join_rel(&dir, &target))?;
+            }
+        }
+    }
+    Ok(vec![LayerInfo {
+        mod_id: "merged".into(),
+        dir,
+        files,
+    }])
+}
+
+/// `lowerdir` value: highest-priority mod layer first, real game folder last.
+#[allow(dead_code)]
+pub fn lowerdir(layers: &[LayerInfo], game: &Path) -> Result<String> {
+    let paths: Vec<String> = layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect();
+    lowerdir_from_paths(&paths, game)
+}
+
+/// Same as [`lowerdir`] for plain paths (used by the namespace helper).
+pub fn lowerdir_from_paths(layers: &[String], game: &Path) -> Result<String> {
+    let mut dirs: Vec<String> = layers.iter().rev().cloned().collect();
+    dirs.push(game.to_string_lossy().into_owned());
+    for dir in &dirs {
+        if dir.contains(':') || dir.contains(',') {
+            bail!("overlay path contains a reserved character (':' or ','): {dir}");
+        }
+    }
+    Ok(dirs.join(":"))
+}
+
+/// Creates a fresh work directory; overlayfs requires an empty one.
+pub fn make_work(data: &Path, tag: &str) -> Result<PathBuf> {
+    let root = work_root(data);
+    fs::create_dir_all(&root)?;
+    let dir = root.join(format!("{}-{}", slugify(tag, 24), uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Removes stale work directories, keeping the one currently in use.
+pub fn reap_work(data: &Path, keep: Option<&Path>) -> usize {
+    let root = work_root(data);
+    let Ok(entries) = fs::read_dir(&root) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.is_some_and(|keep| keep == path) {
+            continue;
+        }
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && remove_work(&path) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Overlayfs leaves its own `work` directory with mode 000 behind, so a plain
+/// `remove_dir_all` fails with EACCES. Make the tree traversable first.
+pub fn remove_work(path: &Path) -> bool {
+    #[cfg(unix)]
+    fn unlock(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = fs::symlink_metadata(path) else { return };
+        if !meta.is_dir() {
+            return;
+        }
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                unlock(&entry.path());
+            }
+        }
+    }
+    #[cfg(unix)]
+    unlock(path);
+    fs::remove_dir_all(path).is_ok()
+}
+
+/// Renders the plan summary used by the CLI and debugging output.
+pub fn describe(layers: &[LayerInfo], game: &Path, upper: &Path) -> String {
+    let mut text = String::new();
+    for layer in layers {
+        text.push_str(&format!("layer {}: {} files -> {}\n", layer.mod_id, layer.files, layer.dir.display()));
+    }
+    text.push_str(&format!("upper: {}\n", upper.display()));
+    text.push_str(&format!("game:  {}\n", game.display()));
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("s2mm-overlay-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, content: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_targets() {
+        assert_eq!(sanitize_target("Stalker2/Content/a.pak").as_deref(), Some("Stalker2/Content/a.pak"));
+        assert_eq!(sanitize_target("Stalker2\\Content\\a.pak").as_deref(), Some("Stalker2/Content/a.pak"));
+        assert_eq!(sanitize_target("../escape").as_deref(), None);
+        assert_eq!(sanitize_target("/abs").as_deref(), Some("abs"));
+        assert_eq!(sanitize_target("C:/game/file").as_deref(), None);
+        assert_eq!(sanitize_target("").as_deref(), None);
+    }
+
+    #[test]
+    fn layers_are_hardlinks_in_load_order() {
+        let root = temp("farm");
+        let mods = temp("farm-mods");
+        let low = mods.join("low.pak");
+        let high = mods.join("high.pak");
+        write(&low, "low");
+        write(&high, "high");
+
+        let layers = build_layers(
+            &[
+                LayerSpec {
+                    mod_id: "low".into(),
+                    files: vec![LayerFile { src: low.clone(), target: "Stalker2/Content/Paks/~mods/a.pak".into() }],
+                    dirs: vec![],
+                },
+                LayerSpec {
+                    mod_id: "high".into(),
+                    files: vec![LayerFile { src: high.clone(), target: "Stalker2/Content/Paks/~mods/b.pak".into() }],
+                    dirs: vec!["Stalker2/Mods/Empty".into()],
+                },
+            ],
+            &root,
+        )
+        .unwrap();
+
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].files, 2);
+        assert_eq!(layers[0].mod_id, "merged");
+        let a = layers[0].dir.join("Stalker2/Content/Paks/~mods/a.pak");
+        let b = layers[0].dir.join("Stalker2/Content/Paks/~mods/b.pak");
+        assert_eq!(fs::metadata(&a).unwrap().ino(), fs::metadata(&low).unwrap().ino(), "farm must hardlink, not copy");
+        assert_eq!(fs::metadata(&b).unwrap().ino(), fs::metadata(&high).unwrap().ino());
+        assert!(layers[0].dir.join("Stalker2/Mods/Empty").is_dir());
+        assert!(lowerdir(&layers, Path::new("/game")).unwrap().ends_with("/game"));
+    }
+
+    #[test]
+    fn case_only_conflicts_keep_the_higher_priority_file() {
+        let root = temp("case");
+        let mods = temp("case-mods");
+        let low = mods.join("low.pak");
+        let high = mods.join("high.pak");
+        write(&low, "low");
+        write(&high, "high");
+
+        let layers = build_layers(
+            &[
+                LayerSpec {
+                    mod_id: "low".into(),
+                    files: vec![LayerFile { src: low, target: "Stalker2/Content/Paks/~mods/Same.pak".into() }],
+                    dirs: vec![],
+                },
+                LayerSpec {
+                    mod_id: "high".into(),
+                    files: vec![LayerFile { src: high, target: "Stalker2/Content/Paks/~mods/same.pak".into() }],
+                    dirs: vec![],
+                },
+            ],
+            &root,
+        )
+        .unwrap();
+
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].files, 1, "the shadowed case variant must be dropped");
+        assert_eq!(
+            fs::read_to_string(layers[0].dir.join("Stalker2/Content/Paks/~mods/same.pak")).unwrap(),
+            "high"
+        );
+        assert!(!layers[0].dir.join("Stalker2/Content/Paks/~mods/Same.pak").exists());
+    }
+
+    #[test]
+    fn rebuild_replaces_previous_layers() {
+        let root = temp("rebuild");
+        let mods = temp("rebuild-mods");
+        let file = mods.join("a.pak");
+        write(&file, "a");
+        let spec = LayerSpec {
+            mod_id: "m".into(),
+            files: vec![LayerFile { src: file, target: "a.pak".into() }],
+            dirs: vec![],
+        };
+        build_layers(std::slice::from_ref(&spec), &root).unwrap();
+        build_layers(std::slice::from_ref(&spec), &root).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn work_dirs_are_reaped_but_the_active_one_survives() {
+        let data = temp("work");
+        let first = make_work(&data, "run").unwrap();
+        let second = make_work(&data, "run").unwrap();
+        assert_eq!(reap_work(&data, Some(&second)), 1);
+        assert!(!first.exists());
+        assert!(second.is_dir());
+    }
+}

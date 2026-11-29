@@ -6,6 +6,10 @@ All notable changes to the Linux build of S2MM.
 
 ### Added
 
+- Headless overlay commands for the P3 preview: `s2mm overlay farm` builds a
+  hardlink layer from the resolved plan and `s2mm overlay run -- <cmd>` runs a
+  command with the game folder overlaid in a private user+mount namespace
+  (Overwrite is the writable upper layer). The real game folder is untouched.
 - Right-click context menu on mod rows, MO2-style: open, enable/disable,
   install options, files/exclusions, configs, load-order moves, per-mod update
   check and Nexus update, reinstall from archive or download, open mod folder

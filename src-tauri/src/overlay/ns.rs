@@ -1,0 +1,158 @@
+//! Linux namespace helper for the P3 overlay.
+//!
+//! The parent process spawns the current executable again with [`EXEC_ARG`]
+//! and the serialized [`ExecSpec`] in [`SPEC_ENV`]. The child is a fresh,
+//! single-threaded process, which makes `unshare` + `mount` + `exec` safe.
+
+use super::ExecSpec;
+use anyhow::{bail, Context, Result};
+use std::ffi::CString;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, ExitStatus};
+
+pub const EXEC_ARG: &str = "overlay-exec";
+pub const SPEC_ENV: &str = "S2MM_OVERLAY_SPEC";
+
+pub fn is_exec_invocation() -> bool {
+    std::env::args().nth(1).as_deref() == Some(EXEC_ARG)
+}
+
+/// Child entry point: read the spec, set up the namespace and exec the game.
+pub fn exec_from_env() -> Result<()> {
+    let raw = std::env::var(SPEC_ENV).context("missing S2MM_OVERLAY_SPEC")?;
+    let spec: ExecSpec = serde_json::from_str(&raw).context("invalid overlay spec")?;
+    exec(&spec)
+}
+
+/// Command that runs `spec.argv` inside the overlay namespace.
+pub fn command(spec: &ExecSpec) -> Result<Command> {
+    let exe = std::env::current_exe().context("cannot locate the S2MM executable")?;
+    command_with(&exe, spec)
+}
+
+/// Same as [`command`] for an explicit S2MM binary (integration tests).
+pub fn command_with(exe: &Path, spec: &ExecSpec) -> Result<Command> {
+    let mut cmd = Command::new(exe);
+    cmd.arg(EXEC_ARG).env(SPEC_ENV, serde_json::to_string(spec)?);
+    Ok(cmd)
+}
+
+/// Runs the command and waits for it. Mounts disappear with the child.
+pub fn execute(spec: &ExecSpec) -> Result<ExitStatus> {
+    command(spec)?.status().context("start the overlay helper")
+}
+
+fn exec(spec: &ExecSpec) -> Result<()> {
+    if spec.argv.is_empty() {
+        bail!("overlay exec: empty command");
+    }
+    let game = Path::new(&spec.game);
+    if !game.is_dir() {
+        bail!("overlay exec: game folder does not exist: {}", game.display());
+    }
+    if !Path::new(&spec.upper).is_dir() {
+        bail!("overlay exec: upper directory does not exist: {}", spec.upper);
+    }
+
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("unshare(CLONE_NEWUSER|CLONE_NEWNS)");
+    }
+    // Unprivileged mappings; the uid stays the same so Wine sees the real user.
+    write_proc("/proc/self/setgroups", "deny")?;
+    write_proc("/proc/self/uid_map", &format!("{uid} {uid} 1"))?;
+    write_proc("/proc/self/gid_map", &format!("{gid} {gid} 1"))?;
+
+    // Never propagate the overlay mount back to the host namespace.
+    let root = CString::new("/")?;
+    if unsafe {
+        libc::mount(
+            std::ptr::null(),
+            root.as_ptr(),
+            std::ptr::null(),
+            (libc::MS_REC | libc::MS_PRIVATE) as libc::c_ulong,
+            std::ptr::null(),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error()).context("make mounts private");
+    }
+
+    let lower = super::lowerdir_from_paths(&spec.layers, game)?;
+    let options = format!("lowerdir={lower},upperdir={},workdir={}", spec.upper, spec.work);
+    match mount_overlay(game, &options) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+            // Filesystems without trusted xattrs need user xattrs in a userns.
+            mount_overlay(game, &format!("{options},userxattr"))
+                .with_context(|| format!("mount overlay over {}", game.display()))?;
+        }
+        Err(error) => return Err(error).with_context(|| format!("mount overlay over {}", game.display())),
+    }
+
+    // No setuid helpers from here on; capabilities are gone after exec anyway.
+    unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    }
+
+    std::env::set_current_dir(&spec.cwd).with_context(|| format!("chdir {}", spec.cwd))?;
+    let program = CString::new(spec.argv[0].as_str())?;
+    let args: Vec<CString> = spec
+        .argv
+        .iter()
+        .map(|arg| CString::new(arg.as_str()))
+        .collect::<std::result::Result<_, _>>()?;
+    let mut pointers: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    pointers.push(std::ptr::null());
+    unsafe {
+        libc::execvp(program.as_ptr(), pointers.as_ptr());
+    }
+    Err(std::io::Error::last_os_error()).with_context(|| format!("exec {}", spec.argv[0]))
+}
+
+fn mount_overlay(target: &Path, options: &str) -> std::io::Result<()> {
+    let source = cstring("overlay")?;
+    let target = cstring(&target.to_string_lossy())?;
+    let fstype = cstring("overlay")?;
+    let options = cstring(options)?;
+    let result = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            target.as_ptr(),
+            fstype.as_ptr(),
+            0,
+            options.as_ptr() as *const libc::c_void,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn cstring(value: &str) -> std::io::Result<CString> {
+    CString::new(value).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in overlay option"))
+}
+
+fn write_proc(path: &str, value: &str) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("open {path}"))?;
+    file.write_all(value.as_bytes()).with_context(|| format!("write {path}"))?;
+    Ok(())
+}
+
+/// User namespaces may be disabled by a distribution; callers can fall back.
+#[allow(dead_code)]
+pub fn user_namespaces_available() -> bool {
+    Command::new("unshare")
+        .args(["--user", "--map-current-user", "true"])
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
