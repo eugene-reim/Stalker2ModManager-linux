@@ -10,6 +10,12 @@ All notable changes to the Linux build of S2MM.
   hardlink layer from the resolved plan and `s2mm overlay run -- <cmd>` runs a
   command with the game folder overlaid in a private user+mount namespace
   (Overwrite is the writable upper layer). The real game folder is untouched.
+- Experimental overlay mode (Settings → Launch, Linux + Lutris): Run builds a
+  per-process overlay and starts the game through a stable wrapper in
+  `system.prefix_command` instead of copying mods into the game folder. Falls
+  back to normal deployment when user namespaces, Lutris or a free
+  `prefix_command` are unavailable; the wrapper passes commands through when no
+  session is active.
 - Overlay sessions: `s2mm overlay session` shows the active run and
   `s2mm overlay finish` writes changed mod-owned configs back into the mod
   library, removes them from Overwrite, prunes empty copy-up folders and

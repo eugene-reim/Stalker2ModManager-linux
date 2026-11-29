@@ -69,6 +69,10 @@ pub struct Settings {
     /// "auto" (system language), "de" or "en".
     #[serde(default = "auto_language")]
     pub language: String,
+    /// Experimental: mount mods as a per-process overlay instead of copying
+    /// them into the game folder (Linux, Lutris, unprivileged user namespaces).
+    #[serde(default)]
+    pub overlay_staging: bool,
 }
 
 fn auto_language() -> String {
@@ -97,6 +101,7 @@ impl Default for Settings {
             first_run_done: false,
             language: auto_language(),
             protect_engine_ini: true,
+            overlay_staging: false,
         }
     }
 }

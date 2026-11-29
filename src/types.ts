@@ -23,6 +23,7 @@ export interface Settings {
   firstRunDone: boolean;
   language: string;
   protectEngineIni: boolean;
+  overlayStaging: boolean;
 }
 
 export interface VanillaReport {

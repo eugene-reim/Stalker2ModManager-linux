@@ -235,6 +235,7 @@ const state = (): AppState => ({
     language: params.get("lang") ?? "auto",
     ...settingsOverride,
     protectEngineIni,
+    overlayStaging: false,
   },
   game: {
     path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl",

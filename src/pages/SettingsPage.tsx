@@ -215,6 +215,9 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.launch")}>
+          <Row label={t("settings.launch.overlay")} desc={t("settings.launch.overlayHint")}>
+            <Toggle checked={s.overlayStaging} label={t("settings.launch.overlay")} onChange={(v) => save({ overlayStaging: v })} />
+          </Row>
           <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
             <Select
               align="end"
