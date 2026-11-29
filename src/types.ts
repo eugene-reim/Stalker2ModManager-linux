@@ -1,6 +1,6 @@
 export type Platform = "steam" | "gamePass" | "gog" | "epic" | "unknown";
 export type LaunchMethod = "auto" | "steam" | "direct" | "lutris";
-export type TargetKind = "pak" | "zoneKit" | "ue4ss" | "binary" | "gameFile";
+export type TargetKind = "pak" | "zoneKit" | "ue4ss" | "binary" | "asi" | "gameFile";
 export type GroupKind = "exactlyOne" | "atMostOne" | "atLeastOne" | "any" | "all";
 
 export interface Settings {
@@ -242,6 +242,8 @@ export interface AppState {
   tools: ToolsView;
   externalTools: Tool[];
   run: RunView;
+  asiLoader: string | null;
+  asiPlugins: number;
 }
 
 export type RunKind = "game" | "tool";

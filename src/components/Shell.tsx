@@ -271,10 +271,11 @@ function MenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={onClick}
+      title={typeof children === "string" ? children : undefined}
       className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-muted hover:bg-hover hover:text-text disabled:opacity-40"
     >
-      {icon}
-      {children}
+      <span className="shrink-0">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{children}</span>
     </button>
   );
 }
@@ -327,12 +328,6 @@ export function TopBar() {
         </button>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {state.pending && (
-          <span className="mr-2 flex items-center gap-2 whitespace-nowrap text-xs text-accent">
-            <span className="pulse-dot h-2 w-2 rounded-full bg-accent" />
-            {t("shell.topbar.notApplied")}
-          </span>
-        )}
         {owned ? (
           <Button variant="danger" icon={<Square size={14} />} onClick={stop}>
             {t("shell.topbar.stop")}
@@ -365,7 +360,7 @@ export function TopBar() {
                 <div className="fixed inset-0 z-20" onClick={() => setRunMenu(false)} />
                 <div
                   role="menu"
-                  className="absolute right-0 top-11 z-30 w-64 rounded-lg border border-line-strong bg-raised p-1.5 shadow-xl"
+                  className="absolute right-0 top-11 z-30 w-80 max-w-[min(22rem,90vw)] rounded-lg border border-line-strong bg-raised p-1.5 shadow-xl"
                 >
                   <MenuItem icon={<Play size={15} />} onClick={() => start()}>
                     {t("shell.topbar.runGame")}

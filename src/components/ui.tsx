@@ -275,5 +275,6 @@ export const kindLabel: Record<string, { label: MessageKey; title: MessageKey }>
   zoneKit: { label: "kinds.zoneKit.label", title: "kinds.zoneKit.title" },
   ue4ss: { label: "kinds.ue4ss.label", title: "kinds.ue4ss.title" },
   binary: { label: "kinds.binary.label", title: "kinds.binary.title" },
+  asi: { label: "kinds.asi.label", title: "kinds.asi.title" },
   gameFile: { label: "kinds.gameFile.label", title: "kinds.gameFile.title" },
 };

@@ -216,10 +216,14 @@ impl Core {
         let mut pending = false;
         let mut unmanaged = Vec::new();
         let mut dll_conflicts: Vec<DllConflict> = Vec::new();
+        let mut asi_loader = None;
+        let mut asi_plugins = 0;
         if let Some(g) = game.as_ref().filter(|g| g.valid) {
             let plan = plan::build(&self.db, g, &library);
             pending = plan.fingerprint != self.deployment.fingerprint
                 && !(plan.files.is_empty() && self.deployment.files.is_empty());
+            asi_loader = plan::find_asi_loader(g, &plan);
+            asi_plugins = plan.files.iter().filter(|file| crate::util::ext_lower(&file.target) == "asi").count();
             conflicts = plan::conflicts(&plan, &mut self.cache);
             per_mod = plan.per_mod.into_iter().collect();
             unmanaged = deploy::unmanaged(g, &self.deployment);
@@ -280,6 +284,8 @@ impl Core {
             conflict_errors: conflicts.errors.len(),
             tools: self.tools(),
             run: self.run_view(),
+            asi_loader,
+            asi_plugins,
             recovery_warnings: self.recovery_warnings.clone(),
         }
     }
@@ -380,6 +386,8 @@ struct StateView {
     conflict_errors: usize,
     tools: ToolsView,
     run: staging::state::RunView,
+    asi_loader: Option<String>,
+    asi_plugins: usize,
     recovery_warnings: Vec<String>,
 }
 

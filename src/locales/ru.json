@@ -575,7 +575,6 @@
   "shell.recovery.title": "Проверьте",
   "shell.topbar.applyAnyway": "Всё равно применить",
   "shell.topbar.dllConflictConfirm": "DLL-конфликты: {files}. При применении победит мод ниже в порядке загрузки. Всё равно продолжить?",
-  "shell.topbar.notApplied": "Не развёрнуто — «Запустить» применит изменения",
   "shell.topbar.openGameFolder": "Открыть папку игры",
   "tools.add": "Добавить инструмент",
   "tools.confirm.remove": "Удалить «{name}»?",
@@ -673,5 +672,9 @@
   "shell.topbar.stopConfirm": "Остановить {label}? S2MM завершит дерево процессов и восстановит папку игры.",
   "shell.topbar.externalGame": "Stalker 2 запущен вне S2MM. S2MM не может его остановить.",
   "shell.topbar.externalShort": "Внешняя игра",
-  "tools.runWhileBusy": "Сначала остановите запущенную игру или инструмент."
+  "tools.runWhileBusy": "Сначала остановите запущенную игру или инструмент.",
+  "kinds.asi.label": "ASI",
+  "kinds.asi.title": "ASI-плагин (требуется ASI-загрузчик)",
+  "mods.banner.asiLoader": "Найдены ASI-плагины, но Ultimate ASI Loader не обнаружен. Включите мод с dsound.dll/version.dll или установите Ultimate ASI Loader x64.",
+  "mods.action.getAsiLoader": "Скачать ASI Loader"
 }
