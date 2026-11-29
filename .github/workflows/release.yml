@@ -10,7 +10,40 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Frontend, i18n, tests and version checks
+        run: npm run check
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
   build:
+    needs: check
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -57,6 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
+      - uses: actions/checkout@v4
+
       - name: Check whether this release is already published
         id: existing
         env:
@@ -68,6 +103,11 @@ jobs:
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Generate release notes from CHANGELOG.md
+        if: steps.existing.outputs.published != 'true'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: node scripts/changelog-notes.mjs "${VERSION#v}" release-notes.md
       - uses: actions/download-artifact@v4
         if: steps.existing.outputs.published != 'true'
         with:
@@ -80,4 +120,5 @@ jobs:
         if: steps.existing.outputs.published != 'true'
         with:
           draft: true
+          body_path: release-notes.md
           files: out/*
