@@ -669,11 +669,21 @@ const CONFIG_EXTS: [&str; 6] = ["ini", "cfg", "json", "yaml", "yml", "xml"];
 
 /// Copies runtime changes to mod configs and Overwrite-owned files back into the
 /// Overwrite layer before recovery removes/restores the deployed game files.
+fn is_capture_excluded(target: &str) -> bool {
+    let target = target.replace('\\', "/").to_lowercase();
+    target.ends_with("/ue4ss/ue4ss-settings.ini")
+        || target.ends_with("/ue4ss/vtablelayout.ini")
+        || target.ends_with("/ue4ss/mods/mods.txt")
+}
+
 fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &Path, overwrite: &Path) -> usize {
     let current_by_key: BTreeMap<String, &SnapshotEntry> =
         current.files.iter().map(|entry| (entry.path.to_lowercase(), entry)).collect();
     let mut captured = 0;
     for file in &manifest.files {
+        if is_capture_excluded(&file.target) {
+            continue;
+        }
         let Some(now) = current_by_key.get(&file.target.to_lowercase()) else { continue };
         if now.size == file.size && now.mtime == file.mtime {
             continue;
@@ -1314,6 +1324,44 @@ mod tests {
         assert!(!f.overwrite.join(config).exists());
         assert!(!f.overwrite.join(log).exists());
         assert_eq!(std::fs::read(f.overwrite.join(preset)).unwrap(), b"new");
+    }
+
+    #[test]
+    fn does_not_capture_ue4ss_framework_configs() {
+        let f = fixture("capture-exclusions");
+        let settings = "Stalker2/Binaries/Win64/ue4ss/UE4SS-settings.ini";
+        let vtable = "Stalker2/Binaries/Win64/ue4ss/VTableLayout.ini";
+        let mods_txt = "Stalker2/Binaries/Win64/ue4ss/Mods/mods.txt";
+        let s2ae = "Stalker2/Binaries/Win64/S2AE.cfg";
+        for target in [settings, vtable, mods_txt, s2ae] {
+            write(&f.game, target, b"changed");
+        }
+        let entry = |target: &str| ManifestEntry {
+            target: target.into(),
+            mod_id: "m".into(),
+            size: 1,
+            mtime: 1,
+            hash: None,
+            backup: None,
+        };
+        let manifest = Manifest {
+            files: vec![entry(settings), entry(vtable), entry(mods_txt), entry(s2ae)],
+            ..Manifest::default()
+        };
+        let current = Snapshot {
+            root: f.game.to_string_lossy().into_owned(),
+            taken_at: 2,
+            files: [settings, vtable, mods_txt, s2ae]
+                .iter()
+                .map(|path| SnapshotEntry { path: (*path).into(), size: 7, mtime: 2 })
+                .collect(),
+        };
+        let captured = capture_runtime_configs(&manifest, &current, &f.game, &f.overwrite);
+        assert_eq!(captured, 1);
+        assert!(!f.overwrite.join(settings).exists());
+        assert!(!f.overwrite.join(vtable).exists());
+        assert!(!f.overwrite.join(mods_txt).exists());
+        assert_eq!(std::fs::read(f.overwrite.join(s2ae)).unwrap(), b"changed");
     }
 
     #[test]
