@@ -5,9 +5,7 @@ use crate::model::{LaunchMethod, Platform, Settings, Tool};
 use crate::{lutris, tr, util};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-#[cfg(windows)]
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 fn extension(path: &Path) -> String {
     path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
@@ -105,7 +103,7 @@ fn windows_path(prefix: &Path, path: &Path) -> String {
     }
 }
 
-pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<()> {
+pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child> {
     let path = validated_path(&tool.path)?;
     let args = split_args(&tool.args);
     let work_dir = tool
@@ -155,14 +153,7 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        command
-            .spawn()
-            .context(tr!(
-                "Tool konnte nicht gestartet werden.",
-                "Could not start the tool.",
-                "Не удалось запустить инструмент."
-            ))?;
-        return Ok(());
+        return spawn(command);
     }
 
     #[cfg(not(windows))]
@@ -176,12 +167,7 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<()> {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            command.spawn().context(tr!(
-                "Tool konnte nicht gestartet werden.",
-                "Could not start the tool.",
-                "Не удалось запустить инструмент."
-            ))?;
-            return Ok(());
+            return spawn(command);
         }
 
         let runtime = lutris::runtime_for_root(&game.root())?;
@@ -221,18 +207,28 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         lutris::sanitize(&mut command);
-        command
-            .spawn()
-            .context(tr!(
-                "Tool konnte nicht über Wine gestartet werden.",
-                "Could not start the tool through Wine.",
-                "Не удалось запустить инструмент через Wine."
-            ))?;
-        return Ok(());
+        return spawn(command).context(tr!(
+            "Tool konnte nicht über Wine gestartet werden.",
+            "Could not start the tool through Wine.",
+            "Не удалось запустить инструмент через Wine."
+        ));
     }
 
-    #[allow(unreachable_code)]
-    Ok(())
+}
+
+/// Starts the tool in its own process group on Unix so Stop can terminate the
+/// whole tree. Windows uses taskkill /T instead.
+fn spawn(mut command: Command) -> Result<Child> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn().context(tr!(
+        "Tool konnte nicht gestartet werden.",
+        "Could not start the tool.",
+        "Не удалось запустить инструмент."
+    ))
 }
 
 #[cfg(test)]

@@ -3,7 +3,6 @@
 use crate::tr;
 
 use crate::model::{LaunchMethod, Platform, Settings};
-#[cfg(windows)]
 use crate::util::hidden_command;
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -342,27 +341,237 @@ fn steam_libraries() -> Vec<PathBuf> {
     libs
 }
 
+/// PIDs of the game's shipping executables. Empty when the game is not running.
 #[cfg(windows)]
-pub fn is_running() -> bool {
-    let Ok(out) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() else {
-        return false;
+pub fn running_pids() -> Vec<u32> {
+    let Ok(output) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() else {
+        return Vec::new();
     };
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    SHIPPING_EXES.iter().any(|e| text.contains(&e.to_lowercase()))
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.trim_matches('"').split("\",\"");
+            let image = fields.next()?.to_lowercase();
+            if !SHIPPING_EXES.iter().any(|exe| image == exe.to_lowercase()) {
+                return None;
+            }
+            fields.next()?.parse().ok()
+        })
+        .collect()
 }
 
 /// Under Proton the game shows up as a process whose command line names the exe.
 #[cfg(not(windows))]
+pub fn running_pids() -> Vec<u32> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut pids: Vec<u32> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+            let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
+            let cmdline = String::from_utf8_lossy(&cmdline).to_lowercase();
+            if SHIPPING_EXES.iter().any(|exe| cmdline.contains(&exe.to_lowercase())) && process_alive(pid) {
+                Some(pid)
+            } else {
+                None
+            }
+        })
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
 pub fn is_running() -> bool {
-    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
-    rd.flatten().any(|e| {
-        std::fs::read(e.path().join("cmdline"))
-            .map(|c| {
-                let c = String::from_utf8_lossy(&c).to_lowercase();
-                SHIPPING_EXES.iter().any(|x| c.contains(&x.to_lowercase()))
-            })
-            .unwrap_or(false)
-    })
+    !running_pids().is_empty()
+}
+
+/// True while a process exists and is not a zombie. Linux reads /proc; Windows
+/// falls back to tasklist.
+#[cfg(not(windows))]
+pub fn process_alive(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let Some((_, rest)) = stat.rsplit_once(')') else { return false };
+    !matches!(rest.split_whitespace().next(), Some("Z") | Some("X"))
+}
+
+#[cfg(windows)]
+pub fn process_alive(pid: u32) -> bool {
+    hidden_command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+        .unwrap_or(false)
+}
+
+/// Tool processes are started in their own process group, so the group leader's
+/// PID is also the group id.
+#[cfg(unix)]
+pub fn process_group_alive(pgid: u32) -> bool {
+    hidden_command("kill")
+        .args(["-0", "--", &format!("-{pgid}")])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+pub fn process_group_alive(pid: u32) -> bool {
+    process_alive(pid)
+}
+
+#[cfg(unix)]
+fn signal(args: &[&str]) {
+    let _ = hidden_command("kill").args(args).status();
+}
+
+#[cfg(unix)]
+fn signal_pid(pid: u32, signal_name: &str) {
+    signal(&[signal_name, "--", &pid.to_string()]);
+}
+
+#[cfg(unix)]
+fn signal_group(pgid: u32, signal_name: &str) {
+    signal(&[signal_name, "--", &format!("-{pgid}")]);
+}
+
+#[cfg(unix)]
+fn descendants(root: u32) -> Vec<u32> {
+    use std::collections::HashMap;
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut parents: HashMap<u32, u32> = HashMap::new();
+    for entry in rd.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let Some((_, rest)) = stat.rsplit_once(')') else { continue };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        if let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) {
+            parents.insert(pid, ppid);
+        }
+    }
+    let mut out = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for (pid, ppid) in &parents {
+            if *ppid == parent && *pid != root && !out.contains(pid) {
+                out.push(*pid);
+                frontier.push(*pid);
+            }
+        }
+    }
+    out
+}
+
+/// Terminates a process or its process group: SIGTERM first, then SIGKILL.
+#[cfg(unix)]
+pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
+    if group {
+        if !process_group_alive(pid) {
+            return Ok(());
+        }
+        let mut targets = descendants(pid);
+        targets.push(pid);
+        signal_group(pid, "-TERM");
+        for child in &targets {
+            signal_pid(*child, "-TERM");
+        }
+        for _ in 0..100 {
+            if !process_alive(pid) && targets.iter().all(|target| !process_alive(*target)) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        signal_group(pid, "-KILL");
+        for child in &targets {
+            signal_pid(*child, "-KILL");
+        }
+        for _ in 0..40 {
+            if !process_alive(pid) && targets.iter().all(|target| !process_alive(*target)) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        bail!(tr!(
+            "Prozessgruppe {pid} konnte nicht beendet werden.",
+            "Process group {pid} could not be terminated.",
+            "Группу процессов {pid} не удалось завершить.",
+            pid = pid
+        ));
+    }
+
+    if !process_alive(pid) {
+        return Ok(());
+    }
+    let mut targets = descendants(pid);
+    targets.push(pid);
+    for target in &targets {
+        signal_pid(*target, "-TERM");
+    }
+    for _ in 0..100 {
+        if targets.iter().all(|target| !process_alive(*target)) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for target in &targets {
+        signal_pid(*target, "-KILL");
+    }
+    for _ in 0..40 {
+        if targets.iter().all(|target| !process_alive(*target)) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    bail!(tr!(
+        "Prozess {pid} konnte nicht beendet werden.",
+        "Process {pid} could not be terminated.",
+        "Процесс {pid} не удалось завершить.",
+        pid = pid
+    ));
+}
+
+#[cfg(windows)]
+pub fn stop_process_tree(pid: u32, _group: bool) -> Result<()> {
+    if !process_alive(pid) {
+        return Ok(());
+    }
+    let status = hidden_command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    if status.map(|status| status.success()).unwrap_or(false) && !process_alive(pid) {
+        Ok(())
+    } else {
+        bail!(tr!(
+            "Prozess {pid} konnte nicht beendet werden.",
+            "Process {pid} could not be terminated.",
+            "Процесс {pid} не удалось завершить.",
+            pid = pid
+        ));
+    }
+}
+
+/// Stops every game process found by `running_pids`.
+pub fn stop_running() -> Result<()> {
+    let pids = running_pids();
+    if pids.is_empty() {
+        return Ok(());
+    }
+    let mut first_error = None;
+    for pid in pids {
+        if let Err(error) = stop_process_tree(pid, false) {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+    }
+    if !running_pids().is_empty() {
+        return Err(first_error.unwrap_or_else(|| {
+            anyhow!(tr!(
+                "Stalker 2 läuft noch und konnte nicht beendet werden.",
+                "Stalker 2 is still running and could not be stopped.",
+                "Stalker 2 всё ещё работает, и его не удалось остановить."
+            ))
+        }));
+    }
+    Ok(())
 }
 
 /// Opens a URL with the system handler (used for steam:// links).
@@ -404,4 +613,34 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
     cmd.args(settings.launch_args.split_whitespace());
     cmd.spawn()?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    #[test]
+    fn stops_a_spawned_process_tree() {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30 & wait")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        assert!(process_alive(child.id()));
+        stop_process_tree(child.id(), false).unwrap();
+        let _ = child.wait();
+        assert!(!process_alive(child.id()));
+    }
+
+    #[test]
+    fn stops_a_spawned_process_group() {
+        let mut child = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        assert!(process_group_alive(child.id()));
+        stop_process_tree(child.id(), true).unwrap();
+        let _ = child.wait();
+        assert!(!process_alive(child.id()));
+    }
 }

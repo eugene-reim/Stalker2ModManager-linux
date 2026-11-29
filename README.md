@@ -114,7 +114,7 @@ Releases include an AppImage and a Debian package for x86_64 Linux.
 2. Start S2MM and check the detected game folder.
 3. Drop your downloaded mod archives into the app.
 4. Choose installation options, arrange the load order and review conflicts.
-5. Close the game, click **Apply**, then launch the game.
+5. Close the game, then click **Run**.
 
 The AppImage is portable: make it executable with `chmod +x S2MM_<version>_amd64.AppImage` and run it. It needs FUSE 2 (`libfuse2` on Debian/Ubuntu); without FUSE, run it with `--appimage-extract-and-run`. The `.deb` package installs S2MM into the system menu.
 

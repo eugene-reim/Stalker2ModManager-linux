@@ -16,7 +16,10 @@ export function ToolsPage() {
   if (!state) return null;
   const tools = state.externalTools;
 
-  const launch = (tool: Tool) => run(() => api.launchTool(tool.id), { success: t("tools.toast.started", { name: tool.name }) });
+  const launch = async (tool: Tool) => {
+    const next = await run(() => api.runTool(tool.id), { busy: t("common.state.startingTool") });
+    if (next) setState(next);
+  };
 
   const remove = async (tool: Tool) => {
     if (!(await confirmDialog(t("tools.confirm.remove", { name: tool.name }), t("common.action.remove")))) return;
@@ -91,7 +94,13 @@ export function ToolsPage() {
                   </div>
                   {tool.args && <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{tool.args}</div>}
                 </div>
-                <Button size="sm" icon={<Play size={14} />} onClick={() => launch(tool)}>
+                <Button
+                  size="sm"
+                  icon={<Play size={14} />}
+                  onClick={() => launch(tool)}
+                  disabled={state.run.kind !== "none"}
+                  title={state.run.kind !== "none" ? t("tools.runWhileBusy") : undefined}
+                >
                   {t("tools.run")}
                 </Button>
                 <IconButton label={t("common.action.edit")} onClick={() => setDraft(tool)}>

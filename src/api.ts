@@ -23,14 +23,6 @@ export interface AddResult {
   errors: string[];
 }
 
-export interface ApplyOutcome {
-  state: AppState;
-  placed: number;
-  removed: number;
-  kept: number;
-  generated: string[];
-}
-
 export const api = {
   getState: () => invoke<AppState>("get_state"),
   detectGames: () => invoke<DetectedInstall[]>("detect_games"),
@@ -38,7 +30,9 @@ export const api = {
   setGamePath: (path: string, platform?: Platform) => invoke<AppState>("set_game_path", { path, platform: platform ?? null }),
   saveSettings: (settings: Settings) => invoke<AppState>("save_settings", { settings }),
   setModLibrary: (path: string | null) => invoke<AppState>("set_mod_library", { path }),
-  launchGame: () => invoke<void>("launch_game"),
+  runGame: () => invoke<AppState>("run_game"),
+  runTool: (id: string) => invoke<AppState>("run_tool", { id }),
+  stopRun: () => invoke<AppState>("stop_run"),
   openLocation: (what: string) => invoke<void>("open_location", { what }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
@@ -64,7 +58,6 @@ export const api = {
       forcedDirs?: Record<string, string>;
     },
   ) => invoke<AppState>("update_mod", { id, patch }),
-  apply: () => invoke<ApplyOutcome>("apply"),
   attachGenerated: (generatedId: string, baseId: string) => invoke<AppState>("attach_generated", { generatedId, baseId }),
   adoptGenerated: (path: string, baseId: string) => invoke<AppState>("adopt_generated", { path, baseId }),
   overwriteList: () => invoke<string[]>("overwrite_list"),
@@ -107,7 +100,6 @@ export const api = {
 
   saveTool: (tool: Tool) => invoke<AppState>("save_tool", { tool }),
   removeTool: (id: string) => invoke<AppState>("remove_tool", { id }),
-  launchTool: (id: string) => invoke<void>("launch_tool", { id }),
 
   nexusLogin: (key: string) => invoke<AppState>("nexus_login", { key }),
   nexusLogout: () => invoke<AppState>("nexus_logout"),
