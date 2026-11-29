@@ -326,10 +326,10 @@ impl Staging {
 
     /// Executes recovery for the current run and clears its state.
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
-        ensure_game_stopped()?;
         let Some(state) = self.load_run_state()? else {
             bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
         };
+        ensure_game_stopped()?;
         if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
             bail!(tr!(
                 "Staging-Lauf gehört zu einem anderen Spielordner: {}",
@@ -348,16 +348,20 @@ impl Staging {
 
     /// Testable recovery with an injected "game is running" predicate.
     pub fn recover_pending_with(&self, is_game_running: impl Fn() -> bool) -> Result<RecoveryOutcome> {
-        ensure_game_stopped_with(is_game_running())?;
         let Some(state) = self.load_run_state()? else {
             // A crash between taking the lock and writing run.json leaves only a
-            // stale lock. No deployment happened yet, so removing it is safe.
+            // stale lock. No deployment happened yet, so removing it is safe even
+            // while the game is running: there is nothing to recover.
             if self.paths.lock.exists() {
                 std::fs::remove_file(&self.paths.lock)
                     .with_context(|| tr!("Sperre {} entfernen", "Removing lock {}", "Удаление блокировки {}", self.paths.lock.display()))?;
             }
             return Ok(RecoveryOutcome::default());
         };
+        // Only a real pending run needs the game to be stopped. Checking this
+        // unconditionally made every startup during a game session report a
+        // failed recovery even when there was nothing to recover.
+        ensure_game_stopped_with(is_game_running())?;
         let game_path = PathBuf::from(&state.game_path);
         if !game_path.is_dir() {
             bail!(tr!(
@@ -791,6 +795,45 @@ mod tests {
         assert_eq!(outcome.actions, 0);
         assert!(!f.staging.paths.lock.exists());
         assert_eq!(std::fs::read(f.game.join("Stalker2/Content/Paks/game.pak")).unwrap(), b"game");
+    }
+
+    #[test]
+    fn no_pending_run_does_not_fail_when_game_is_running() {
+        let f = fixture("no-pending-running");
+        write(&f.game, "Stalker2/Content/Paks/game.pak", b"game");
+
+        // Starting S2MM while the game is already running must not report a
+        // failed recovery when there is no staging run to recover.
+        let outcome = f.staging.recover_pending_with(|| true).unwrap();
+        assert_eq!(outcome.actions, 0);
+        assert!(!f.staging.paths.lock.exists());
+        assert_eq!(std::fs::read(f.game.join("Stalker2/Content/Paks/game.pak")).unwrap(), b"game");
+    }
+
+    #[test]
+    fn pending_run_refuses_recovery_while_game_is_running() {
+        let f = fixture("pending-running");
+        let src = write(&f.root, "mods/m/files/mod.pak", b"moddata");
+        let plan = plan("Stalker2/Content/Paks/~mods/mod.pak", &src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        write(&f.game, "Stalker2/Content/Paks/~mods/mod.pak", b"moddata");
+
+        let error = f.staging.recover_pending_with(|| true).unwrap_err();
+        assert!(error.to_string().contains("Stalker 2"), "unexpected error: {error:#}");
+        assert!(f.staging.paths.run.exists());
+        assert!(f.staging.paths.lock.exists());
+        assert!(f.staging.paths.manifest.exists());
+        assert!(f.game.join("Stalker2/Content/Paks/~mods/mod.pak").exists());
+    }
+
+    #[test]
+    fn stale_lock_is_removed_even_when_game_is_running() {
+        let f = fixture("stale-lock-running");
+        write(&f.data, "staging/lock", b"stale");
+        let outcome = f.staging.recover_pending_with(|| true).unwrap();
+        assert_eq!(outcome.actions, 0);
+        assert!(!f.staging.paths.lock.exists());
     }
 
     #[test]
