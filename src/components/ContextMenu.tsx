@@ -138,16 +138,16 @@ export function ContextMenu({
       // Inline because the global `:focus-visible` rule in styles.css is
       // unlayered and therefore outranks Tailwind's outline utilities.
       style={{ ...position, outline: "none" }}
-      className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[264px] max-w-[380px] overflow-y-auto rounded-md border border-line-strong bg-panel py-1 text-[13px] shadow-2xl"
+      className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[228px] max-w-[336px] overflow-y-auto rounded-md border border-line-strong bg-panel py-0.5 text-[13px] shadow-2xl"
     >
       {heading && (
-        <div className="truncate px-3.5 pb-1.5 pt-1.5 font-display text-[11px] uppercase tracking-[0.08em] text-dim" title={heading}>
+        <div className="truncate px-3 pb-1 pt-1 font-display text-[10.5px] uppercase tracking-[0.06em] text-dim" title={heading}>
           {heading}
         </div>
       )}
       {items.map((item, index) => (
         <div key={item.key}>
-          {item.separated && <div className="my-1 border-t border-line" />}
+          {item.separated && <div className="my-0.5 border-t border-line" />}
           <div
             id={`${id}-${item.key}`}
             role="menuitem"
@@ -155,7 +155,7 @@ export function ContextMenu({
             title={item.disabled ? item.hint : undefined}
             onMouseEnter={() => !item.disabled && setActive(index)}
             onClick={() => select(item)}
-            className={`mx-1 flex select-none items-center gap-2 rounded px-2.5 py-1.5 ${
+            className={`mx-1 flex select-none items-center gap-2 rounded px-2 py-1 ${
               item.disabled
                 ? "cursor-default text-dim"
                 : item.danger
@@ -169,7 +169,7 @@ export function ContextMenu({
           >
             <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">{item.icon}</span>
             <span className="flex-1 truncate">{item.label}</span>
-            {item.shortcut && <span className="ml-3 shrink-0 font-mono text-[11px] text-dim">{item.shortcut}</span>}
+            {item.shortcut && <span className="ml-3 shrink-0 font-mono text-[10.5px] text-dim">{item.shortcut}</span>}
           </div>
         </div>
       ))}

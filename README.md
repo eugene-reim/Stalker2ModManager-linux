@@ -30,7 +30,7 @@ Drop ZIP, 7z or RAR archives, loose `.pak` / `.utoc` / `.ucas` files, DLL/ASI pl
 
 Mods with FOMOD installers or multiple variants get an options dialog. You can revisit those choices later without downloading the archive again.
 
-Right-click a mod (or use the hover “⋯” button, `Shift+F10`) for a context menu with the actions that otherwise live in the details panel: enable/disable, install options, files and exclusions, configs, load-order moves, per-mod update check, reinstall, folder/Nexus links, edit and remove. Selecting several mods collapses the menu to enable/disable/remove for the whole selection.
+Right-click a mod (or use the hover “⋯” button, `Shift+F10`) for a context menu with the actions that otherwise live in the details panel: enable/disable, install options, files and exclusions, configs, load-order moves, per-mod update check, reinstall, folder/Nexus links, edit and remove. Entries that cannot apply are left out, so the menu stays short and the public build has no Nexus entries at all. Right-click does not open the details panel; left click or “Open” does. Selecting several mods collapses the menu to enable/disable/remove for the whole selection.
 
 ![Mod list, load order and details panel](docs/media/01-mods.png)
 
