@@ -250,8 +250,11 @@ pub fn plan_mod_full(
             .map(|(_, target)| target.clone())
         {
             let lower = target.to_lowercase();
-            let kind = if crate::archive::PAK_EXTS.contains(&crate::util::ext_lower(&target).as_str()) {
+            let ext = crate::util::ext_lower(&target);
+            let kind = if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
                 TargetKind::Pak
+            } else if ext == "asi" {
+                TargetKind::Asi
             } else if lower.starts_with("stalker2/mods/") {
                 TargetKind::ZoneKit
             } else {
@@ -318,6 +321,25 @@ pub fn plan_mod_full(
         out_dirs.push(PlannedDir { mod_id: mod_id.into(), target });
     }
     (out, out_dirs, info)
+}
+
+/// Finds an Ultimate ASI Loader in the planned winners or the current game
+/// folder. Candidate DLL names alone are not enough: UE4SS also uses proxies.
+pub fn find_asi_loader(game: &GameInfo, plan: &Plan) -> Option<String> {
+    let prefix = format!("{}/", game.binaries_dir);
+    for candidate in crate::game::ASI_LOADER_NAMES {
+        for file in &plan.files {
+            let Some(name) = file.target.strip_prefix(&prefix) else { continue };
+            if !name.contains('/') && name.eq_ignore_ascii_case(candidate) && crate::game::is_ultimate_asi_loader(&file.src) {
+                return Some(candidate.to_string());
+            }
+        }
+        let path = game.abs(&format!("{}/{}", game.binaries_dir, candidate));
+        if crate::game::is_ultimate_asi_loader(&path) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
 }
 
 pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
@@ -504,6 +526,33 @@ mod tests {
             config_dir: None,
             build: None,
         }
+    }
+
+    #[test]
+    fn detects_asi_loader_signature_in_plan_sources() {
+        let root = std::env::temp_dir().join(format!("s2mm-asi-loader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("game/Stalker2/Binaries/Win64")).unwrap();
+        let dsound = root.join("dsound.dll");
+        std::fs::write(&dsound, b"MZ\x00IsUltimateASILoader\x00").unwrap();
+        let game = GameInfo { path: root.join("game").to_string_lossy().into_owned(), ..game() };
+        let plan = Plan {
+            files: vec![PlannedFile {
+                mod_id: "dsound-x64(1)".into(),
+                src: dsound.clone(),
+                logical: "dsound.dll".into(),
+                target: "Stalker2/Binaries/Win64/dsound.dll".into(),
+                kind: TargetKind::Binary,
+                size: 0,
+                mtime: 0,
+            }],
+            ..Plan::default()
+        };
+        assert_eq!(find_asi_loader(&game, &plan).as_deref(), Some("dsound.dll"));
+
+        std::fs::write(&dsound, b"MZ\x00UE4SS proxy\x00").unwrap();
+        assert_eq!(find_asi_loader(&game, &plan), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

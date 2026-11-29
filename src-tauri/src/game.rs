@@ -6,12 +6,42 @@ use crate::model::{LaunchMethod, Platform, Settings};
 use crate::util::hidden_command;
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const STEAM_APP_ID: &str = "1643320";
 pub const STEAM_DIR: &str = "S.T.A.L.K.E.R. 2 Heart of Chornobyl";
 pub const NEXUS_DOMAIN: &str = "stalker2heartofchornobyl";
 pub const SHIPPING_EXES: [&str; 2] = ["Stalker2-Win64-Shipping.exe", "Stalker2-WinGDK-Shipping.exe"];
+
+/// Proxy DLL names that can carry an ASI loader. dwmapi.dll is deliberately
+/// absent: it is UE4SS, not an ASI loader.
+pub const ASI_LOADER_NAMES: [&str; 13] = [
+    "dsound.dll",
+    "version.dll",
+    "dinput8.dll",
+    "winmm.dll",
+    "winhttp.dll",
+    "dxgi.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "xinput1_3.dll",
+    "xinput9_1_0.dll",
+    "nvapi64.dll",
+    "hid.dll",
+    "iphlpapi.dll",
+];
+
+/// Reads at most 32 MiB and looks for the Ultimate ASI Loader markers.
+pub fn is_ultimate_asi_loader(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut data = Vec::new();
+    if file.take(32 * 1024 * 1024).read_to_end(&mut data).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&data).to_lowercase();
+    text.contains("isultimateasiloader") || text.contains("ultimate asi loader")
+}
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +439,7 @@ pub fn process_alive(pid: u32) -> bool {
 pub fn process_group_alive(pgid: u32) -> bool {
     hidden_command("kill")
         .args(["-0", "--", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
         .status()
         .map(|status| status.success())
         .unwrap_or(false)
@@ -421,7 +452,7 @@ pub fn process_group_alive(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn signal(args: &[&str]) {
-    let _ = hidden_command("kill").args(args).status();
+    let _ = hidden_command("kill").args(args).stderr(std::process::Stdio::null()).status();
 }
 
 #[cfg(unix)]
@@ -620,6 +651,21 @@ mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
+
+    #[test]
+    fn detects_ultimate_asi_loader_signature() {
+        let dir = std::env::temp_dir().join(format!("s2mm-asi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let loader = dir.join("dsound.dll");
+        std::fs::write(&loader, b"MZ\x00Ultimate ASI Loader\x00IsUltimateASILoader").unwrap();
+        assert!(is_ultimate_asi_loader(&loader));
+        let not_loader = dir.join("version.dll");
+        std::fs::write(&not_loader, b"MZ\x00UE4SS\x00version proxy").unwrap();
+        assert!(!is_ultimate_asi_loader(&not_loader));
+        assert!(!is_ultimate_asi_loader(&dir.join("missing.dll")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn stops_a_spawned_process_tree() {
