@@ -267,6 +267,29 @@ impl Staging {
         result.map_err(BeginRunError::Staging)
     }
 
+    /// Updates the manifest after `deploy::apply` so backups created during this
+    /// run are recorded. The baseline and created-directory list stay unchanged.
+    pub fn record_deployment(&self, game_path: &Path, plan: &Plan, deployment: &Deployment) -> Result<()> {
+        let Some(mut state) = self.load_run_state()? else {
+            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+        };
+        if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
+            bail!(tr!(
+                "Staging-Lauf gehört zu einem anderen Spielordner: {}",
+                "Staging run belongs to a different game folder: {}",
+                "Staging-запуск относится к другой папке игры: {}",
+                state.game_path
+            ));
+        }
+        let mut manifest = Manifest::from_plan_and_deployment(plan, deployment);
+        manifest.game_path = game_path.to_string_lossy().into_owned();
+        manifest.save(&self.paths.manifest)?;
+        state.fingerprint = plan.fingerprint.clone();
+        state.manifest_files = manifest.files.len();
+        write_json(&self.paths.run, &state)?;
+        Ok(())
+    }
+
     /// Executes recovery for the current run and clears its state.
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
         ensure_not_running()?;
@@ -807,5 +830,39 @@ mod tests {
         assert_eq!(outcome.removed_dirs, 1);
         assert!(!created.exists());
         assert!(f.game.join("Stalker2/Content/Paks/~mods").is_dir());
+    }
+
+    #[test]
+    fn record_deployment_adds_backups_created_by_apply() {
+        let f = fixture("record");
+        let target = "Stalker2/Config/engine.ini";
+        write(&f.game, target, b"vanilla");
+        let src = write(&f.root, "mods/m/files/engine.ini", b"modded");
+        let plan = plan(target, &src);
+        // begin sees only the previous (empty) deployment
+        f.staging.begin_run(&f.game, &plan, &Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() })
+            .unwrap();
+        // deploy::apply moves the original to backup and places the mod file
+        let backup = write(&f.data, "backups/Stalker2/Config/engine.ini", b"vanilla");
+        std::fs::remove_file(f.game.join(target)).unwrap();
+        write(&f.game, target, b"modded");
+        let applied = Deployment {
+            game_path: f.game.to_string_lossy().into_owned(),
+            files: vec![DeployedFile {
+                target: target.into(),
+                source: src.to_string_lossy().into_owned(),
+                mod_id: "mod".into(),
+                size: 6,
+                mtime: 1,
+                backup: Some(backup.to_string_lossy().into_owned()),
+            }],
+            ..Deployment::default()
+        };
+        f.staging.record_deployment(&f.game, &plan, &applied).unwrap();
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.restored, 1);
+        assert_eq!(std::fs::read(f.game.join(target)).unwrap(), b"vanilla");
+        assert!(!backup.exists());
     }
 }
