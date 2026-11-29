@@ -12,6 +12,9 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Pseudo mod id for the writable Overwrite layer.
+pub const OVERWRITE_MOD_ID: &str = "__overwrite__";
+
 #[derive(Clone, Debug)]
 pub struct PlannedFile {
     pub mod_id: String,
@@ -342,7 +345,43 @@ pub fn find_asi_loader(game: &GameInfo, plan: &Plan) -> Option<String> {
     None
 }
 
+/// Plan without the Overwrite layer. Used by tests and callers that do not have
+/// a writable Overwrite context.
+#[allow(dead_code)]
 pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
+    build_with_overwrite(db, game, mods_root, None)
+}
+
+fn overwrite_kind(target: &str) -> TargetKind {
+    let lower = target.to_lowercase();
+    let ext = crate::util::ext_lower(target);
+    if lower.starts_with("stalker2/mods/") && !matches!(ext.as_str(), "asi" | "dll") {
+        TargetKind::ZoneKit
+    } else if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
+        TargetKind::Pak
+    } else if ext == "asi" {
+        TargetKind::Asi
+    } else if ext == "dll" {
+        TargetKind::Binary
+    } else {
+        TargetKind::GameFile
+    }
+}
+
+fn overwrite_ignored(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name == ".ds_store" || name == "thumbs.db" {
+        return true;
+    }
+    if path.components().any(|part| part.as_os_str().to_string_lossy().eq_ignore_ascii_case("__macosx")) {
+        return true;
+    }
+    crate::layout::is_checksum_metadata(&name)
+}
+
+/// Builds a plan from the profile and appends the Overwrite layer as the
+/// highest-priority pseudo mod. `overwrite` is the absolute `<data>/overwrite`.
+pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrite: Option<&Path>) -> Plan {
     let mut plan = Plan::default();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut dir_index: BTreeSet<String> = BTreeSet::new();
@@ -377,6 +416,52 @@ pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
             }
         }
     }
+
+    if let Some(root) = overwrite.filter(|root| root.is_dir()) {
+        plan.per_mod.entry(OVERWRITE_MOD_ID.into()).or_default();
+        for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+            if !entry.file_type().is_file() || overwrite_ignored(entry.path()) {
+                continue;
+            }
+            let target = crate::util::rel_path(root, entry.path());
+            if target.is_empty() {
+                continue;
+            }
+            let kind = overwrite_kind(&target);
+            let (size, mtime) = file_meta(entry.path());
+            let file = PlannedFile {
+                mod_id: OVERWRITE_MOD_ID.into(),
+                src: entry.path().to_path_buf(),
+                logical: target.clone(),
+                target: target.clone(),
+                kind,
+                size,
+                mtime,
+            };
+            if let Some(info) = plan.per_mod.get_mut(OVERWRITE_MOD_ID) {
+                info.files += 1;
+                info.kinds.insert(kind);
+            }
+            let key = target.to_lowercase();
+            match index.get(&key) {
+                Some(&at) => {
+                    let loser = plan.files[at].mod_id.clone();
+                    if loser != OVERWRITE_MOD_ID {
+                        if let Some(info) = plan.per_mod.get_mut(&loser) {
+                            info.covered += 1;
+                        }
+                        plan.overrides.push((target, loser, OVERWRITE_MOD_ID.into()));
+                    }
+                    plan.files[at] = file;
+                }
+                None => {
+                    index.insert(key, plan.files.len());
+                    plan.files.push(file);
+                }
+            }
+        }
+    }
+
     // MO2-style "obsolete": an enabled mod whose every deployable file loses to a
     // higher-priority mod. Asset conflicts inside different paks are reported
     // separately and do not make a mod obsolete.
@@ -511,7 +596,8 @@ pub fn conflicts(plan: &Plan, cache: &mut PakCache) -> ConflictReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Platform, ProfileMod};
+    use crate::deploy;
+    use crate::model::{Deployment, Platform, ProfileMod};
 
     fn game() -> GameInfo {
         GameInfo {
@@ -552,6 +638,49 @@ mod tests {
 
         std::fs::write(&dsound, b"MZ\x00UE4SS proxy\x00").unwrap();
         assert_eq!(find_asi_loader(&game, &plan), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_wins_and_changes_fingerprint() {
+        let root = std::env::temp_dir().join(format!("s2mm-overwrite-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let files = mods.join("m").join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("a.pak"), b"mod").unwrap();
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m", "name": "M", "installedAt": 0, "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [{ "src": "a.pak", "dest": "a.pak", "priority": 0 }], "groups": [] }
+        }))
+        .unwrap();
+        let mut db = Db::default();
+        db.mods.push(entry);
+        db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
+
+        let overwrite = root.join("overwrite");
+        let overwrite_file = overwrite.join("Stalker2/Content/Paks/~mods/a.pak");
+        std::fs::create_dir_all(overwrite_file.parent().unwrap()).unwrap();
+        std::fs::write(&overwrite_file, b"overwrite").unwrap();
+        let game = GameInfo { path: root.join("game").to_string_lossy().into_owned(), ..game() };
+        std::fs::create_dir_all(game.abs("Stalker2/Content/Paks")).unwrap();
+
+        let plain = build(&db, &game, &mods);
+        let plan = build_with_overwrite(&db, &game, &mods, Some(&overwrite));
+        assert_ne!(plain.fingerprint, plan.fingerprint);
+        let winner = plan.files.iter().find(|f| f.target == "Stalker2/Content/Paks/~mods/a.pak").unwrap();
+        assert_eq!(winner.mod_id, OVERWRITE_MOD_ID);
+        assert_eq!(winner.src, overwrite_file);
+        assert!(plan.per_mod.contains_key(OVERWRITE_MOD_ID));
+        assert_eq!(plan.per_mod.get(OVERWRITE_MOD_ID).unwrap().files, 1);
+        assert_eq!(plan.per_mod.get("m").unwrap().covered, 1);
+        assert!(plan.overrides.iter().any(|(target, loser, winner)| {
+            target == "Stalker2/Content/Paks/~mods/a.pak" && loser == "m" && winner == OVERWRITE_MOD_ID
+        }));
+
+        let applied = deploy::apply(&game, &plan, &Deployment::default(), &root.join("backups"), false).unwrap();
+        assert_eq!(applied.placed, 1);
+        assert_eq!(std::fs::read(game.abs("Stalker2/Content/Paks/~mods/a.pak")).unwrap(), b"overwrite");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -219,7 +219,7 @@ impl Core {
         let mut asi_loader = None;
         let mut asi_plugins = 0;
         if let Some(g) = game.as_ref().filter(|g| g.valid) {
-            let plan = plan::build(&self.db, g, &library);
+            let plan = plan::build_with_overwrite(&self.db, g, &library, Some(&self.paths.overwrite));
             pending = plan.fingerprint != self.deployment.fingerprint
                 && !(plan.files.is_empty() && self.deployment.files.is_empty());
             asi_loader = plan::find_asi_loader(g, &plan);
@@ -828,19 +828,20 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
                 return;
             }
             eprintln!(
-                "staging: run finished; {} removed, {} restored, {} moved to Overwrite, {} folders cleaned",
-                result.removed, result.restored, result.moved_to_overwrite, result.removed_dirs
+                "staging: run finished; {} removed, {} restored, {} moved to Overwrite, {} configs captured, {} folders cleaned",
+                result.removed, result.restored, result.moved_to_overwrite, result.captured, result.removed_dirs
             );
             notice(
                 app,
                 "success",
                 tr!(
-                    "Staging abgeschlossen: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {dirs} Ordner aufgeräumt.",
-                    "Staging finished: {removed} removed, {restored} restored, {moved} moved to Overwrite, {dirs} folders cleaned.",
-                    "Staging завершён: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, очищено папок {dirs}.",
+                    "Staging abgeschlossen: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {captured} Konfigurationen übernommen, {dirs} Ordner aufgeräumt.",
+                    "Staging finished: {removed} removed, {restored} restored, {moved} moved to Overwrite, {captured} config changes saved, {dirs} folders cleaned.",
+                    "Staging завершён: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, сохранено конфигураций {captured}, очищено папок {dirs}.",
                     removed = result.removed,
                     restored = result.restored,
                     moved = result.moved_to_overwrite,
+                    captured = result.captured,
                     dirs = result.removed_dirs
                 ),
             );
@@ -2007,7 +2008,7 @@ fn apply_impl(c: &mut Core) -> Result<ApplyOutcome> {
     let library = c.mods_dir();
     let mut generated = capture_changed_generated(c, &g, &library)?;
     generated.extend(adopt_unmanaged_generated(c, &g, &library)?);
-    let plan = plan::build(&c.db, &g, &library);
+    let plan = plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite));
     // Mode C: snapshot before touching the game. A run left over from an
     // earlier apply/launch is recovered first; recovery refuses while the
     // game/tool is running and never deploys on top of stale state.
@@ -2181,7 +2182,7 @@ async fn get_conflicts(core: State<'_, AppCore>) -> Res<ConflictReport> {
     with_core(&core, |c| {
         let g = c.require_game()?;
         let library = c.mods_dir();
-        let plan = plan::build(&c.db, &g, &library);
+        let plan = plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite));
         Ok(plan::conflicts(&plan, &mut c.cache))
     })
     .await
@@ -2315,7 +2316,7 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
                     .collect()
             })
             .unwrap_or_default();
-        for f in plan::build(&c.db, &g, &library).files {
+        for f in plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite)).files {
             if let Some(rest) = f.target.strip_prefix(&prefix) {
                 if !rest.contains('/') && rest.to_lowercase().ends_with(".dll") {
                     occupied.insert(rest.to_lowercase());
@@ -3222,7 +3223,7 @@ pub fn run_cli() -> Result<()> {
         "plan" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build(&core.db, &g, &library);
+            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
             let mod_filter = args.iter().position(|a| a == "--mod").and_then(|i| args.get(i + 1)).cloned();
             let limit = args
                 .iter()
@@ -3276,7 +3277,7 @@ pub fn run_cli() -> Result<()> {
         "apply" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build(&core.db, &g, &library);
+            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
             let wanted: BTreeMap<String, &plan::PlannedFile> =
                 plan.files.iter().map(|f| (f.target.to_lowercase(), f)).collect();
             let old: BTreeMap<String, &model::DeployedFile> =
@@ -3321,7 +3322,7 @@ pub fn run_cli() -> Result<()> {
             recover_active_staging_run(&core)?;
             let mut generated = capture_changed_generated(&mut core, &g, &library)?;
             generated.extend(adopt_unmanaged_generated(&mut core, &g, &library)?);
-            let plan = plan::build(&core.db, &g, &library);
+            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
             let result = deploy::apply(&g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
             core.deployment = result.deployment;
             write_json(&core.paths.deployment, &core.deployment)?;
@@ -3338,7 +3339,7 @@ pub fn run_cli() -> Result<()> {
         "verify" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build(&core.db, &g, &library);
+            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
             let mut missing = Vec::new();
             let mut changed = Vec::new();
             let mut runtime_changed = Vec::new();
@@ -3396,7 +3397,7 @@ pub fn run_cli() -> Result<()> {
         "doctor" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build(&core.db, &g, &library);
+            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
             let conflicts = plan::conflicts(&plan, &mut core.cache);
             let unmanaged = deploy::unmanaged(&g, &core.deployment);
             let obsolete: Vec<_> = plan
@@ -3529,6 +3530,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:   {}", outcome.removed);
                         println!("restored:  {}", outcome.restored);
                         println!("overwrite: {}", outcome.moved_to_overwrite);
+                        println!("captured:  {}", outcome.captured);
                         println!("left:      {}", outcome.left_alone);
                         println!("dirs:      {}", outcome.removed_dirs);
                         for moved in &outcome.overwrite {

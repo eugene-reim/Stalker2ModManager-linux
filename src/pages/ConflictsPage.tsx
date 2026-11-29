@@ -17,7 +17,7 @@ export function ConflictsPage() {
   }, [key, run]);
 
   if (!state) return null;
-  const nameOf = (id: string) => state.mods.find((m) => m.id === id)?.name ?? "?";
+  const nameOf = (id: string) => (id === "__overwrite__" ? t("overwrite.page.title") : (state.mods.find((m) => m.id === id)?.name ?? "?"));
   const prio = (id: string) => state.mods.find((m) => m.id === id)?.priority ?? 0;
 
   const swap = async (p: ConflictPair) => {
@@ -29,6 +29,10 @@ export function ConflictsPage() {
   };
 
   const open = (id: string) => {
+    if (id === "__overwrite__") {
+      setPage("overwrite");
+      return;
+    }
     setSelectedMod(id);
     setPage("mods");
   };
@@ -89,7 +93,7 @@ export function ConflictsPage() {
                           {p.kind === "asset" ? tp("conflicts.filesInPaks", p.count) : tp("conflicts.filesInGameFolder", p.count)}
                         </div>
                       </div>
-                      <Button size="sm" variant="ghost" icon={<ArrowRightLeft size={14} />} onClick={() => swap(p)} title={t("conflicts.swap.title")}>
+                      <Button size="sm" variant="ghost" icon={<ArrowRightLeft size={14} />} onClick={() => swap(p)} disabled={p.winner === "__overwrite__" || p.loser === "__overwrite__"} title={t("conflicts.swap.title")}>
                         {t("conflicts.swap")}
                       </Button>
                     </div>

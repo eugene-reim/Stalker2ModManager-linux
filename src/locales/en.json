@@ -676,5 +676,6 @@
   "kinds.asi.label": "ASI",
   "kinds.asi.title": "ASI plugin (requires an ASI loader)",
   "mods.banner.asiLoader": "ASI plugins found, but Ultimate ASI Loader was not detected. Enable a mod with dsound.dll/version.dll or install Ultimate ASI Loader x64.",
-  "mods.action.getAsiLoader": "Get ASI Loader"
+  "mods.action.getAsiLoader": "Get ASI Loader",
+  "overwrite.page.precedence": "Files in Overwrite win over mods on the next Run. Runtime changes to mod configs are collected here; logs stay in the game folder."
 }
