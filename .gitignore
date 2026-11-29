@@ -1,0 +1,18 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.claude/
+.local/
+.playwright-mcp/
+docs/media/nexus/*.zip
+
+# release artifacts (rebuild from tags; keep checksums only)
+release/*.AppImage
+release/*.exe
+release/*.zip
+release/*.deb
+release/*.rpm
+release/*.dmg
+release/*.msi

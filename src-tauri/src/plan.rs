@@ -1,0 +1,595 @@
+//! Turns the active profile into a concrete list of files to place in the game folder,
+//! and finds conflicts between mods (same target file or same asset inside paks).
+
+use crate::game::GameInfo;
+use crate::layout::{resolve, resolve_selected, Classifier, TargetKind};
+use crate::model::{Db, ModEntry};
+use crate::pak;
+use crate::util::{file_meta, slugify};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct PlannedFile {
+    pub mod_id: String,
+    pub src: PathBuf,
+    pub logical: String,
+    pub target: String,
+    pub kind: TargetKind,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlannedDir {
+    pub mod_id: String,
+    pub target: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModPlanInfo {
+    pub kinds: BTreeSet<TargetKind>,
+    pub files: usize,
+    /// Files of this mod that another mod overwrites at the same target path.
+    #[serde(default)]
+    pub covered: usize,
+    /// Every file of this mod is overwritten by other active mods (MO2 "obsolete").
+    #[serde(default)]
+    pub fully_overwritten: bool,
+    pub unmapped: Vec<String>,
+    /// Unclassified files that the user chose to install at a custom path.
+    pub forced: Vec<String>,
+    /// Unclassified folders that the user chose to create.
+    pub forced_dirs: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Plan {
+    pub files: Vec<PlannedFile>,
+    pub dirs: Vec<PlannedDir>,
+    /// (target, overridden mod, winning mod)
+    pub overrides: Vec<(String, String, String)>,
+    pub per_mod: HashMap<String, ModPlanInfo>,
+    pub fingerprint: String,
+}
+
+pub fn mod_files_dir(mods_root: &Path, id: &str) -> PathBuf {
+    mods_root.join(id).join("files")
+}
+
+/// Injection DLL names that proxy/loader DLLs commonly use next to the game
+/// executable. Renaming a DLL only works when it was built for that name.
+pub const INJECTION_NAMES: &[&str] = &[
+    "version.dll",
+    "dinput8.dll",
+    "dxgi.dll",
+    "winhttp.dll",
+    "winmm.dll",
+    "dsound.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "xinput1_3.dll",
+    "xinput9_1_0.dll",
+    "nvapi64.dll",
+    "hid.dll",
+    "iphlpapi.dll",
+    "dwmapi.dll",
+];
+
+/// Returns the normalized name when it is a supported injection name.
+pub fn injection_name(name: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    INJECTION_NAMES.contains(&lower.as_str()).then_some(lower)
+}
+
+fn injection_for(entry: &ModEntry, logical: &str) -> Option<String> {
+    entry
+        .dll_targets
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(logical))
+        .and_then(|(_, name)| injection_name(name))
+}
+
+/// Validates a game-relative path chosen for an unclassified file.
+pub fn normalize_forced_target(value: &str) -> Option<String> {
+    let value = value.trim().replace('\\', "/");
+    if value.is_empty() || value.starts_with('/') || value.ends_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in value.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return None;
+        }
+        parts.push(part);
+    }
+    let normalized = parts.join("/");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Default destination for a force-installed unclassified file.
+pub fn default_forced_target(logical: &str) -> String {
+    let logical = logical.replace('\\', "/");
+    let logical = logical.trim_start_matches('/');
+    if logical.to_ascii_lowercase().starts_with("stalker2/") {
+        logical.to_string()
+    } else {
+        format!("Stalker2/{logical}")
+    }
+}
+
+pub fn forced_file_value(entry: &ModEntry, logical: &str) -> Option<String> {
+    entry
+        .forced_files
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(logical))
+        .map(|(_, value)| value.clone())
+}
+
+/// Target of a selected folder. Invalid stored values fall back to the default.
+pub fn forced_dir_target(entry: &ModEntry, logical: &str) -> Option<String> {
+    entry
+        .forced_dirs
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(logical))
+        .map(|(_, value)| normalize_forced_target(value).unwrap_or_else(|| default_forced_target(logical)))
+}
+
+/// Destination a file would get from the selected ancestor folders, ignoring
+/// whether the file itself is selected. Used for the tree preview.
+pub fn derived_forced_file_target(entry: &ModEntry, logical: &str) -> String {
+    // Compare path components instead of byte offsets: lowercasing can change
+    // the length of non-ASCII names, which would make byte slicing panic.
+    let normalized = logical.replace('\\', "/");
+    let mut parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    let Some(file_name) = parts.pop() else { return default_forced_target(logical) };
+    let mut best: Option<(usize, String)> = None;
+    for (folder, raw) in &entry.forced_dirs {
+        let folder = folder.replace('\\', "/");
+        let folder_parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+        if folder_parts.is_empty() || folder_parts.len() >= parts.len() + 1 {
+            continue;
+        }
+        let matches = parts[..folder_parts.len()]
+            .iter()
+            .zip(&folder_parts)
+            .all(|(a, b)| a.to_lowercase() == b.to_lowercase());
+        if !matches {
+            continue;
+        }
+        let Some(folder_target) = normalize_forced_target(raw) else { continue };
+        let mut suffix = parts[folder_parts.len()..].to_vec();
+        suffix.push(file_name);
+        let target = format!("{folder_target}/{}", suffix.join("/"));
+        if best.as_ref().map(|(len, _)| folder_parts.len() > *len).unwrap_or(true) {
+            best = Some((folder_parts.len(), target));
+        }
+    }
+    best.map(|(_, target)| target).unwrap_or_else(|| default_forced_target(logical))
+}
+
+/// Resolves the destination for a selected unclassified file: explicit target,
+/// then the closest selected ancestor folder, then the default.
+pub fn resolve_forced_file_target(entry: &ModEntry, logical: &str) -> Option<String> {
+    let value = forced_file_value(entry, logical)?;
+    let explicit = value.trim();
+    if !explicit.is_empty() {
+        if let Some(target) = normalize_forced_target(explicit) {
+            return Some(target);
+        }
+    }
+    Some(derived_forced_file_target(entry, logical))
+}
+
+fn has_p_suffix(stem: &str) -> bool {
+    let s = stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_lowercase();
+    s.ends_with("_p")
+}
+
+pub fn pak_target(game: &GameInfo, prio: usize, mod_name: &str, file: &str, add_p: bool) -> String {
+    let path = Path::new(file);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = crate::util::ext_lower(file);
+    let suffix = if add_p && !has_p_suffix(&stem) { "_P" } else { "" };
+    format!("{}/{:03}_{}_{}{}.{}", game.mods_dir, prio, slugify(mod_name, 20), stem, suffix, ext)
+}
+
+/// Plans one mod as if it were enabled (used for details view too).
+pub fn plan_mod(db: &Db, game: &GameInfo, mods_root: &Path, mod_id: &str, prio: usize) -> (Vec<PlannedFile>, ModPlanInfo) {
+    let (files, _, info) = plan_mod_full(db, game, mods_root, mod_id, prio, false);
+    (files, info)
+}
+
+/// Plans one mod. `include_excluded` keeps files the user excluded; the normal
+/// plan omits them, while the file list needs them to offer re-enabling.
+pub fn plan_mod_with(
+    db: &Db,
+    game: &GameInfo,
+    mods_root: &Path,
+    mod_id: &str,
+    prio: usize,
+    include_excluded: bool,
+) -> (Vec<PlannedFile>, ModPlanInfo) {
+    let (files, _, info) = plan_mod_full(db, game, mods_root, mod_id, prio, include_excluded);
+    (files, info)
+}
+
+pub fn plan_mod_full(
+    db: &Db,
+    game: &GameInfo,
+    mods_root: &Path,
+    mod_id: &str,
+    prio: usize,
+    include_excluded: bool,
+) -> (Vec<PlannedFile>, Vec<PlannedDir>, ModPlanInfo) {
+    let mut info = ModPlanInfo::default();
+    let mut out = Vec::new();
+    let mut out_dirs = Vec::new();
+    let Some(entry) = db.find_mod(mod_id) else { return (out, out_dirs, info) };
+    let files = if include_excluded {
+        resolve_selected(&mod_files_dir(mods_root, mod_id), entry)
+    } else {
+        resolve(&mod_files_dir(mods_root, mod_id), entry)
+    };
+    let preserve = db.settings.preserve_structure;
+    let classifier = Classifier::new_with_layout(game, &files, &entry.name, &entry.layout.root, preserve);
+    for f in files {
+        // Generated patches deploy at the target of the mod they patch, regardless of
+        // their own archive layout. This makes the overlay choose exactly one file.
+        if let Some(target) = entry
+            .fixed_targets
+            .iter()
+            .find(|(logical, _)| logical.eq_ignore_ascii_case(&f.logical))
+            .map(|(_, target)| target.clone())
+        {
+            let lower = target.to_lowercase();
+            let kind = if crate::archive::PAK_EXTS.contains(&crate::util::ext_lower(&target).as_str()) {
+                TargetKind::Pak
+            } else if lower.starts_with("stalker2/mods/") {
+                TargetKind::ZoneKit
+            } else {
+                TargetKind::GameFile
+            };
+            let (size, mtime) = file_meta(&f.src);
+            info.kinds.insert(kind);
+            info.files += 1;
+            out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            continue;
+        }
+        match classifier.classify(&f.logical) {
+            Some((target, kind)) => {
+                // Flat mode keeps the old behaviour: one numbered pak name in ~mods.
+                // Preserve mode keeps the archive's folders and names instead.
+                let pakish = crate::archive::PAK_EXTS.contains(&crate::util::ext_lower(&target).as_str());
+                let flat_pak = !preserve && (kind == TargetKind::Pak || (kind == TargetKind::ZoneKit && pakish));
+                let target = if flat_pak {
+                    let file = target.rsplit('/').next().unwrap_or(&target).to_string();
+                    pak_target(game, prio, &entry.name, &file, db.settings.add_p_suffix)
+                } else {
+                    target
+                };
+                // A user-chosen injection name only applies to root DLLs next to
+                // the executable; nested binaries keep their original path.
+                let target = match (kind, injection_for(entry, &f.logical)) {
+                    (TargetKind::Binary, Some(name)) => {
+                        let prefix = format!("{}/", game.binaries_dir);
+                        match target.strip_prefix(&prefix) {
+                            Some(rest)
+                                if !rest.is_empty()
+                                    && !rest.contains('/')
+                                    && !rest.contains('\\')
+                                    && rest.to_lowercase().ends_with(".dll") =>
+                            {
+                                format!("{prefix}{name}")
+                            }
+                            _ => target,
+                        }
+                    }
+                    _ => target,
+                };
+                let (size, mtime) = file_meta(&f.src);
+                info.kinds.insert(kind);
+                info.files += 1;
+                out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            }
+            None => {
+                if let Some(target) = resolve_forced_file_target(entry, &f.logical) {
+                    let (size, mtime) = file_meta(&f.src);
+                    info.kinds.insert(TargetKind::GameFile);
+                    info.files += 1;
+                    info.forced.push(f.logical.clone());
+                    out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind: TargetKind::GameFile, size, mtime });
+                } else {
+                    info.unmapped.push(f.logical);
+                }
+            }
+        }
+    }
+    for logical in entry.forced_dirs.keys() {
+        let target = forced_dir_target(entry, logical).unwrap_or_else(|| default_forced_target(logical));
+        info.forced_dirs.push(logical.clone());
+        out_dirs.push(PlannedDir { mod_id: mod_id.into(), target });
+    }
+    (out, out_dirs, info)
+}
+
+pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
+    let mut plan = Plan::default();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut dir_index: BTreeSet<String> = BTreeSet::new();
+    for (i, pm) in db.profile().mods.iter().enumerate() {
+        let (files, dirs, info) = plan_mod_full(db, game, mods_root, &pm.id, i + 1, false);
+        plan.per_mod.insert(pm.id.clone(), info);
+        if !pm.enabled {
+            continue;
+        }
+        for f in files {
+            let key = f.target.to_lowercase();
+            match index.get(&key) {
+                Some(&at) => {
+                    let loser = plan.files[at].mod_id.clone();
+                    if loser != f.mod_id {
+                        if let Some(info) = plan.per_mod.get_mut(&loser) {
+                            info.covered += 1;
+                        }
+                        plan.overrides.push((f.target.clone(), loser, f.mod_id.clone()));
+                    }
+                    plan.files[at] = f;
+                }
+                None => {
+                    index.insert(key, plan.files.len());
+                    plan.files.push(f);
+                }
+            }
+        }
+        for dir in dirs {
+            if dir_index.insert(dir.target.to_lowercase()) {
+                plan.dirs.push(dir);
+            }
+        }
+    }
+    // MO2-style "obsolete": an enabled mod whose every deployable file loses to a
+    // higher-priority mod. Asset conflicts inside different paks are reported
+    // separately and do not make a mod obsolete.
+    for pm in &db.profile().mods {
+        if let Some(info) = plan.per_mod.get_mut(&pm.id) {
+            info.fully_overwritten = pm.enabled && info.files > 0 && info.covered >= info.files;
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut keys: Vec<_> = plan.files.iter().map(|f| (&f.target, &f.src, f.size, f.mtime)).collect();
+    keys.sort();
+    keys.hash(&mut h);
+    let mut dir_keys: Vec<_> = plan.dirs.iter().map(|d| (&d.target, &d.mod_id)).collect();
+    dir_keys.sort();
+    dir_keys.hash(&mut h);
+    plan.fingerprint = format!("{:016x}", h.finish());
+    plan
+}
+
+/// Cached pak indexes, keyed by path and invalidated by size/mtime.
+#[derive(Default)]
+pub struct PakCache {
+    entries: HashMap<PathBuf, (u64, u64, Result<Arc<Vec<String>>, String>)>,
+}
+
+impl PakCache {
+    pub fn assets(&mut self, path: &Path) -> Result<Arc<Vec<String>>, String> {
+        let (size, mtime) = file_meta(path);
+        if let Some((s, m, r)) = self.entries.get(path) {
+            if *s == size && *m == mtime {
+                return r.clone();
+            }
+        }
+        let r = pak::list_assets(path).map(Arc::new).map_err(|e| format!("{e:#}"));
+        self.entries.insert(path.to_path_buf(), (size, mtime, r.clone()));
+        r
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictPair {
+    pub winner: String,
+    pub loser: String,
+    pub count: usize,
+    /// Up to 500 example paths.
+    pub items: Vec<String>,
+    /// "asset" (inside paks) or "file" (same file in the game folder).
+    pub kind: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictError {
+    pub mod_id: String,
+    pub file: String,
+    pub error: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModConflicts {
+    /// Assets/files this mod overrides in other mods.
+    pub wins: usize,
+    /// Assets/files of this mod that are overridden by other mods.
+    pub loses: usize,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictReport {
+    pub pairs: Vec<ConflictPair>,
+    pub errors: Vec<ConflictError>,
+    pub per_mod: BTreeMap<String, ModConflicts>,
+}
+
+fn ignored_asset(a: &str) -> bool {
+    a.ends_with("assetregistry.bin") || a.ends_with(".ushaderbytecode") || a.ends_with("/pipelinecaches")
+}
+
+pub fn conflicts(plan: &Plan, cache: &mut PakCache) -> ConflictReport {
+    let mut report = ConflictReport::default();
+    // asset (lowercase) -> (display path, mods in priority order)
+    let mut assets: HashMap<String, (String, Vec<String>)> = HashMap::new();
+    for f in plan.files.iter().filter(|f| matches!(f.kind, TargetKind::Pak | TargetKind::ZoneKit)) {
+        match cache.assets(&f.src) {
+            Ok(list) => {
+                for a in list.iter() {
+                    let key = a.to_lowercase();
+                    if ignored_asset(&key) {
+                        continue;
+                    }
+                    let e = assets.entry(key).or_insert_with(|| (a.clone(), Vec::new()));
+                    if e.1.last() != Some(&f.mod_id) {
+                        e.1.retain(|m| m != &f.mod_id);
+                        e.1.push(f.mod_id.clone());
+                    }
+                }
+            }
+            Err(error) => report.errors.push(ConflictError {
+                mod_id: f.mod_id.clone(),
+                file: f.logical.clone(),
+                error,
+            }),
+        }
+    }
+
+    let mut pairs: BTreeMap<(String, String, &'static str), Vec<String>> = BTreeMap::new();
+    for (display, mods) in assets.into_values() {
+        if mods.len() < 2 {
+            continue;
+        }
+        let winner = mods.last().unwrap();
+        for loser in &mods[..mods.len() - 1] {
+            pairs.entry((winner.clone(), loser.clone(), "asset")).or_default().push(display.clone());
+        }
+    }
+    for (target, loser, winner) in &plan.overrides {
+        pairs.entry((winner.clone(), loser.clone(), "file")).or_default().push(target.clone());
+    }
+    for ((winner, loser, kind), mut items) in pairs {
+        items.sort();
+        let count = items.len();
+        report.per_mod.entry(winner.clone()).or_default().wins += count;
+        report.per_mod.entry(loser.clone()).or_default().loses += count;
+        items.truncate(500);
+        report.pairs.push(ConflictPair { winner, loser, count, items, kind: kind.into() });
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Platform, ProfileMod};
+
+    fn game() -> GameInfo {
+        GameInfo {
+            path: "C:/Game".into(),
+            platform: Platform::Steam,
+            valid: true,
+            binaries_dir: "Stalker2/Binaries/Win64".into(),
+            mods_dir: "Stalker2/Content/Paks/~mods".into(),
+            ue4ss_mods_dir: "Stalker2/Binaries/Win64/ue4ss/Mods".into(),
+            ue4ss_installed: true,
+            exe: None,
+            config_dir: None,
+            build: None,
+        }
+    }
+
+    #[test]
+    fn validates_forced_targets() {
+        assert_eq!(normalize_forced_target("Stalker2/foo/bar.txt").as_deref(), Some("Stalker2/foo/bar.txt"));
+        assert_eq!(normalize_forced_target("Stalker2//foo\\bar.txt").as_deref(), Some("Stalker2/foo/bar.txt"));
+        assert!(normalize_forced_target("../escape.txt").is_none());
+        assert!(normalize_forced_target("/absolute.txt").is_none());
+        assert!(normalize_forced_target("C:/Windows/file.txt").is_none());
+        assert!(normalize_forced_target("folder/").is_none());
+        assert!(normalize_forced_target("").is_none());
+    }
+
+    #[test]
+    fn derives_default_targets() {
+        assert_eq!(default_forced_target("Organized Stalker Data/README.txt"), "Stalker2/Organized Stalker Data/README.txt");
+        assert_eq!(default_forced_target("/Stalker2/Data/file.cfg"), "Stalker2/Data/file.cfg");
+    }
+
+    #[test]
+    fn plans_forced_unclassified_file() {
+        let root = std::env::temp_dir().join(format!("s2mm-forced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let files = mods.join("m").join("files");
+        std::fs::create_dir_all(files.join("Organized Stalker Data")).unwrap();
+        std::fs::write(files.join("Organized Stalker Data/README.txt"), b"readme").unwrap();
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "name": "Organized",
+            "version": null,
+            "author": null,
+            "summary": null,
+            "installedAt": 0,
+            "updatedAt": 0,
+            "archiveName": null,
+            "nexus": null,
+            "pictureUrl": null,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [{ "src": "Organized Stalker Data/README.txt", "dest": "Organized Stalker Data/README.txt", "priority": 0 }],
+                "groups": []
+            },
+            "forcedFiles": { "Organized Stalker Data/README.txt": "Stalker2/Custom/README.txt" }
+        }))
+        .unwrap();
+        let mut db = Db::default();
+        db.mods.push(entry);
+        db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
+
+        let (files, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].target, "Stalker2/Custom/README.txt");
+        assert_eq!(files[0].kind, TargetKind::GameFile);
+        assert_eq!(info.forced, vec!["Organized Stalker Data/README.txt".to_string()]);
+        assert!(info.unmapped.is_empty());
+
+        // A selected file with an empty target derives its path from the selected folder.
+        {
+            let entry = db.find_mod_mut("m").unwrap();
+            entry.forced_files.insert("Organized Stalker Data/README.txt".into(), String::new());
+            entry.forced_dirs.insert("Organized Stalker Data".into(), "Stalker2/Content/CustomSongs".into());
+        }
+        let (files, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].target, "Stalker2/Content/CustomSongs/README.txt");
+        assert_eq!(info.forced_dirs, vec!["Organized Stalker Data".to_string()]);
+        // The tree preview derives the same target even before the file is selected.
+        assert_eq!(
+            derived_forced_file_target(db.find_mod("m").unwrap(), "Organized Stalker Data/README.txt"),
+            "Stalker2/Content/CustomSongs/README.txt"
+        );
+
+        // A selected folder is planned even when no files inside are selected.
+        db.find_mod_mut("m").unwrap().forced_files.clear();
+        let (files, dirs, info) = plan_mod_full(&db, &game(), &mods, "m", 1, false);
+        assert!(files.is_empty());
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].target, "Stalker2/Content/CustomSongs");
+        assert_eq!(info.forced_dirs, vec!["Organized Stalker Data".to_string()]);
+
+        db.find_mod_mut("m").unwrap().forced_dirs.clear();
+        let (files, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(files.is_empty());
+        assert_eq!(info.unmapped, vec!["Organized Stalker Data/README.txt".to_string()]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

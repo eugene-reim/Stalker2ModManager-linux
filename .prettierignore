@@ -1,0 +1,8 @@
+dist/
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+docs/media/
+.playwright-mcp/
+THIRD_PARTY_NOTICES.md
+package-lock.json

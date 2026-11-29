@@ -1,0 +1,3204 @@
+mod archive;
+mod autosort;
+mod deploy;
+#[cfg(test)]
+mod e2e_tests;
+mod fomod;
+mod game;
+mod gvas;
+mod i18n;
+mod install;
+mod keybinds;
+mod layout;
+mod livemap;
+mod lutris;
+mod model;
+mod nexus;
+mod pak;
+mod persistence;
+mod plan;
+mod tweaks;
+mod ue4ss;
+mod util;
+mod vanilla;
+mod tools;
+
+use anyhow::{anyhow, bail, Context, Result};
+use game::{DetectedInstall, GameInfo};
+use install::InstallMeta;
+use model::{Db, Deployment, LaunchMethod, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, Tool, UpdateInfo};
+use nexus::NexusUser;
+use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::{AppHandle, Emitter, Manager, State};
+use util::{now, read_json, write_json};
+
+type Res<T> = std::result::Result<T, String>;
+
+pub struct Paths {
+    pub data: PathBuf,
+    pub mods: PathBuf,
+    pub downloads: PathBuf,
+    pub backups: PathBuf,
+    pub state: PathBuf,
+    pub deployment: PathBuf,
+}
+
+impl Paths {
+    fn new(data: PathBuf) -> Self {
+        Paths {
+            mods: data.join("mods"),
+            downloads: data.join("downloads"),
+            backups: data.join("backups"),
+            state: data.join("state.json"),
+            deployment: data.join("deployment.json"),
+            data,
+        }
+    }
+}
+
+pub struct Core {
+    paths: Arc<Paths>,
+    db: Db,
+    deployment: Deployment,
+    cache: PakCache,
+    nexus_user: Option<NexusUser>,
+    recovery_warnings: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Download {
+    id: String,
+    file_name: String,
+    mod_id: u64,
+    file_id: u64,
+    mod_name: Option<String>,
+    version: Option<String>,
+    received: u64,
+    total: Option<u64>,
+    /// running | done | failed | installed
+    state: String,
+    error: Option<String>,
+    path: String,
+    started_at: u64,
+    #[serde(default)]
+    meta: Option<InstallMetaSer>,
+    #[serde(default)]
+    replace: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct InstallMetaSer {
+    name: Option<String>,
+    version: Option<String>,
+    author: Option<String>,
+    summary: Option<String>,
+    picture_url: Option<String>,
+    nexus: Option<NexusRef>,
+}
+
+impl From<InstallMetaSer> for InstallMeta {
+    fn from(m: InstallMetaSer) -> Self {
+        InstallMeta { name: m.name, version: m.version, author: m.author, summary: m.summary, picture_url: m.picture_url, nexus: m.nexus }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppCore {
+    core: Arc<Mutex<Core>>,
+    paths: Arc<Paths>,
+    downloads: Arc<Mutex<Vec<Download>>>,
+    map_server: Arc<Mutex<Option<livemap::Server>>>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct ToolMod {
+    mod_id: Option<String>,
+    enabled: bool,
+    version: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct ToolsView {
+    ue4ss: ToolMod,
+    /// UE4SS files are present in the game folder (installed by us or manually).
+    ue4ss_in_game: bool,
+    /// Result of the last game start according to UE4SS.log.
+    ue4ss_log: ue4ss::LogStatus,
+    /// UE4SS's game signatures checked against the current game exe (None = no UE4SS).
+    ue4ss_signatures: Option<ue4ss::SigCheck>,
+    live_map_mod: ToolMod,
+    mcm: ToolMod,
+}
+
+impl AppCore {
+    fn lock(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Core {
+    fn save(&self) -> Result<()> {
+        persistence::save(&self.paths.data, &self.db)
+    }
+
+    /// Configured mod library, or the default `<data>/mods`.
+    fn mods_dir(&self) -> PathBuf {
+        self.db
+            .settings
+            .library_dir
+            .as_ref()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.paths.mods.clone())
+    }
+
+    fn refresh_live_map(&mut self) -> Result<()> {
+        let Some(id) = self.tool_mod(self.db.settings.livemap_mod_id.as_ref(), "s2mm live-map").mod_id else { return Ok(()) };
+        let Some(entry) = self.db.find_mod(&id) else { return Ok(()) };
+        if entry.author.as_deref() != Some("S2MM") {
+            return Ok(());
+        }
+        // Inspect the game first so Linux resolves LOCALAPPDATA inside its Proton prefix.
+        let _ = self.game();
+        std::fs::create_dir_all(livemap::live_dir())?;
+        let library = self.mods_dir();
+        if livemap::refresh_library_script(&plan::mod_files_dir(&library, &id))? {
+            if let Some(entry) = self.db.find_mod_mut(&id) {
+                entry.updated_at = now();
+                entry.version = Some(env!("CARGO_PKG_VERSION").into());
+            }
+            self.recovery_warnings.push(tr!(
+                "Live-Map-Mod aktualisiert. Spiel schließen, „Anwenden“ klicken und das Spiel neu starten.",
+                "Live map mod updated. Close the game, click Apply, then restart the game.", "Мод живой карты обновлён. Закройте игру, нажмите «Применить» и снова запустите игру."
+            ));
+        }
+        Ok(())
+    }
+
+    fn game(&self) -> Option<GameInfo> {
+        let path = self.db.settings.game_path.as_ref()?;
+        Some(game::inspect(Path::new(path), &self.db.settings))
+    }
+
+    fn require_game(&self) -> Result<GameInfo> {
+        let g = self.game().ok_or_else(|| anyhow!(tr!("Kein Spielordner festgelegt", "No game folder set", "Папка игры не задана")))?;
+        if !g.valid {
+            bail!(tr!("Der Spielordner {} enthält keine Stalker-2-Installation", "The folder {} does not contain Stalker 2", "В папке {} нет Stalker 2", g.path));
+        }
+        Ok(g)
+    }
+
+    fn state_view(&mut self) -> StateView {
+        let game = self.game();
+        let library = self.mods_dir();
+        let mut per_mod: BTreeMap<String, ModPlanInfo> = BTreeMap::new();
+        let mut conflicts = ConflictReport::default();
+        let mut pending = false;
+        let mut unmanaged = Vec::new();
+        let mut dll_conflicts: Vec<DllConflict> = Vec::new();
+        if let Some(g) = game.as_ref().filter(|g| g.valid) {
+            let plan = plan::build(&self.db, g, &library);
+            pending = plan.fingerprint != self.deployment.fingerprint
+                && !(plan.files.is_empty() && self.deployment.files.is_empty());
+            conflicts = plan::conflicts(&plan, &mut self.cache);
+            per_mod = plan.per_mod.into_iter().collect();
+            unmanaged = deploy::unmanaged(g, &self.deployment);
+            let prefix = format!("{}/", g.binaries_dir);
+            dll_conflicts = plan
+                .overrides
+                .iter()
+                .filter_map(|(target, loser, winner)| {
+                    let rest = target.strip_prefix(&prefix)?;
+                    if rest.contains('/') || !rest.to_lowercase().ends_with(".dll") {
+                        return None;
+                    }
+                    Some(DllConflict { file: target.clone(), winner: winner.clone(), loser: loser.clone() })
+                })
+                .collect();
+        }
+        let profile = self.db.profile().clone();
+        let mods = profile
+            .mods
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pm)| {
+                let entry = self.db.find_mod(&pm.id)?.clone();
+                Some(ModView {
+                    plan: per_mod.get(&pm.id).cloned().unwrap_or_default(),
+                    conflicts: conflicts.per_mod.get(&pm.id).cloned().unwrap_or_default(),
+                    enabled: pm.enabled,
+                    priority: i + 1,
+                    entry,
+                })
+            })
+            .collect();
+        let game_updated = match (&game, &self.deployment.game_build) {
+            (Some(g), Some(b)) => g.build.as_ref().map(|x| x != b).unwrap_or(false) && !self.deployment.files.is_empty(),
+            _ => false,
+        };
+        StateView {
+            detected: if game.is_none() { game::detect_installs() } else { Vec::new() },
+            settings: self.db.settings.clone(),
+            game,
+            mods,
+            profiles: self.db.profiles.iter().map(|p| ProfileInfo { id: p.id.clone(), name: p.name.clone() }).collect(),
+            active_profile: self.db.active_profile.clone(),
+            pending,
+            applied_at: self.deployment.applied_at,
+            deployed_files: self.deployment.files.len(),
+            unmanaged,
+            game_updated,
+            nexus_user: self.nexus_user.clone(),
+            nexus_enabled: nexus::ENABLED,
+            data_dir: self.paths.data.to_string_lossy().into_owned(),
+            library_dir: library.to_string_lossy().into_owned(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            is_linux: cfg!(target_os = "linux"),
+            dll_conflicts,
+            external_tools: self.db.tools.clone(),
+            conflict_errors: conflicts.errors.len(),
+            tools: self.tools(),
+            recovery_warnings: self.recovery_warnings.clone(),
+        }
+    }
+
+    fn tool_mod(&self, id: Option<&String>, name_hint: &str) -> ToolMod {
+        let entry = id
+            .and_then(|id| self.db.find_mod(id))
+            .or_else(|| self.db.mods.iter().find(|m| m.name.to_lowercase().contains(name_hint)));
+        match entry {
+            Some(e) => ToolMod {
+                mod_id: Some(e.id.clone()),
+                enabled: self.db.profile().mods.iter().any(|p| p.id == e.id && p.enabled),
+                version: e.version.clone(),
+            },
+            None => ToolMod { mod_id: None, enabled: false, version: None },
+        }
+    }
+
+    fn tools(&self) -> ToolsView {
+        let s = &self.db.settings;
+        let ue4ss = self.tool_mod(s.ue4ss_mod_id.as_ref(), "ue4ss");
+        let library = self.mods_dir();
+        let library_copy = ue4ss.mod_id.as_ref().map(|id| plan::mod_files_dir(&library, id));
+        ToolsView {
+            ue4ss_signatures: self.game().filter(|g| g.valid).and_then(|g| ue4ss::signature_status(&g, library_copy.as_deref())),
+            ue4ss,
+            ue4ss_in_game: self.game().map(|g| g.ue4ss_installed).unwrap_or(false),
+            ue4ss_log: self.game().map(|g| ue4ss::log_status(&g)).unwrap_or_default(),
+            live_map_mod: self.tool_mod(s.livemap_mod_id.as_ref(), "s2mm live-map"),
+            mcm: self.tool_mod(None, "mod configuration menu"),
+        }
+    }
+
+    fn insert_mod(&mut self, entry: ModEntry, enable: bool) {
+        let id = entry.id.clone();
+        match self.db.find_mod_mut(&id) {
+            Some(existing) => *existing = entry,
+            None => {
+                self.db.mods.push(entry);
+                if enable {
+                    self.db.leave_vanilla();
+                }
+                let active = self.db.active_profile.clone();
+                for p in &mut self.db.profiles {
+                    p.mods.push(ProfileMod { id: id.clone(), enabled: enable && p.id == active });
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModView {
+    #[serde(flatten)]
+    entry: ModEntry,
+    enabled: bool,
+    priority: usize,
+    plan: ModPlanInfo,
+    conflicts: ModConflicts,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileInfo {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StateView {
+    settings: Settings,
+    game: Option<GameInfo>,
+    detected: Vec<DetectedInstall>,
+    mods: Vec<ModView>,
+    profiles: Vec<ProfileInfo>,
+    active_profile: String,
+    pending: bool,
+    applied_at: u64,
+    deployed_files: usize,
+    unmanaged: Vec<String>,
+    game_updated: bool,
+    nexus_user: Option<NexusUser>,
+    nexus_enabled: bool,
+    data_dir: String,
+    library_dir: String,
+    app_version: String,
+    /// Lutris launching and the Lutris option in Settings are Linux-only.
+    is_linux: bool,
+    /// Same-name DLLs in the game's binaries folder; later mods win.
+    dll_conflicts: Vec<DllConflict>,
+    /// External executables launched in the game's Wine prefix.
+    external_tools: Vec<Tool>,
+    conflict_errors: usize,
+    tools: ToolsView,
+    recovery_warnings: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct DllConflict {
+    file: String,
+    winner: String,
+    loser: String,
+}
+
+async fn with_core<T: Send + 'static>(app: &AppCore, f: impl FnOnce(&mut Core) -> Result<T> + Send + 'static) -> Res<T> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = app.lock();
+        f(&mut core).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn notice(app: &AppHandle, kind: &str, message: impl Into<String>) {
+    let _ = app.emit("notice", serde_json::json!({ "kind": kind, "message": message.into() }));
+}
+
+fn emit_downloads(app: &AppHandle, core: &AppCore) {
+    let list = core.downloads.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let _ = app.emit("downloads-changed", list);
+}
+
+/// Asks the frontend to open the FOMOD/option dialog for a freshly installed mod.
+fn emit_needs_setup(app: &AppHandle, entry: &ModEntry) {
+    if entry.needs_setup {
+        let _ = app.emit("mod-needs-setup", entry.id.clone());
+    }
+}
+
+fn downloads_path(core: &AppCore) -> PathBuf {
+    core.paths.data.join("downloads.json")
+}
+
+/// Mark interrupted downloads as failed and keep the rest in newest-first order.
+fn normalize_downloads(list: &mut Vec<Download>) {
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|d| seen.insert(d.id.clone()));
+    for d in list.iter_mut() {
+        if d.state == "running" {
+            d.state = "failed".into();
+            d.error = Some(tr!(
+                "Download durch einen Neustart unterbrochen",
+                "Download interrupted by an app restart",
+                "Загрузка прервана перезапуском приложения"
+            ));
+        }
+        if matches!(d.state.as_str(), "done" | "failed") && !Path::new(&d.path).is_file() {
+            d.state = "failed".into();
+            d.error = Some(tr!(
+                "Datei nicht mehr vorhanden",
+                "File is no longer present",
+                "Файл больше не существует"
+            ));
+            d.received = 0;
+        }
+    }
+    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+}
+
+/// Rebuild history from archives that are still in the downloads folder. Used on
+/// the first start after persistence was introduced, and when downloads.json is damaged.
+fn recover_downloads(folder: &Path) -> Vec<Download> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !archive::is_supported(&path) {
+            continue;
+        }
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if file_name.is_empty() {
+            continue;
+        }
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file_name.clone());
+        let (mod_id, mod_name, version) = match install::parse_nexus_filename(&stem) {
+            Some((name, id, version)) => (id, Some(name), version),
+            None => (0, Some(stem), None),
+        };
+        let metadata = entry.metadata().ok();
+        let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+        let started_at = metadata
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(now);
+        list.push(Download {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            file_name,
+            mod_id,
+            file_id: 0,
+            mod_name,
+            version,
+            received: size,
+            total: Some(size),
+            state: "done".into(),
+            error: None,
+            path: path.to_string_lossy().into_owned(),
+            started_at,
+            meta: None,
+            replace: None,
+        });
+    }
+    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    list
+}
+
+fn load_downloads(data: &Path, folder: &Path) -> (Vec<Download>, Option<String>) {
+    let path = data.join("downloads.json");
+    if path.is_file() {
+        match read_json::<Vec<Download>>(&path) {
+            Ok(mut list) => {
+                normalize_downloads(&mut list);
+                (list, None)
+            }
+            Err(e) => {
+                let mut list = recover_downloads(folder);
+                normalize_downloads(&mut list);
+                (list, Some(format!("downloads.json: {e:#}")))
+            }
+        }
+    } else {
+        let mut list = recover_downloads(folder);
+        normalize_downloads(&mut list);
+        (list, None)
+    }
+}
+
+/// Mark downloaded entries as installed when they match a mod that is already in
+/// the library. Recovered entries have no Nexus metadata, so the archive name is
+/// the reliable link; a Nexus file id is used when it is available.
+fn reconcile_downloads(list: &mut [Download], mods: &[ModEntry]) {
+    for d in list.iter_mut().filter(|d| d.state == "done") {
+        let Some(m) = mods.iter().find(|m| {
+            let archive_match = m
+                .archive_name
+                .as_deref()
+                .is_some_and(|archive| archive.eq_ignore_ascii_case(&d.file_name));
+            let file_match = d.file_id != 0
+                && m.nexus.as_ref().is_some_and(|nexus| {
+                    nexus.file_id == Some(d.file_id) && (d.mod_id == 0 || nexus.mod_id == d.mod_id)
+                });
+            archive_match || file_match
+        }) else {
+            continue;
+        };
+        d.state = "installed".into();
+        d.error = None;
+        d.mod_name = Some(m.name.clone());
+        d.version = m.version.clone();
+        if let Some(nexus) = &m.nexus {
+            d.mod_id = nexus.mod_id;
+            if let Some(file_id) = nexus.file_id {
+                d.file_id = file_id;
+            }
+        }
+        if d.meta.is_none() {
+            d.meta = Some(InstallMetaSer {
+                name: Some(m.name.clone()),
+                version: m.version.clone(),
+                author: m.author.clone(),
+                summary: m.summary.clone(),
+                picture_url: m.picture_url.clone(),
+                nexus: m.nexus.clone(),
+            });
+        }
+    }
+}
+
+fn save_downloads(core: &AppCore) {
+    let list = core.downloads.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if let Err(e) = write_json(&downloads_path(core), &list) {
+        if let Ok(mut c) = core.core.try_lock() {
+            c.recovery_warnings.push(tr!(
+                "Download-Verlauf konnte nicht gespeichert werden: {e:#}",
+                "Could not save download history: {e:#}",
+                "Не удалось сохранить историю загрузок: {e:#}",
+                e = e
+            ));
+        } else {
+            eprintln!("downloads.json: {e:#}");
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NxmStartup {
+    Register,
+    Unregister,
+    Ignore,
+}
+
+fn nxm_startup_action(enabled: bool, handler: bool) -> NxmStartup {
+    match (enabled, handler) {
+        (true, true) => NxmStartup::Register,
+        (false, true) => NxmStartup::Unregister,
+        _ => NxmStartup::Ignore,
+    }
+}
+
+// ---------------------------------------------------------------- state & game
+
+#[tauri::command]
+async fn get_state(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, |c| Ok(c.state_view())).await
+}
+
+#[tauri::command]
+async fn detect_games() -> Res<Vec<DetectedInstall>> {
+    tauri::async_runtime::spawn_blocking(game::detect_installs).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn detect_lutris_games(path: Option<String>) -> Res<lutris::LutrisDiscovery> {
+    tauri::async_runtime::spawn_blocking(move || lutris::discover(path.as_deref().map(Path::new)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn set_game_path(core: State<'_, AppCore>, path: String, platform: Option<Platform>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let root = game::normalize_root(Path::new(&path))
+            .ok_or_else(|| anyhow!(tr!("In {path} wurde kein Stalker 2 gefunden (erwartet: Ordner mit „Stalker2\\Content\\Paks“).", "No Stalker 2 found in {path} (expected a folder containing “Stalker2\\Content\\Paks”).", "В {path} не найден Stalker 2 (ожидается папка с «Stalker2\\Content\\Paks»).", path = path)))?;
+        c.db.settings.game_path = Some(root.to_string_lossy().into_owned());
+        c.db.settings.platform = platform.unwrap_or_else(|| game::guess_platform(&root));
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Settings) -> Res<StateView> {
+    let _ = app;
+    with_core(&core, move |c| {
+        let mut settings = settings;
+        #[cfg(not(windows))]
+        let manage_overrides_before = c.db.settings.manage_lutris_overrides;
+        // The library is moved by `set_mod_library`, never by a generic settings save.
+        settings.library_dir = c.db.settings.library_dir.clone();
+        if settings.nxm_handler != c.db.settings.nxm_handler {
+            let prev = nexus::set_protocol_handler(settings.nxm_handler, c.db.settings.nxm_previous.as_deref())?;
+            settings.nxm_previous = if settings.nxm_handler { prev.or(c.db.settings.nxm_previous.clone()) } else { None };
+        } else {
+            settings.nxm_previous = c.db.settings.nxm_previous.clone();
+        }
+        if settings.nexus_api_key != c.db.settings.nexus_api_key {
+            c.nexus_user = None;
+        }
+        c.db.settings = settings;
+        #[cfg(not(windows))]
+        if manage_overrides_before && !c.db.settings.manage_lutris_overrides {
+            cleanup_lutris_overrides(c);
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_game(core: State<'_, AppCore>) -> Res<()> {
+    with_core(&core, |c| {
+        let g = c.require_game()?;
+        game::launch(&g, &c.db.settings)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let path = tools::validated_path(&tool.path)?;
+        let work_dir = tool
+            .work_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(tools::expand_path);
+        if let Some(dir) = &work_dir {
+            if !dir.is_absolute() {
+                bail!(tr!(
+                    "Der Arbeitsordner muss absolut sein: {}",
+                    "The working directory must be absolute: {}",
+                    "Рабочая папка должна быть абсолютной: {}",
+                    dir.display()
+                ));
+            }
+            if !dir.is_dir() {
+                bail!(tr!(
+                    "Arbeitsordner nicht gefunden: {}",
+                    "Working directory not found: {}",
+                    "Рабочая папка не найдена: {}",
+                    dir.display()
+                ));
+            }
+        }
+        let name = if tool.name.trim().is_empty() {
+            path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Tool".into())
+        } else {
+            tool.name.trim().to_string()
+        };
+        let id = if tool.id.trim().is_empty() {
+            uuid::Uuid::new_v4().simple().to_string()
+        } else {
+            tool.id.trim().to_string()
+        };
+        let saved = Tool {
+            id: id.clone(),
+            name,
+            path: path.to_string_lossy().into_owned(),
+            args: tool.args.trim().to_string(),
+            work_dir: work_dir.map(|dir| dir.to_string_lossy().into_owned()),
+        };
+        if let Some(existing) = c.db.tools.iter_mut().find(|entry| entry.id == id) {
+            *existing = saved;
+        } else {
+            c.db.tools.push(saved);
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_tool(core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        c.db.tools.retain(|tool| tool.id != id);
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_tool(core: State<'_, AppCore>, id: String) -> Res<()> {
+    with_core(&core, move |c| {
+        let game = c.require_game()?;
+        let tool = c
+            .db
+            .tools
+            .iter()
+            .find(|tool| tool.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!(tr!("Tool nicht gefunden", "Tool not found", "Инструмент не найден")))?;
+        tools::launch(&tool, &game, &c.db.settings)
+    })
+    .await
+}
+
+fn normalized(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Moves the staged mod library to `target`. The setting is only changed after a
+/// successful move, so a failed migration leaves the current library in place.
+fn migrate_library(c: &Core, target: &Path) -> Result<()> {
+    if !target.is_absolute() {
+        bail!(tr!(
+            "Der Bibliotheksordner muss ein absoluter Pfad sein.",
+            "The library folder must be an absolute path.",
+            "Папка библиотеки должна быть абсолютным путём."
+        ));
+    }
+    let old = c.mods_dir();
+    let old_n = normalized(&old);
+    let target_n = normalized(target);
+    if old_n == target_n {
+        return Ok(());
+    }
+    if target_n.starts_with(&old_n) || old_n.starts_with(&target_n) {
+        bail!(tr!(
+            "Der Bibliotheksordner darf nicht in der bisherigen Bibliothek liegen.",
+            "The library folder must not be inside the current library.",
+            "Папка библиотеки не должна находиться внутри текущей библиотеки."
+        ));
+    }
+    if let Some(game) = c.game().filter(|game| game.valid) {
+        let game_root = normalized(&game.root());
+        if target_n.starts_with(&game_root) || game_root.starts_with(&target_n) {
+            bail!(tr!(
+                "Der Bibliotheksordner darf nicht im Spielordner liegen.",
+                "The library folder must not be inside the game folder.",
+                "Папка библиотеки не должна находиться внутри папки игры."
+            ));
+        }
+        if game::is_running() {
+            bail!(tr!(
+                "Bitte das Spiel schließen, bevor die Bibliothek verschoben wird.",
+                "Close the game before moving the library.",
+                "Закройте игру перед перемещением библиотеки."
+            ));
+        }
+    }
+    if target.exists() {
+        if !target.is_dir() {
+            bail!(tr!(
+                "Der Zielpfad ist kein Ordner.",
+                "The target path is not a folder.",
+                "Целевой путь не является папкой."
+            ));
+        }
+        if std::fs::read_dir(target)?.next().is_some() {
+            bail!(tr!(
+                "Der Zielordner ist nicht leer. Wähle einen leeren Ordner.",
+                "The target folder is not empty. Choose an empty folder.",
+                "Целевая папка не пуста. Выберите пустую папку."
+            ));
+        }
+    } else {
+        std::fs::create_dir_all(target)?;
+    }
+    if !old.is_dir() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(&old)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in entries {
+        let src = entry.path();
+        let dest = target.join(entry.file_name());
+        if dest.exists() {
+            for (source, destination) in moved.iter().rev() {
+                let _ = util::move_path(destination, source);
+            }
+            bail!(tr!(
+                "Im Zielordner existiert bereits „{}“.",
+                "The target folder already contains “{}”.",
+                "В целевой папке уже есть «{}».",
+                entry.file_name().to_string_lossy()
+            ));
+        }
+        if let Err(e) = util::move_path(&src, &dest) {
+            for (source, destination) in moved.iter().rev() {
+                let _ = util::move_path(destination, source);
+            }
+            return Err(e).with_context(|| {
+                tr!(
+                    "Bibliothek nach {} verschieben",
+                    "Moving library to {}",
+                    "Перемещение библиотеки в {}",
+                    target.display()
+                )
+            });
+        }
+        moved.push((src, dest));
+    }
+    let _ = std::fs::remove_dir(&old);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_mod_library(app: AppHandle, core: State<'_, AppCore>, path: Option<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let chosen = path
+            .as_ref()
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let target = chosen.clone().unwrap_or_else(|| c.paths.mods.clone());
+        migrate_library(c, &target)?;
+        c.db.settings.library_dir = chosen.map(|path| path.to_string_lossy().into_owned());
+        c.save()?;
+        let _ = app.asset_protocol_scope().allow_directory(&target, true);
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_location(_app: AppHandle, core: State<'_, AppCore>, what: String) -> Res<()> {
+    let path = with_core(&core, move |c| {
+        let p: PathBuf = match what.as_str() {
+            "game" => c.require_game()?.root(),
+            "mods" => {
+                let g = c.require_game()?;
+                let p = g.abs(&g.mods_dir);
+                std::fs::create_dir_all(&p)?;
+                p
+            }
+            "config" => PathBuf::from(c.game().and_then(|g| g.config_dir).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?),
+            "data" => c.paths.data.clone(),
+            "library" => {
+                let p = c.mods_dir();
+                if !p.is_dir() {
+                    bail!(tr!("Bibliotheksordner nicht gefunden", "Library folder not found", "Папка библиотеки не найдена"));
+                }
+                p
+            }
+            "downloads" => c.paths.downloads.clone(),
+            other => match other.strip_prefix("mod:") {
+                Some(id) => {
+                    let e = c.db.find_mod(id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+                    util::join_rel(&plan::mod_files_dir(&c.mods_dir(), id), &e.layout.root)
+                }
+                None => bail!(tr!("Unbekannter Ort", "Unknown location", "Неизвестное расположение")),
+            },
+        };
+        std::fs::create_dir_all(&p).ok();
+        Ok(p)
+    })
+    .await?;
+    util::open_external(&path.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_url(_app: AppHandle, url: String) -> Res<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(tr!("Ungültige URL", "Invalid URL", "Недопустимый URL"));
+    }
+    util::open_external(&url).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- mods
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AddResult {
+    state: StateView,
+    added: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn install_one(core: &AppCore, src: &Path, meta: InstallMeta, replace: Option<String>, enable: bool) -> Result<ModEntry> {
+    let existing = replace.and_then(|id| core.lock().db.find_mod(&id).cloned());
+    let library = core.lock().mods_dir();
+    std::fs::create_dir_all(&library)?;
+    let entry = install::stage(&library, src, meta, existing.as_ref())?;
+    let mut c = core.lock();
+    c.insert_mod(entry.clone(), enable);
+    c.save()?;
+    Ok(entry)
+}
+
+#[tauri::command]
+async fn add_mods(core: State<'_, AppCore>, paths: Vec<String>) -> Res<AddResult> {
+    let app = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut added = Vec::new();
+        let mut errors = Vec::new();
+        for p in paths {
+            let path = PathBuf::from(&p);
+            match install_one(&app, &path, InstallMeta::default(), None, true) {
+                Ok(e) => added.push(e.id),
+                Err(e) => errors.push(format!("{}: {e:#}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p))),
+            }
+        }
+        let state = app.lock().state_view();
+        AddResult { state, added, errors }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reinstall_mod(app: AppHandle, core: State<'_, AppCore>, id: String, path: String) -> Res<StateView> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = install_one(&core, Path::new(&path), InstallMeta::default(), Some(id), true).map_err(|e| format!("{e:#}"))?;
+        emit_needs_setup(&app, &entry);
+        Ok(core.lock().state_view())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Reinstalls a mod from its archive in the persistent download history. This
+/// repairs mods whose archive was extracted with Windows `\` separators before
+/// the extractor normalized them.
+#[tauri::command]
+async fn reinstall_from_download(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    let core = core.inner().clone();
+    let state = tauri::async_runtime::spawn_blocking(move || -> Result<StateView> {
+        let entry = core
+            .lock()
+            .db
+            .find_mod(&id)
+            .cloned()
+            .ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+        let archive_name = entry
+            .archive_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| anyhow!(tr!("Für diesen Mod ist kein Download-Archiv vorhanden.", "No download archive is available for this mod.", "Для этого мода нет архива в загрузках.")))?;
+        let listed = core
+            .downloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|download| download.file_name == archive_name)
+            .map(|download| PathBuf::from(&download.path));
+        let archive = match listed {
+            Some(path) if path.is_file() => path,
+            _ => core.paths.downloads.join(&archive_name),
+        };
+        if !archive.is_file() {
+            bail!(tr!(
+                "Archiv „{name}“ wurde in den Downloads nicht gefunden.",
+                "Archive “{name}” was not found in the downloads.",
+                "Архив «{name}» не найден в загрузках.",
+                name = archive_name
+            ));
+        }
+        let installed = install_one(&core, &archive, InstallMeta::default(), Some(id), true)?;
+        emit_needs_setup(&app, &installed);
+        let _ = app.emit("state-changed", ());
+        Ok(core.lock().state_view())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(state)
+}
+
+fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
+    let library = c.mods_dir();
+    let mut removed: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        if let Some(entry) = c.db.mods.iter().find(|entry| &entry.id == id) {
+            removed.push((entry.id.clone(), entry.name.clone()));
+        }
+    }
+    if removed.is_empty() {
+        return Ok(());
+    }
+    for (id, _) in &removed {
+        c.db.mods.retain(|entry| &entry.id != id);
+    }
+    c.db.normalize();
+    c.save()?;
+    for (id, name) in removed {
+        let dir = library.join(&id);
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                c.recovery_warnings.push(tr!(
+                    "Dateien von „{name}“ konnten nicht gelöscht werden: {e}",
+                    "Files for “{name}” could not be deleted: {e}",
+                    "Не удалось удалить файлы мода «{name}»: {e}",
+                    name = name,
+                    e = e
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_mod(core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        remove_mods_impl(c, &[id])?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        remove_mods_impl(c, &ids)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
+    with_core(&core, move |c| {
+        if enabled {
+            c.db.leave_vanilla();
+        }
+        for pm in c.db.profile_mut().mods.iter_mut().filter(|pm| ids.contains(&pm.id)) {
+            pm.enabled = enabled;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reorder_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let profile = c.db.profile_mut();
+        let mut next: Vec<ProfileMod> = ids
+            .iter()
+            .filter_map(|id| profile.mods.iter().find(|m| &m.id == id).cloned())
+            .collect();
+        for m in &profile.mods {
+            if !next.iter().any(|n| n.id == m.id) {
+                next.push(m.clone());
+            }
+        }
+        profile.mods = next;
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_selection(core: State<'_, AppCore>, id: String, selection: BTreeMap<String, Vec<String>>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+        m.selection = selection;
+        m.needs_setup = false;
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModPatch {
+    name: Option<String>,
+    version: Option<String>,
+    notes: Option<String>,
+    category: Option<String>,
+    nexus_mod_id: Option<u64>,
+    excluded_files: Option<Vec<String>>,
+    dll_targets: Option<BTreeMap<String, String>>,
+    forced_files: Option<BTreeMap<String, String>>,
+    forced_dirs: Option<BTreeMap<String, String>>,
+}
+
+#[tauri::command]
+async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let forced_clean: Option<BTreeMap<String, String>> = patch
+            .forced_files
+            .map(|files| {
+                let mut clean = BTreeMap::new();
+                for (logical, target) in files {
+                    let logical = logical.trim().to_string();
+                    if logical.is_empty() {
+                        continue;
+                    }
+                    let target = target.trim();
+                    if target.is_empty() {
+                        clean.insert(logical, String::new());
+                        continue;
+                    }
+                    let Some(target) = plan::normalize_forced_target(target) else {
+                        bail!(tr!(
+                            "Ungültiger Zielpfad: {target}",
+                            "Invalid target path: {target}",
+                            "Недопустимый целевой путь: {target}",
+                            target = target
+                        ));
+                    };
+                    clean.insert(logical, target);
+                }
+                Ok(clean)
+            })
+            .transpose()?;
+        let forced_dirs_clean: Option<BTreeMap<String, String>> = patch
+            .forced_dirs
+            .map(|dirs| {
+                let mut clean = BTreeMap::new();
+                for (logical, target) in dirs {
+                    let logical = logical.trim().to_string();
+                    if logical.is_empty() {
+                        continue;
+                    }
+                    let Some(target) = plan::normalize_forced_target(&target) else {
+                        bail!(tr!(
+                            "Ungültiger Zielordner: {target}",
+                            "Invalid target folder: {target}",
+                            "Недопустимая целевая папка: {target}",
+                            target = target
+                        ));
+                    };
+                    clean.insert(logical, target);
+                }
+                Ok(clean)
+            })
+            .transpose()?;
+        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+        if let Some(n) = patch.name.filter(|n| !n.trim().is_empty()) {
+            m.name = n.trim().to_string();
+        }
+        if let Some(v) = patch.version {
+            m.version = Some(v).filter(|v| !v.trim().is_empty());
+        }
+        if let Some(n) = patch.notes {
+            m.notes = n;
+        }
+        if let Some(cat) = patch.category {
+            m.category = Some(cat).filter(|c| !c.trim().is_empty());
+        }
+        if let Some(nid) = patch.nexus_mod_id {
+            m.nexus = (nid > 0).then(|| NexusRef { game_domain: game::NEXUS_DOMAIN.into(), mod_id: nid, file_id: None });
+            m.update = None;
+        }
+        if let Some(files) = patch.excluded_files {
+            m.excluded_files = files.into_iter().filter(|path| !path.trim().is_empty()).collect();
+        }
+        if let Some(clean) = forced_clean {
+            m.forced_files = clean;
+        }
+        if let Some(clean) = forced_dirs_clean {
+            m.forced_dirs = clean;
+        }
+        if let Some(targets) = patch.dll_targets {
+            let mut clean = BTreeMap::new();
+            for (logical, name) in targets {
+                let logical = logical.trim().to_string();
+                let lower = logical.to_lowercase();
+                if logical.is_empty() || !lower.ends_with(".dll") {
+                    bail!(tr!(
+                        "Nur DLL-Dateien können einem Injektionsnamen zugeordnet werden.",
+                        "Only DLL files can be assigned an injection name.",
+                        "Имя инъекции можно задать только для DLL-файлов."
+                    ));
+                }
+                let Some(name) = plan::injection_name(&name) else {
+                    bail!(tr!(
+                        "Unbekannter DLL-Injektionsname: {name}",
+                        "Unknown DLL injection name: {name}",
+                        "Неизвестное имя инъекции DLL: {name}",
+                        name = name
+                    ));
+                };
+                let original = lower.rsplit('/').next().unwrap_or("").to_string();
+                if name != original {
+                    clean.insert(logical, name);
+                }
+            }
+            let mut used = BTreeSet::new();
+            for name in clean.values() {
+                if !used.insert(name.clone()) {
+                    bail!(tr!(
+                        "Der Injektionsname {name} ist innerhalb dieses Mods doppelt vergeben.",
+                        "The injection name {name} is assigned twice within this mod.",
+                        "Имя инъекции {name} назначено в этом моде дважды.",
+                        name = name
+                    ));
+                }
+            }
+            m.dll_targets = clean;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn autosort_preview(core: State<'_, AppCore>) -> Res<Vec<autosort::SortEntry>> {
+    with_core(&core, |c| {
+        let g = c.require_game()?;
+        let profile = c.db.profile().clone();
+        let library = c.mods_dir();
+        let mut inputs = Vec::new();
+        for (i, pm) in profile.mods.iter().enumerate() {
+            let Some(entry) = c.db.find_mod(&pm.id) else { continue };
+            let (files, info) = plan::plan_mod(&c.db, &g, &library, &pm.id, i + 1);
+            let assets = files
+                .iter()
+                .filter(|f| matches!(util::ext_lower(&f.logical).as_str(), "pak" | "utoc"))
+                .map(|f| c.cache.assets(&f.src).map(|a| a.len()).unwrap_or(0))
+                .sum();
+            inputs.push(autosort::SortInput { id: pm.id.clone(), name: entry.name.clone(), kinds: info.kinds.into_iter().collect(), assets });
+        }
+        Ok(autosort::sort(&inputs))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyOutcome {
+    state: StateView,
+    placed: usize,
+    removed: usize,
+    kept: usize,
+    /// Names of generated patches whose file was changed outside the manager
+    /// (for example by a tool) and adopted back into the library.
+    generated: Vec<String>,
+}
+
+fn target_basename(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase()
+}
+
+fn looks_generated_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with("_p") || lower.ends_with(" p") || lower.ends_with("-p")
+}
+
+/// Targets of a mod keyed by file name. Used to give a generated patch the same
+/// game path as the mod it patches.
+fn targets_by_name(db: &Db, g: &GameInfo, library: &Path, id: &str) -> BTreeMap<String, String> {
+    let prio = db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+    let (files, _) = plan::plan_mod(db, g, library, id, prio);
+    let mut map = BTreeMap::new();
+    for f in files {
+        map.entry(target_basename(&f.target)).or_insert(f.target);
+    }
+    map
+}
+
+fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_id: &str, base_id: &str) -> Result<BTreeMap<String, String>> {
+    let base = targets_by_name(db, g, library, base_id);
+    let (files, _) = plan::plan_mod(db, g, library, generated_id, 1);
+    let mut fixed = BTreeMap::new();
+    for f in files {
+        if let Some(target) = base.get(&target_basename(&f.target)) {
+            fixed.insert(f.logical, target.clone());
+        }
+    }
+    if fixed.is_empty() {
+        bail!(tr!(
+            "Keine Datei des generierten Mods passt zu „{}“.",
+            "No file of the generated mod matches “{}”.",
+            "Ни один файл сгенерированного мода не совпадает с «{}».",
+            db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default()
+        ));
+    }
+    Ok(fixed)
+}
+
+fn move_after_base(db: &mut Db, generated_id: &str, base_id: &str) {
+    for profile in &mut db.profiles {
+        let Some(pos) = profile.mods.iter().position(|m| m.id == generated_id) else { continue };
+        let enabled = profile.mods[pos].enabled;
+        profile.mods.remove(pos);
+        let item = ProfileMod { id: generated_id.to_string(), enabled };
+        if let Some(base) = profile.mods.iter().position(|m| m.id == base_id) {
+            profile.mods.insert(base + 1, item);
+        } else {
+            profile.mods.push(item);
+        }
+    }
+}
+
+fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
+    if generated_id == base_id {
+        bail!(tr!("Ein Mod kann nicht sein eigener Patch sein.", "A mod cannot be its own patch.", "Мод не может быть патчем самого себя."));
+    }
+    let g = c.require_game()?;
+    let library = c.mods_dir();
+    if c.db.find_mod(base_id).is_none() || c.db.find_mod(generated_id).is_none() {
+        bail!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден"));
+    }
+    let fixed = fixed_targets_for_generated(&c.db, &g, &library, generated_id, base_id)?;
+    let base_name = c.db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default();
+    if let Some(entry) = c.db.find_mod_mut(generated_id) {
+        entry.generated_from = Some(base_id.to_string());
+        entry.fixed_targets = fixed;
+        entry.updated_at = now();
+        if !entry.name.to_lowercase().contains("patch") {
+            entry.name = format!("{base_name} — patch");
+        }
+    }
+    move_after_base(&mut c.db, generated_id, base_id);
+    c.save()
+}
+
+fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<String> {
+    let g = c.require_game()?;
+    let library = c.mods_dir();
+    let rel = path.replace('\\', "/");
+    if !rel.starts_with(&format!("{}/", g.mods_dir)) {
+        bail!(tr!("Die Datei liegt nicht in ~mods.", "The file is not inside ~mods.", "Файл находится не в ~mods."));
+    }
+    let abs = g.abs(&rel);
+    if !abs.is_file() {
+        bail!(tr!("Datei nicht gefunden: {}", "File not found: {}", "Файл не найден: {}", rel));
+    }
+    let base_name = c
+        .db
+        .find_mod(base_id)
+        .map(|m| m.name.clone())
+        .ok_or_else(|| anyhow!(tr!("Basis-Mod nicht gefunden", "Base mod not found", "Базовый мод не найден")))?;
+    let entry = install::stage(
+        &library,
+        &abs,
+        InstallMeta { name: Some(format!("{base_name} — patch")), ..Default::default() },
+        None,
+    )?;
+    let fixed = match fixed_targets_for_generated(&c.db, &g, &library, &entry.id, base_id) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(library.join(&entry.id));
+            return Err(e);
+        }
+    };
+    let id = entry.id.clone();
+    let mut entry = entry;
+    entry.generated_from = Some(base_id.to_string());
+    entry.fixed_targets = fixed;
+    entry.updated_at = now();
+    c.insert_mod(entry, true);
+    move_after_base(&mut c.db, &id, base_id);
+    let _ = std::fs::remove_file(&abs);
+    c.save()?;
+    Ok(id)
+}
+
+/// A tool can drop a new pak into ~mods. Match it against the enabled mods:
+/// - if a generated/duplicate entry with that pak name already exists, update its
+///   library file and attach it to the base mod;
+/// - otherwise, if exactly one base mod owns that name, create a generated patch.
+fn adopt_unmanaged_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Result<Vec<String>> {
+    let unmanaged = deploy::unmanaged(g, &c.deployment);
+    if unmanaged.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[derive(Clone)]
+    struct Candidate {
+        id: String,
+        name: String,
+        generated: bool,
+        logical: String,
+    }
+    let mut owners: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    for pm in c.db.profile().mods.iter().filter(|m| m.enabled) {
+        let Some(entry) = c.db.find_mod(&pm.id) else { continue };
+        let (files, _) = plan::plan_mod(&c.db, g, library, &pm.id, 1);
+        for f in files {
+            owners.entry(target_basename(&f.target)).or_default().push(Candidate {
+                id: pm.id.clone(),
+                name: entry.name.clone(),
+                generated: entry.generated_from.is_some(),
+                logical: f.logical,
+            });
+        }
+    }
+    let mut adopted = Vec::new();
+    for path in unmanaged {
+        let ext = std::path::Path::new(&path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "pak" {
+            continue;
+        }
+        let name = target_basename(&path);
+        let Some(candidates) = owners.get(&name) else { continue };
+        let patch = candidates
+            .iter()
+            .find(|c| c.generated)
+            .or_else(|| candidates.iter().find(|c| looks_generated_name(&c.name)));
+        let base = candidates
+            .iter()
+            .filter(|c| Some(&c.id) != patch.map(|p| &p.id) && !c.generated)
+            .find(|c| !looks_generated_name(&c.name))
+            .or_else(|| candidates.iter().find(|c| Some(&c.id) != patch.map(|p| &p.id) && !c.generated));
+        if let (Some(patch), Some(base)) = (patch, base) {
+            let abs = g.abs(&path);
+            let src = plan::mod_files_dir(library, &patch.id).join(&patch.logical);
+            if let Some(parent) = src.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = src.with_extension("generated.tmp");
+            std::fs::copy(&abs, &tmp)?;
+            std::fs::rename(&tmp, &src)?;
+            if let Some(entry) = c.db.find_mod_mut(&patch.id) {
+                entry.updated_at = now();
+            }
+            if attach_generated_impl(c, &patch.id, &base.id).is_ok() {
+                let _ = std::fs::remove_file(&abs);
+                adopted.push(name);
+            }
+            continue;
+        }
+        if candidates.len() == 1 {
+            let base_id = candidates[0].id.clone();
+            if adopt_generated_impl(c, &path, &base_id).is_ok() {
+                adopted.push(name);
+            }
+        }
+    }
+    Ok(adopted)
+}
+
+/// A tool that writes into the game folder can change a generated patch in place.
+/// Copy that file back into the library before the next plan overwrites it.
+fn capture_changed_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Result<Vec<String>> {
+    let mut adopted = Vec::new();
+    for f in c.deployment.files.clone() {
+        let ext = std::path::Path::new(&f.target)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "pak" | "utoc" | "ucas") {
+            continue;
+        }
+        let abs = g.abs(&f.target);
+        let Ok(meta) = std::fs::metadata(&abs) else { continue };
+        if meta.len() == f.size {
+            continue;
+        }
+        let Some(entry) = c.db.find_mod(&f.mod_id) else { continue };
+        // The deployed file may belong to the generated patch itself, or to the base
+        // mod when the patch has not been applied yet. In both cases the tool's new
+        // content belongs to the generated patch entry.
+        let target_entry = if entry.generated_from.is_some() {
+            Some(entry)
+        } else {
+            c.db.mods.iter().find(|m| {
+                m.generated_from.as_deref() == Some(entry.id.as_str())
+                    && m.fixed_targets.values().any(|target| target.eq_ignore_ascii_case(&f.target))
+            })
+        };
+        let Some(target_entry) = target_entry else { continue };
+        let Some(logical) = target_entry
+            .fixed_targets
+            .iter()
+            .find(|(_, target)| target.eq_ignore_ascii_case(&f.target))
+            .map(|(logical, _)| logical.clone())
+        else {
+            continue;
+        };
+        let entry_id = target_entry.id.clone();
+        let entry_name = target_entry.name.clone();
+        let src = plan::mod_files_dir(library, &entry_id).join(&logical);
+        if let Some(parent) = src.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = src.with_extension("generated.tmp");
+        std::fs::copy(&abs, &tmp).with_context(|| tr!("Generierten Patch übernehmen", "Adopting generated patch", "Принятие сгенерированного патча"))?;
+        std::fs::rename(&tmp, &src).with_context(|| tr!("Generierten Patch ersetzen", "Replacing generated patch", "Замена сгенерированного патча"))?;
+        if let Some(entry) = c.db.find_mod_mut(&entry_id) {
+            entry.updated_at = now();
+        }
+        adopted.push(entry_name);
+    }
+    if !adopted.is_empty() {
+        c.save()?;
+    }
+    Ok(adopted)
+}
+
+#[cfg(not(windows))]
+fn lutris_desired_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
+    let prefix = format!("{}/", game.binaries_dir);
+    let mut desired = BTreeMap::new();
+    for file in &plan.files {
+        if file.kind != crate::layout::TargetKind::Binary {
+            continue;
+        }
+        let Some(rest) = file.target.strip_prefix(&prefix) else { continue };
+        if rest.contains('/') || rest.contains('\\') {
+            continue;
+        }
+        let lower = rest.to_lowercase();
+        if !lower.ends_with(".dll") {
+            continue;
+        }
+        let stem = &lower[..lower.len() - 4];
+        if stem.is_empty() || stem == "ue4ss" {
+            continue;
+        }
+        desired.insert(stem.to_string(), "n,b".to_string());
+    }
+    desired
+}
+
+#[cfg(not(windows))]
+fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
+    if !c.db.settings.manage_lutris_overrides || c.db.settings.launch_method != LaunchMethod::Lutris {
+        return;
+    }
+    let Some(config) = crate::lutris::config_for_root(&game.root()) else {
+        c.recovery_warnings.push(tr!(
+            "Lutris-Konfiguration für dieses Spiel wurde nicht gefunden; DLL-Overrides wurden nicht gesetzt.",
+            "The Lutris configuration for this game was not found; DLL overrides were not set.",
+            "Конфигурация Lutris для этой игры не найдена; DLL-overrides не были заданы."
+        ));
+        return;
+    };
+    let desired = lutris_desired_overrides(game, plan);
+    let state = c.paths.data.join("lutris-overrides.json");
+    match crate::lutris::sync_overrides(&config, &desired, &state) {
+        Ok(report) => {
+            for key in report.conflicts {
+                c.recovery_warnings.push(tr!(
+                    "Lutris-DLL-Override „{key}“ wurde nicht geändert, weil bereits ein anderer Wert gesetzt ist.",
+                    "Lutris DLL override “{key}” was left unchanged because a different value is already set.",
+                    "DLL-override Lutris «{key}» не изменён, так как уже задано другое значение.",
+                    key = key
+                ));
+            }
+        }
+        Err(e) => c.recovery_warnings.push(tr!(
+            "Lutris-DLL-Overrides konnten nicht aktualisiert werden: {e:#}",
+            "Could not update Lutris DLL overrides: {e:#}",
+            "Не удалось обновить DLL-overrides Lutris: {e:#}",
+            e = e
+        )),
+    }
+}
+
+#[cfg(not(windows))]
+fn cleanup_lutris_overrides(c: &mut Core) {
+    let state = c.paths.data.join("lutris-overrides.json");
+    if let Err(e) = crate::lutris::cleanup_overrides(&state) {
+        c.recovery_warnings.push(tr!(
+            "Lutris-DLL-Overrides konnten nicht entfernt werden: {e:#}",
+            "Could not remove Lutris DLL overrides: {e:#}",
+            "Не удалось удалить DLL-overrides Lutris: {e:#}",
+            e = e
+        ));
+    }
+}
+
+#[tauri::command]
+async fn apply(core: State<'_, AppCore>) -> Res<ApplyOutcome> {
+    with_core(&core, |c| {
+        let g = c.require_game()?;
+        let library = c.mods_dir();
+        let mut generated = capture_changed_generated(c, &g, &library)?;
+        generated.extend(adopt_unmanaged_generated(c, &g, &library)?);
+        let plan = plan::build(&c.db, &g, &library);
+        let result = deploy::apply(&g, &plan, &c.deployment, &c.paths.backups, c.db.settings.use_hardlinks);
+        let r = result?;
+        c.deployment = r.deployment;
+        write_json(&c.paths.deployment, &c.deployment)?;
+        #[cfg(not(windows))]
+        sync_lutris_overrides(c, &g, &plan);
+        Ok(ApplyOutcome { state: c.state_view(), placed: r.placed, removed: r.removed, kept: r.kept, generated })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn attach_generated(core: State<'_, AppCore>, generated_id: String, base_id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        attach_generated_impl(c, &generated_id, &base_id)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn adopt_generated(core: State<'_, AppCore>, path: String, base_id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        adopt_generated_impl(c, &path, &base_id)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn purge(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, |c| {
+        let g = c.require_game()?;
+        deploy::purge(&g, &c.deployment)?;
+        c.deployment = Deployment::default();
+        write_json(&c.paths.deployment, &c.deployment)?;
+        #[cfg(not(windows))]
+        cleanup_lutris_overrides(c);
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VanillaOutcome {
+    state: StateView,
+    report: vanilla::VanillaReport,
+}
+
+#[tauri::command]
+async fn restore_vanilla(core: State<'_, AppCore>, options: vanilla::VanillaOptions) -> Res<VanillaOutcome> {
+    with_core(&core, move |c| {
+        let g = c.require_game()?;
+        let config = vanilla::config_dirs(config_dir(c).as_deref());
+        let report = vanilla::restore(&g, &c.deployment, options, &c.paths.data.join("vanilla-sicherung"), &config)?;
+        c.deployment = Deployment::default();
+        write_json(&c.paths.deployment, &c.deployment)?;
+        c.db.active_profile = model::VANILLA_ID.into();
+        c.db.settings.first_run_done = true;
+        #[cfg(not(windows))]
+        cleanup_lutris_overrides(c);
+        c.save()?;
+        Ok(VanillaOutcome { state: c.state_view(), report })
+    })
+    .await
+}
+
+/// Licenses of all bundled third-party components (generated, see scripts/).
+#[tauri::command]
+fn third_party_notices() -> &'static str {
+    include_str!("../../THIRD_PARTY_NOTICES.md")
+}
+
+/// The frontend reports the effective UI language (it resolves "auto").
+#[tauri::command]
+fn set_language(lang: String) {
+    i18n::set(&lang);
+}
+
+#[tauri::command]
+async fn finish_first_run(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, |c| {
+        c.db.settings.first_run_done = true;
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_folder(_app: AppHandle, core: State<'_, AppCore>, path: String) -> Res<()> {
+    // Only folders inside S2MM's data directory.
+    let p = PathBuf::from(&path);
+    if !p.starts_with(&core.paths.data) || !p.is_dir() {
+        return Err(tr!("Ordner nicht erlaubt", "Folder not allowed", "Папка не разрешена"));
+    }
+    util::open_external(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_conflicts(core: State<'_, AppCore>) -> Res<ConflictReport> {
+    with_core(&core, |c| {
+        let g = c.require_game()?;
+        let library = c.mods_dir();
+        let plan = plan::build(&c.db, &g, &library);
+        Ok(plan::conflicts(&plan, &mut c.cache))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileRow {
+    logical: String,
+    target: String,
+    kind: layout::TargetKind,
+    size: u64,
+    excluded: bool,
+    /// The file is a DLL directly in `Binaries/Win64` and can be renamed.
+    root_dll: bool,
+    /// The chosen injection name, or `None` when the original name is used.
+    injection_name: Option<String>,
+    /// Injection names that are currently free for this file.
+    injection_options: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnmappedRow {
+    logical: String,
+    target: String,
+    forced: bool,
+    /// True when the target already exists in the game folder (folders only).
+    exists: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PakRow {
+    file: String,
+    assets: Vec<String>,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModDetails {
+    files: Vec<FileRow>,
+    unmapped: Vec<UnmappedRow>,
+    unmapped_dirs: Vec<UnmappedRow>,
+    paks: Vec<PakRow>,
+    config_files: Vec<String>,
+    size: u64,
+}
+
+#[tauri::command]
+async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
+    with_core(&core, move |c| {
+        let g = c.require_game()?;
+        let prio = c.db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+        let library = c.mods_dir();
+        let entry = c.db.find_mod(&id).cloned();
+        let excluded = entry.as_ref().map(|entry| entry.excluded_files.clone()).unwrap_or_default();
+        let dll_targets = entry.as_ref().map(|entry| entry.dll_targets.clone()).unwrap_or_default();
+        let (files, info) = plan::plan_mod_with(&c.db, &g, &library, &id, prio, true);
+        let mut unmapped: Vec<UnmappedRow> = info
+            .unmapped
+            .iter()
+            .map(|logical| UnmappedRow {
+                logical: logical.clone(),
+                target: entry
+                    .as_ref()
+                    .map(|entry| plan::derived_forced_file_target(entry, logical))
+                    .unwrap_or_else(|| plan::default_forced_target(logical)),
+                forced: false,
+                exists: false,
+            })
+            .collect();
+        for logical in &info.forced {
+            let target = entry
+                .as_ref()
+                .and_then(|entry| plan::resolve_forced_file_target(entry, logical))
+                .unwrap_or_else(|| plan::default_forced_target(logical));
+            unmapped.push(UnmappedRow { logical: logical.clone(), target, forced: true, exists: false });
+        }
+        unmapped.sort_by(|a, b| a.logical.to_lowercase().cmp(&b.logical.to_lowercase()));
+
+        let mut dir_set: BTreeSet<String> = BTreeSet::new();
+        for logical in info.unmapped.iter().chain(info.forced.iter()) {
+            let mut current = logical.replace('\\', "/");
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                if parent.is_empty() {
+                    break;
+                }
+                dir_set.insert(parent.to_string());
+                current = parent.to_string();
+            }
+        }
+        if let Some(entry) = &entry {
+            for logical in entry.forced_dirs.keys() {
+                let mut current = logical.replace('\\', "/");
+                dir_set.insert(current.clone());
+                while let Some((parent, _)) = current.rsplit_once('/') {
+                    if parent.is_empty() {
+                        break;
+                    }
+                    dir_set.insert(parent.to_string());
+                    current = parent.to_string();
+                }
+            }
+        }
+        let mut unmapped_dirs: Vec<UnmappedRow> = dir_set
+            .into_iter()
+            .map(|logical| {
+                let forced = entry
+                    .as_ref()
+                    .and_then(|entry| plan::forced_dir_target(entry, &logical))
+                    .is_some();
+                let target = entry
+                    .as_ref()
+                    .and_then(|entry| plan::forced_dir_target(entry, &logical))
+                    .unwrap_or_else(|| plan::default_forced_target(&logical));
+                let exists = g.abs(&target).is_dir();
+                UnmappedRow { logical, target, forced, exists }
+            })
+            .collect();
+        unmapped_dirs.sort_by(|a, b| a.logical.to_lowercase().cmp(&b.logical.to_lowercase()));
+        let prefix = format!("{}/", g.binaries_dir);
+        // Names occupied by files already in the game folder or by the current plan.
+        let mut occupied: BTreeSet<String> = std::fs::read_dir(g.root().join(&g.binaries_dir))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .filter_map(|entry| entry.file_name().to_str().map(str::to_lowercase))
+                    .filter(|name| name.ends_with(".dll"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for f in plan::build(&c.db, &g, &library).files {
+            if let Some(rest) = f.target.strip_prefix(&prefix) {
+                if !rest.contains('/') && rest.to_lowercase().ends_with(".dll") {
+                    occupied.insert(rest.to_lowercase());
+                }
+            }
+        }
+        let files_dir = plan::mod_files_dir(&library, &id);
+        let mut paks = Vec::new();
+        let mut config_files = Vec::new();
+        for f in &files {
+            let ext = util::ext_lower(&f.logical);
+            if ext == "pak" || ext == "utoc" {
+                match c.cache.assets(&f.src) {
+                    Ok(a) if !a.is_empty() => paks.push(PakRow { file: f.logical.clone(), assets: (*a).clone(), error: None }),
+                    Ok(_) => {}
+                    Err(e) => paks.push(PakRow { file: f.logical.clone(), assets: Vec::new(), error: Some(e) }),
+                }
+            }
+            if util::is_text_ext(&ext) && f.size < 2_000_000 {
+                config_files.push(util::rel_path(&files_dir, &f.src));
+            }
+        }
+        Ok(ModDetails {
+            files: files.into_iter().map(|f| {
+                let rest = f.target.strip_prefix(&prefix).unwrap_or("");
+                let root_dll = f.kind == layout::TargetKind::Binary
+                    && !rest.is_empty()
+                    && !rest.contains('/')
+                    && !rest.contains('\\')
+                    && rest.to_lowercase().ends_with(".dll");
+                let injection_name = dll_targets
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&f.logical))
+                    .and_then(|(_, name)| plan::injection_name(name));
+                let injection_options = if root_dll {
+                    let mut free = occupied.clone();
+                    free.remove(&rest.to_lowercase());
+                    plan::INJECTION_NAMES
+                        .iter()
+                        .copied()
+                        .filter(|name| !free.contains(*name))
+                        .map(|name| name.to_string())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                FileRow {
+                    excluded: excluded.iter().any(|path| path.eq_ignore_ascii_case(&f.logical)),
+                    logical: f.logical,
+                    target: f.target,
+                    kind: f.kind,
+                    size: f.size,
+                    root_dll,
+                    injection_name,
+                    injection_options,
+                }
+            }).collect(),
+            unmapped,
+            unmapped_dirs,
+            paks,
+            config_files,
+            size: util::dir_size(&files_dir),
+        })
+    })
+    .await
+}
+
+fn safe_mod_path(c: &Core, id: &str, rel: &str) -> Result<PathBuf> {
+    let library = c.mods_dir();
+    let base = plan::mod_files_dir(&library, id).canonicalize()?;
+    let p = util::join_rel(&base, rel).canonicalize().context(tr!("Datei nicht gefunden", "File not found", "Файл не найден"))?;
+    if !p.starts_with(&base) {
+        bail!(tr!("Ungültiger Pfad", "Invalid path", "Недопустимый путь"));
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+async fn read_mod_file(core: State<'_, AppCore>, id: String, path: String) -> Res<String> {
+    with_core(&core, move |c| {
+        let p = safe_mod_path(c, &id, &path)?;
+        let bytes = std::fs::read(&p)?;
+        Ok(String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).into_owned())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn write_mod_file(core: State<'_, AppCore>, id: String, path: String, content: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let p = safe_mod_path(c, &id, &path)?;
+        std::fs::write(&p, content)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn import_unmanaged(core: State<'_, AppCore>, files: Vec<String>) -> Res<AddResult> {
+    let app = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = app.lock().require_game().map_err(|e| format!("{e:#}"))?;
+        // Group IoStore siblings by stem.
+        let mut groups: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        for f in &files {
+            if !f.replace('\\', "/").starts_with(&game.mods_dir) {
+                continue;
+            }
+            let p = game.abs(f);
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            groups.entry(stem).or_default().push(p);
+        }
+        let mut added = Vec::new();
+        let mut errors = Vec::new();
+        for (stem, paths) in groups {
+            let tmp = app.paths.data.join("import-tmp").join(&stem);
+            let _ = std::fs::remove_dir_all(&tmp);
+            let r: Result<ModEntry> = (|| {
+                std::fs::create_dir_all(&tmp)?;
+                for p in &paths {
+                    std::fs::copy(p, tmp.join(p.file_name().unwrap()))?;
+                }
+                let entry = install_one(&app, &tmp, InstallMeta { name: Some(paths[0].file_stem().unwrap().to_string_lossy().into_owned()), ..Default::default() }, None, true)?;
+                for p in &paths {
+                    std::fs::remove_file(p)?;
+                }
+                Ok(entry)
+            })();
+            let _ = std::fs::remove_dir_all(&tmp);
+            match r {
+                Ok(e) => added.push(e.id),
+                Err(e) => errors.push(format!("{stem}: {e:#}")),
+            }
+        }
+        let state = app.lock().state_view();
+        Ok(AddResult { state, added, errors })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------- profiles
+
+#[tauri::command]
+async fn create_profile(core: State<'_, AppCore>, name: String, copy_current: bool) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let mods = if copy_current {
+            c.db.profile().mods.clone()
+        } else {
+            c.db.profile().mods.iter().map(|m| ProfileMod { id: m.id.clone(), enabled: false }).collect()
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        c.db.profiles.push(Profile { id: id.clone(), name: name.trim().to_string(), mods });
+        c.db.active_profile = id;
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        if id == model::VANILLA_ID {
+            bail!(tr!("Das Vanilla-Profil kann nicht umbenannt werden", "The Vanilla profile cannot be renamed", "Профиль Vanilla нельзя переименовать"));
+        }
+        if let Some(p) = c.db.profiles.iter_mut().find(|p| p.id == id) {
+            p.name = name.trim().to_string();
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        if id == model::VANILLA_ID {
+            bail!(tr!("Das Vanilla-Profil kann nicht gelöscht werden", "The Vanilla profile cannot be deleted", "Профиль Vanilla нельзя удалить"));
+        }
+        if c.db.profiles.len() <= 2 {
+            bail!(tr!("Das letzte eigene Profil kann nicht gelöscht werden", "Your last own profile cannot be deleted", "Нельзя удалить ваш последний собственный профиль"));
+        }
+        c.db.profiles.retain(|p| p.id != id);
+        c.db.normalize();
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn switch_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        if c.db.profiles.iter().any(|p| p.id == id) {
+            c.db.active_profile = id;
+            c.save()?;
+        }
+        Ok(c.state_view())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- tweaks
+
+fn config_dir(c: &Core) -> Option<PathBuf> {
+    let platform = c.game().map(|g| g.platform).unwrap_or(c.db.settings.platform);
+    game::config_dir(platform, &c.db.settings)
+}
+
+#[tauri::command]
+async fn get_tweaks(core: State<'_, AppCore>) -> Res<tweaks::TweakState> {
+    with_core(&core, |c| Ok(tweaks::read(config_dir(c).as_deref()))).await
+}
+
+#[tauri::command]
+async fn set_tweaks(core: State<'_, AppCore>, changes: BTreeMap<String, Option<String>>) -> Res<tweaks::TweakState> {
+    with_core(&core, move |c| {
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        tweaks::write(&dir, &changes, c.db.settings.protect_engine_ini)?;
+        Ok(tweaks::read(Some(&dir)))
+    })
+    .await
+}
+
+/// Toggles the read-only protection and applies it to the current Engine.ini at once.
+#[tauri::command]
+async fn set_engine_ini_protection(core: State<'_, AppCore>, protect: bool) -> Res<tweaks::TweakState> {
+    with_core(&core, move |c| {
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        tweaks::set_readonly(&dir.join("Engine.ini"), protect)?;
+        c.db.settings.protect_engine_ini = protect;
+        c.save()?;
+        Ok(tweaks::read(Some(&dir)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_tweaks(core: State<'_, AppCore>) -> Res<tweaks::TweakState> {
+    with_core(&core, |c| {
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        tweaks::restore(&dir)?;
+        Ok(tweaks::read(Some(&dir)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_engine_ini(core: State<'_, AppCore>, path: String) -> Res<()> {
+    with_core(&core, move |c| {
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        tweaks::export(&dir, Path::new(&path))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportOutcome {
+    entries: usize,
+    state: tweaks::TweakState,
+}
+
+#[tauri::command]
+async fn import_engine_ini(core: State<'_, AppCore>, path: String, replace: bool) -> Res<ImportOutcome> {
+    with_core(&core, move |c| {
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let entries = tweaks::import(&dir, Path::new(&path), replace, c.db.settings.protect_engine_ini)?;
+        Ok(ImportOutcome { entries, state: tweaks::read(Some(&dir)) })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- nexus
+
+fn api_key(core: &AppCore) -> Result<String> {
+    core.lock().db.settings.nexus_api_key.clone().filter(|k| !k.trim().is_empty()).ok_or_else(|| {
+        anyhow!(tr!("Kein Nexus-API-Schlüssel hinterlegt (Einstellungen → Nexus Mods).", "No Nexus API key set (Settings → Nexus Mods).", "Не задан API-ключ Nexus (Настройки → Nexus Mods)."))
+    })
+}
+
+#[tauri::command]
+async fn nexus_login(core: State<'_, AppCore>, key: String) -> Res<StateView> {
+    let client = nexus::Client::new(&key).map_err(|e| format!("{e:#}"))?;
+    let user = client.validate().await.map_err(|e| format!("{e:#}"))?;
+    with_core(&core, move |c| {
+        c.db.settings.nexus_api_key = Some(key.trim().to_string());
+        c.nexus_user = Some(user);
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn nexus_logout(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, |c| {
+        c.db.settings.nexus_api_key = None;
+        c.nexus_user = None;
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+fn update_available(
+    latest_version: Option<&str>,
+    current_version: Option<&str>,
+    latest_file: Option<u64>,
+    current_file: Option<u64>,
+) -> bool {
+    match (latest_version, current_version) {
+        (Some(latest), Some(current)) => util::version_is_newer(latest, current),
+        _ => match (latest_file, current_file) {
+            (Some(latest), Some(current)) => latest > current,
+            _ => false,
+        },
+    }
+}
+
+async fn check_updates_inner(core: &AppCore) -> Result<usize> {
+    let key = api_key(core)?;
+    let client = nexus::Client::new(&key)?;
+    if core.lock().nexus_user.is_none() {
+        let user = client.validate().await?;
+        core.lock().nexus_user = Some(user);
+    }
+    let targets: Vec<(String, NexusRef, Option<String>)> = core
+        .lock()
+        .db
+        .mods
+        .iter()
+        .filter_map(|m| m.nexus.clone().map(|n| (m.id.clone(), n, m.version.clone())))
+        .collect();
+    let mut found = 0;
+    for (id, nref, version) in targets {
+        let info = match client.mod_info(&nref.game_domain, nref.mod_id).await {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+        let files = client.files(&nref.game_domain, nref.mod_id).await.ok();
+        let current_version = version.as_deref();
+        let mut latest_version = info.version.clone();
+        let mut latest_file = None;
+        if let (Some(fid), Some(list)) = (nref.file_id, files.as_ref()) {
+            if let Some(newest) = nexus::newest_file(list, fid) {
+                if let Some(file) = list.files.iter().find(|f| f.file_id == newest) {
+                    let newer_file = newest > fid;
+                    let newer_version = match (&file.version, current_version) {
+                        (Some(latest), Some(current)) => util::version_is_newer(latest, current),
+                        _ => false,
+                    };
+                    // Ignore stale or reversed update chains, e.g. an installed
+                    // v3.0.9 file whose chain points to an older v3.0.2 file.
+                    if newer_file || newer_version {
+                        latest_file = Some(newest);
+                        if file.version.is_some() {
+                            latest_version = file.version.clone();
+                        }
+                    }
+                }
+            }
+        }
+        let available = update_available(latest_version.as_deref(), current_version, latest_file, nref.file_id);
+        let update = UpdateInfo {
+            available,
+            latest_version,
+            latest_file_id: latest_file,
+            checked_at: now(),
+        };
+        if update.available {
+            found += 1;
+        }
+        let mut c = core.lock();
+        if let Some(m) = c.db.find_mod_mut(&id) {
+            m.update = Some(update);
+            if m.picture_url.is_none() {
+                m.picture_url = info.picture_url.clone();
+            }
+            if m.summary.is_none() {
+                m.summary = info.summary.clone();
+            }
+            if m.author.is_none() {
+                m.author = info.author.clone();
+            }
+        }
+    }
+    core.lock().save()?;
+    Ok(found)
+}
+
+#[tauri::command]
+async fn check_updates(core: State<'_, AppCore>) -> Res<StateView> {
+    let app = core.inner().clone();
+    check_updates_inner(&app).await.map_err(|e| format!("{e:#}"))?;
+    with_core(&core, |c| Ok(c.state_view())).await
+}
+
+#[tauri::command]
+async fn nexus_update_mod(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<()> {
+    let entry = core.lock().db.find_mod(&id).cloned().ok_or_else(|| tr!("Mod nicht gefunden", "Mod not found", "Мод не найден"))?;
+    let nref = entry.nexus.clone().ok_or_else(|| tr!("Mod ist nicht mit Nexus verknüpft", "Mod is not linked to Nexus", "Мод не связан с Nexus"))?;
+    let premium = core.lock().nexus_user.as_ref().map(|u| u.is_premium).unwrap_or(false);
+    let file_id = entry.update.as_ref().and_then(|u| u.latest_file_id);
+    let url = format!("https://www.nexusmods.com/{}/mods/{}?tab=files", nref.game_domain, nref.mod_id);
+    match (premium, file_id) {
+        (true, Some(fid)) => {
+            let link = nexus::NxmLink { game: nref.game_domain, mod_id: nref.mod_id, file_id: fid, key: None, expires: None };
+            start_download(app, core.inner().clone(), link, Some(id));
+            Ok(())
+        }
+        _ => {
+            // Free accounts must use "Mod Manager Download" on the website.
+            util::open_external(&url).map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+async fn handle_nxm(app: AppHandle, core: State<'_, AppCore>, url: String) -> Res<()> {
+    let link = nexus::parse_nxm(&url).map_err(|e| format!("{e:#}"))?;
+    if link.game != game::NEXUS_DOMAIN {
+        return Err(tr!("Dieser Link gehört zu einem anderen Spiel ({}).", "This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game));
+    }
+    start_download(app, core.inner().clone(), link, None);
+    Ok(())
+}
+
+fn start_download(app: AppHandle, core: AppCore, link: nexus::NxmLink, replace: Option<String>) {
+    tauri::async_runtime::spawn(async move {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let result = download_task(&app, &core, &id, link, replace).await;
+        if let Err(e) = result {
+            let msg = format!("{e:#}");
+            {
+                let mut list = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+                    d.state = "failed".into();
+                    d.error = Some(msg.clone());
+                }
+            }
+            emit_downloads(&app, &core);
+            save_downloads(&core);
+            notice(&app, "error", tr!("Download fehlgeschlagen: {msg}", "Download failed: {msg}", "Ошибка загрузки: {msg}", msg = msg));
+        }
+    });
+}
+
+async fn download_task(app: &AppHandle, core: &AppCore, id: &str, link: nexus::NxmLink, replace: Option<String>) -> Result<()> {
+    let key = api_key(core)?;
+    let client = nexus::Client::new(&key)?;
+    let game = link.game.clone();
+    let info = client.mod_info(&game, link.mod_id).await.ok();
+    let file = client.file_info(&game, link.mod_id, link.file_id).await.ok();
+    let url = client.download_url(&game, link.mod_id, link.file_id, link.key.as_deref(), link.expires.as_deref()).await?;
+    let file_name = file
+        .as_ref()
+        .and_then(|f| f.file_name.clone())
+        .or_else(|| nexus::file_name_from_url(&url))
+        .unwrap_or_else(|| format!("{}-{}.zip", link.mod_id, link.file_id));
+    let file_name: String = file_name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    std::fs::create_dir_all(&core.paths.downloads)?;
+    let dest = core.paths.downloads.join(&file_name);
+
+    // An existing mod from the same Nexus page whose update points at this file gets replaced.
+    let replace = replace.or_else(|| {
+        let c = core.lock();
+        c.db.mods
+            .iter()
+            .find(|m| {
+                m.nexus.as_ref().map(|n| n.mod_id == link.mod_id).unwrap_or(false)
+                    && (m.update.as_ref().and_then(|u| u.latest_file_id) == Some(link.file_id)
+                        || m.nexus.as_ref().and_then(|n| n.file_id) == Some(link.file_id))
+            })
+            .map(|m| m.id.clone())
+    });
+    let meta = InstallMetaSer {
+        name: info.as_ref().and_then(|i| i.name.clone()),
+        version: file.as_ref().and_then(|f| f.version.clone()).or(info.as_ref().and_then(|i| i.version.clone())),
+        author: info.as_ref().and_then(|i| i.author.clone()),
+        summary: info.as_ref().and_then(|i| i.summary.clone()),
+        picture_url: info.as_ref().and_then(|i| i.picture_url.clone()),
+        nexus: Some(NexusRef { game_domain: game.clone(), mod_id: link.mod_id, file_id: Some(link.file_id) }),
+    };
+    {
+        let mut list = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+        list.retain(|d| !(d.file_id == link.file_id && d.state != "running"));
+        list.insert(0, Download {
+            id: id.into(),
+            file_name: file_name.clone(),
+            mod_id: link.mod_id,
+            file_id: link.file_id,
+            mod_name: meta.name.clone(),
+            version: meta.version.clone(),
+            received: 0,
+            total: file.as_ref().and_then(|f| f.size_kb).map(|k| k * 1024),
+            state: "running".into(),
+            error: None,
+            path: dest.to_string_lossy().into_owned(),
+            started_at: now(),
+            meta: Some(meta.clone()),
+            replace: replace.clone(),
+        });
+    }
+    emit_downloads(app, core);
+    save_downloads(core);
+    notice(app, "info", tr!("Download gestartet: {}", "Download started: {}", "Загрузка начата: {}", meta.name.clone().unwrap_or(file_name.clone())));
+
+    client
+        .download(&url, &dest, |received, total| {
+            {
+                let mut list = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+                    d.received = received;
+                    if total.is_some() {
+                        d.total = total;
+                    }
+                }
+            }
+            emit_downloads(app, core);
+        })
+        .await?;
+    set_download_state(core, id, "done", None);
+    emit_downloads(app, core);
+
+    if core.lock().db.settings.auto_install_downloads {
+        install_download_inner(app, core, id).await?;
+    }
+    Ok(())
+}
+
+fn set_download_state(core: &AppCore, id: &str, state: &str, error: Option<String>) {
+    {
+        let mut list = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+            d.state = state.into();
+            d.error = error;
+        }
+    }
+    save_downloads(core);
+}
+
+async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Result<()> {
+    let d = core
+        .downloads
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|d| d.id == id)
+        .cloned()
+        .ok_or_else(|| anyhow!(tr!("Download nicht gefunden", "Download not found", "Загрузка не найдена")))?;
+    let c2 = core.clone();
+    let meta: InstallMeta = d.meta.clone().map(Into::into).unwrap_or_default();
+    let path = PathBuf::from(&d.path);
+    let replace = d.replace.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || install_one(&c2, &path, meta, replace, true))
+        .await
+        .map_err(|e| anyhow!("{e}"))??;
+    if let Some(m) = core.lock().db.find_mod_mut(&entry.id) {
+        m.update = None;
+    }
+    core.lock().save()?;
+    set_download_state(core, id, "installed", None);
+    emit_downloads(app, core);
+    let _ = app.emit("state-changed", ());
+    emit_needs_setup(app, &entry);
+    let msg = if d.replace.is_some() {
+        tr!("{} aktualisiert", "{} updated", "{} обновлено", entry.name)
+    } else {
+        tr!("{} installiert", "{} installed", "{} установлено", entry.name)
+    };
+    notice(app, "success", msg);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_downloads(core: State<'_, AppCore>) -> Res<Vec<Download>> {
+    Ok(core.downloads.lock().unwrap_or_else(|p| p.into_inner()).clone())
+}
+
+#[tauri::command]
+async fn install_download(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<()> {
+    install_download_inner(&app, core.inner(), &id).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn remove_download(app: AppHandle, core: State<'_, AppCore>, id: String, delete_file: bool) -> Res<()> {
+    let removed = {
+        let mut list = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+        let pos = list.iter().position(|d| d.id == id && d.state != "running");
+        pos.map(|i| list.remove(i))
+    };
+    if let (Some(d), true) = (removed, delete_file) {
+        let _ = std::fs::remove_file(&d.path);
+    }
+    emit_downloads(&app, core.inner());
+    save_downloads(core.inner());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- tools: UE4SS, live map
+
+#[tauri::command]
+async fn ue4ss_install(core: State<'_, AppCore>) -> Res<StateView> {
+    let app = core.inner().clone();
+    let (platform, existing) = {
+        let c = app.lock();
+        let platform = c.game().map(|g| g.platform).unwrap_or(c.db.settings.platform);
+        (platform, c.tool_mod(c.db.settings.ue4ss_mod_id.as_ref(), "ue4ss").mod_id)
+    };
+    let work = app.paths.data.join("ue4ss-download");
+    let prepared = ue4ss::prepare(&work, platform).await.map_err(|e| format!("{e:#}"))?;
+    let app2 = app.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        let meta = InstallMeta {
+            name: Some("UE4SS".into()),
+            version: Some(prepared.version.clone()),
+            author: Some("UE4SS-RE".into()),
+            summary: Some(tr!("Lua-Scripting-Framework für Unreal Engine – Voraussetzung für Lua-Mods und die Live-Karte.", "Lua scripting framework for Unreal Engine – required by Lua mods and the live map.", "Фреймворк Lua-скриптов для Unreal Engine — необходим для Lua-модов и живой карты.")),
+            ..Default::default()
+        };
+        install_one(&app2, &prepared.folder, meta, existing, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    let _ = std::fs::remove_dir_all(&work);
+    with_core(&core, move |c| {
+        c.db.settings.ue4ss_mod_id = Some(entry.id.clone());
+        // Make sure UE4SS is enabled in the active profile.
+        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
+            pm.enabled = true;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+/// Installs a UE4SS package the user picked (e.g. a Stalker-2 build from Nexus Mods) as the
+/// managed UE4SS, replacing the current one.
+#[tauri::command]
+async fn ue4ss_install_file(core: State<'_, AppCore>, path: String) -> Res<StateView> {
+    let app = core.inner().clone();
+    let existing = {
+        let c = app.lock();
+        c.tool_mod(c.db.settings.ue4ss_mod_id.as_ref(), "ue4ss").mod_id
+    };
+    let src = PathBuf::from(&path);
+    let work = app.paths.data.join("ue4ss-custom");
+    let entry = tauri::async_runtime::spawn_blocking(move || -> Result<ModEntry> {
+        // Check the package before it replaces the working UE4SS.
+        let _ = std::fs::remove_dir_all(&work);
+        let folder = work.join(src.file_stem().unwrap_or_default());
+        archive::unpack(&src, &folder)?;
+        let has_ue4ss = walkdir::WalkDir::new(&folder).into_iter().flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("UE4SS.dll"));
+        if !has_ue4ss {
+            let _ = std::fs::remove_dir_all(&work);
+            bail!(tr!("Das Paket enthält keine UE4SS.dll – ist das wirklich UE4SS?", "The package contains no UE4SS.dll – is this really UE4SS?", "В пакете нет UE4SS.dll — это действительно UE4SS?"));
+        }
+        let meta = InstallMeta {
+            name: Some("UE4SS".into()),
+            summary: Some(tr!("Eigenes UE4SS-Paket ({}).", "Custom UE4SS package ({}).", "Собственный пакет UE4SS ({}).", src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
+            ..Default::default()
+        };
+        let entry = install_one(&app, &folder, meta, existing, true);
+        let _ = std::fs::remove_dir_all(&work);
+        entry
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    with_core(&core, move |c| {
+        c.db.settings.ue4ss_mod_id = Some(entry.id.clone());
+        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
+            pm.enabled = true;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let tools = c.tools();
+        let id = match tool.as_str() {
+            "ue4ss" => tools.ue4ss.mod_id,
+            "livemap" => tools.live_map_mod.mod_id,
+            "mcm" => tools.mcm.mod_id,
+            _ => None,
+        }
+        .ok_or_else(|| anyhow!(tr!("Nicht installiert", "Not installed", "Не установлено")))?;
+        if enabled {
+            c.db.leave_vanilla();
+        }
+        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == id) {
+            pm.enabled = enabled;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn livemap_install_mod(core: State<'_, AppCore>) -> Res<StateView> {
+    let app = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<StateView> {
+        let existing = {
+            let c = app.lock();
+            c.tool_mod(c.db.settings.livemap_mod_id.as_ref(), "s2mm live-map").mod_id
+        };
+        let work = app.paths.data.join("livemap-build").join("S2MM_LiveMap");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(work.join("Scripts"))?;
+        std::fs::write(work.join("Scripts/main.lua"), livemap::LUA_MOD)?;
+        std::fs::write(work.join("enabled.txt"), b"")?;
+        std::fs::create_dir_all(livemap::live_dir())?;
+        let meta = InstallMeta {
+            name: Some("S2MM Live-Map".into()),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+            author: Some("S2MM".into()),
+            summary: Some(tr!("Schreibt die Spielerposition für die Live-Karte (benötigt UE4SS).", "Writes the player position for the live map (requires UE4SS).", "Записывает позицию игрока для живой карты (требуется UE4SS).")),
+            ..Default::default()
+        };
+        let entry = install_one(&app, &work, meta, existing, true)?;
+        let _ = std::fs::remove_dir_all(work.parent().unwrap());
+        let mut c = app.lock();
+        c.db.settings.livemap_mod_id = Some(entry.id.clone());
+        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
+            pm.enabled = true;
+        }
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveStatus {
+    running: bool,
+    url: Option<String>,
+    position: livemap::LivePosition,
+    ue4ss_log: ue4ss::LogStatus,
+}
+
+fn live_status_of(core: &AppCore) -> LiveStatus {
+    let port = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|s| s.port);
+    LiveStatus {
+        running: port.is_some(),
+        url: port.map(|p| format!("http://127.0.0.1:{p}/")),
+        position: livemap::read_position(),
+        ue4ss_log: core.lock().game().map(|g| ue4ss::log_status(&g)).unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+async fn livemap_start(_app: AppHandle, core: State<'_, AppCore>, open_browser: bool) -> Res<LiveStatus> {
+    let running = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    if !running {
+        let port = core.lock().db.settings.map_port;
+        let server = livemap::start(port, &core.paths.data.join("mapcache")).await.map_err(|e| format!("{e:#}"))?;
+        *core.map_server.lock().unwrap_or_else(|p| p.into_inner()) = Some(server);
+    }
+    let status = live_status_of(core.inner());
+    if open_browser {
+        if let Some(url) = &status.url {
+            util::open_external(url).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn livemap_stop(core: State<'_, AppCore>) -> Res<LiveStatus> {
+    if let Some(s) = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        s.stop();
+    }
+    Ok(live_status_of(core.inner()))
+}
+
+#[tauri::command]
+async fn livemap_status(core: State<'_, AppCore>) -> Res<LiveStatus> {
+    Ok(live_status_of(core.inner()))
+}
+
+// ---------------------------------------------------------------- MCM / SaveGame settings
+
+fn checked_save_path(path: &str) -> Result<PathBuf> {
+    let dir = gvas::save_dir().ok_or_else(|| anyhow!(tr!("SaveGames-Ordner unbekannt", "SaveGames folder unknown", "Папка SaveGames неизвестна")))?.canonicalize()?;
+    let p = PathBuf::from(path).canonicalize().context(tr!("Datei nicht gefunden", "File not found", "Файл не найден"))?;
+    if !p.starts_with(&dir) || util::ext_lower(path) != "sav" {
+        bail!(tr!("Nur .sav-Dateien im SaveGames-Ordner können bearbeitet werden", "Only .sav files in the SaveGames folder can be edited", "Можно редактировать только .sav-файлы в папке SaveGames"));
+    }
+    Ok(p)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveList {
+    dir: Option<String>,
+    files: Vec<gvas::SaveFileInfo>,
+}
+
+#[tauri::command]
+async fn list_saves() -> Res<SaveList> {
+    Ok(SaveList { dir: gvas::save_dir().map(|d| d.to_string_lossy().into_owned()), files: gvas::list() })
+}
+
+#[tauri::command]
+async fn read_save(path: String) -> Res<gvas::SaveView> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<gvas::SaveView> { Ok(gvas::view(&gvas::load(&checked_save_path(&path)?)?)) })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn write_save(path: String, edits: Vec<gvas::Edit>) -> Res<gvas::SaveView> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<gvas::SaveView> {
+        if game::is_running() {
+            bail!(tr!("Bitte das Spiel schließen – es überschreibt die Einstellungen sonst beim Beenden.", "Please close the game first – it would overwrite the settings when it exits.", "Сначала закройте игру — иначе она перезапишет настройки при выходе."));
+        }
+        let p = checked_save_path(&path)?;
+        gvas::apply_edits(&p, &edits)?;
+        Ok(gvas::view(&gvas::load(&p)?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn restore_save(path: String) -> Res<gvas::SaveView> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<gvas::SaveView> {
+        let p = checked_save_path(&path)?;
+        gvas::restore_backup(&p)?;
+        Ok(gvas::view(&gvas::load(&p)?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+// ---------------------------------------------------------------- key bindings
+
+fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
+    let mut out = keybinds::game_defaults();
+    let profile = c.db.profile().clone();
+    let library = c.mods_dir();
+    for pm in &profile.mods {
+        let Some(entry) = c.db.find_mod(&pm.id) else { continue };
+        let files_dir = plan::mod_files_dir(&library, &pm.id);
+        for f in layout::resolve(&files_dir, entry) {
+            let ext = util::ext_lower(&f.logical);
+            if !matches!(ext.as_str(), "lua" | "ini" | "cfg" | "txt" | "json" | "toml") || util::file_meta(&f.src).0 > 1_000_000 {
+                continue;
+            }
+            // UE4SS's own bundled mods are not interesting here.
+            if entry.name.eq_ignore_ascii_case("ue4ss") && !f.logical.to_lowercase().contains("keybinds") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&f.src) {
+                let rel = util::rel_path(&files_dir, &f.src);
+                keybinds::scan_file(&text, &rel, &pm.id, &entry.name, pm.enabled, &mut out);
+            }
+        }
+    }
+    // Keys stored in MCM's settings save and other editable Unreal saves.
+    for save in gvas::list() {
+        if let Ok(json) = gvas::load(Path::new(&save.path)) {
+            for leaf in gvas::view(&json).leaves.into_iter().filter(|l| l.kind == "key") {
+                out.push(keybinds::Binding {
+                    id: format!("mcm:{}", leaf.pointer),
+                    source: "mcm".into(),
+                    mod_id: None,
+                    mod_name: leaf.path.iter().find(|p| !p.starts_with('#') && p.len() > 2).cloned().unwrap_or_else(|| "MCM".into()),
+                    enabled: true,
+                    file: Some(save.path.clone()),
+                    line: 0,
+                    action: leaf.label.clone(),
+                    key: leaf.value.as_str().unwrap_or("").to_string(),
+                    modifiers: Vec::new(),
+                    style: leaf.pointer.clone(),
+                    editable: true,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn get_keybinds(core: State<'_, AppCore>) -> Res<Vec<keybinds::Binding>> {
+    with_core(&core, |c| collect_keybinds(c)).await
+}
+
+#[tauri::command]
+async fn rebind_key(core: State<'_, AppCore>, binding: keybinds::Binding, key: String, modifiers: Vec<String>) -> Res<Vec<keybinds::Binding>> {
+    with_core(&core, move |c| {
+        if binding.source == "mcm" {
+            if game::is_running() {
+                bail!(tr!("Bitte das Spiel schließen, bevor MCM-Tasten geändert werden.", "Please close the game before changing MCM keys.", "Закройте игру перед изменением клавиш MCM."));
+            }
+            let p = checked_save_path(binding.file.as_deref().unwrap_or(""))?;
+            gvas::apply_edits(&p, &[gvas::Edit { pointer: binding.style.clone(), value: serde_json::Value::String(key) }])?;
+        } else {
+            let id = binding.mod_id.as_deref().ok_or_else(|| anyhow!(tr!("Nicht änderbar", "Not editable", "Недоступно для редактирования")))?;
+            let rel = binding.file.as_deref().ok_or_else(|| anyhow!(tr!("Nicht änderbar", "Not editable", "Недоступно для редактирования")))?;
+            let p = safe_mod_path(c, id, rel)?;
+            keybinds::rebind(&p, &binding, &key, &modifiers)?;
+        }
+        collect_keybinds(c)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- setup
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    // Portable mode: a `portable.txt` next to the program (or the AppImage on Linux)
+    // keeps all data beside it.
+    let program = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    if let Some(dir) = program.as_deref().and_then(Path::parent) {
+        if dir.join("portable.txt").exists() {
+            // Older builds used a German folder name.
+            let legacy = dir.join("S2MM-Daten");
+            return if legacy.is_dir() { legacy } else { dir.join("S2MM-Data") };
+        }
+    }
+    app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("S2MM-Daten"))
+}
+
+fn forward_nxm(app: &AppHandle, args: &[String]) {
+    if let Some(url) = args.iter().find(|a| a.to_lowercase().starts_with("nxm://")) {
+        if !nexus::ENABLED {
+            notice(app, "error", tr!("Die Nexus-Mods-Anbindung ist in dieser Version deaktiviert.", "Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
+            return;
+        }
+        let core = app.state::<AppCore>().inner().clone();
+        match nexus::parse_nxm(url) {
+            Ok(link) if link.game == game::NEXUS_DOMAIN => start_download(app.clone(), core, link, None),
+            Ok(link) => notice(app, "error", tr!("Dieser Link gehört zu einem anderen Spiel ({}).", "This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game)),
+            Err(e) => notice(app, "error", format!("{e:#}")),
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            forward_nxm(app, &argv);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let paths = Arc::new(Paths::new(data_dir(app.handle())));
+            std::fs::create_dir_all(&paths.data)?;
+            let (mut db, mut recovery_warnings) = persistence::load(&paths.data, &paths.mods)?;
+            db.normalize();
+            if db.settings.language != "auto" {
+                i18n::set(&db.settings.language);
+            }
+            if db.settings.game_path.is_none() {
+                if let Some(first) = game::detect_installs().into_iter().next() {
+                    db.settings.game_path = Some(first.path);
+                    db.settings.platform = first.platform;
+                }
+            }
+            let deployment: Deployment = read_json(&paths.deployment)?;
+            match nxm_startup_action(nexus::ENABLED, db.settings.nxm_handler) {
+                NxmStartup::Register => {
+                    // Refresh the desktop entry too: the AppImage path can change
+                    // between versions or rebuilds.
+                    match nexus::set_protocol_handler(true, db.settings.nxm_previous.as_deref()) {
+                        Ok(Some(previous)) => db.settings.nxm_previous = Some(previous),
+                        Ok(None) => {}
+                        Err(e) => recovery_warnings.push(tr!(
+                            "nxm://-Handler konnte nicht registriert werden: {e:#}",
+                            "Could not register the nxm:// handler: {e:#}",
+                            "Не удалось зарегистрировать обработчик nxm://: {e:#}",
+                            e = e
+                        )),
+                    }
+                }
+                NxmStartup::Unregister => {
+                    // A public build cannot handle nxm links. Remove the OS
+                    // association, but keep the user's preference so a later
+                    // Nexus build restores it.
+                    let _ = nexus::set_protocol_handler(false, db.settings.nxm_previous.as_deref());
+                }
+                NxmStartup::Ignore => {}
+            }
+            let (downloads, downloads_warning) = load_downloads(&paths.data, &paths.downloads);
+            if let Some(warning) = downloads_warning {
+                recovery_warnings.push(warning);
+            }
+            let mut downloads = downloads;
+            reconcile_downloads(&mut downloads, &db.mods);
+            let downloads_file = paths.data.join("downloads.json");
+            if !downloads.is_empty() || downloads_file.is_file() {
+                if let Err(e) = write_json(&downloads_file, &downloads) {
+                    recovery_warnings.push(tr!(
+                        "Download-Verlauf konnte nicht gespeichert werden: {e:#}",
+                        "Could not save download history: {e:#}",
+                        "Не удалось сохранить историю загрузок: {e:#}",
+                        e = e
+                    ));
+                }
+            }
+            let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
+            let mut core = Core { paths: paths.clone(), db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings };
+            let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
+            if let Err(e) = core.refresh_live_map() {
+                core.recovery_warnings.push(tr!("Live-Map-Mod konnte nicht aktualisiert werden: {e:#}", "Could not update the live map mod: {e:#}", "Не удалось обновить мод живой карты: {e:#}", e = e));
+            }
+            core.save()?;
+            let app_core = AppCore {
+                core: Arc::new(Mutex::new(core)),
+                paths,
+                downloads: Arc::new(Mutex::new(downloads)),
+                map_server: Arc::new(Mutex::new(None)),
+            };
+            app.manage(app_core.clone());
+
+            let handle = app.handle().clone();
+            let args: Vec<String> = std::env::args().collect();
+            tauri::async_runtime::spawn(async move {
+                forward_nxm(&handle, &args);
+                if check_updates {
+                    match check_updates_inner(&app_core).await {
+                        Ok(n) if n > 0 => notice(&handle, "info", tr!("{n} Mod-Update(s) auf Nexus verfügbar", "{n} mod update(s) available on Nexus", "Доступно обновлений модов на Nexus: {n}", n = n)),
+                        Ok(_) => {}
+                        Err(e) => notice(&handle, "error", tr!("Update-Prüfung: {e:#}", "Update check: {e:#}", "Проверка обновлений: {e:#}", e = e)),
+                    }
+                    let _ = handle.emit("state-changed", ());
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            detect_games,
+            detect_lutris_games,
+            set_game_path,
+            save_settings,
+            set_mod_library,
+            launch_game,
+            save_tool,
+            remove_tool,
+            launch_tool,
+            open_location,
+            open_url,
+            add_mods,
+            reinstall_mod,
+            reinstall_from_download,
+            remove_mod,
+            remove_mods,
+            set_enabled,
+            reorder_mods,
+            autosort_preview,
+            set_selection,
+            update_mod,
+            apply,
+            attach_generated,
+            adopt_generated,
+            purge,
+            restore_vanilla,
+            finish_first_run,
+            set_language,
+            third_party_notices,
+            open_folder,
+            get_conflicts,
+            mod_details,
+            read_mod_file,
+            write_mod_file,
+            import_unmanaged,
+            create_profile,
+            rename_profile,
+            delete_profile,
+            switch_profile,
+            get_tweaks,
+            set_tweaks,
+            restore_tweaks,
+            set_engine_ini_protection,
+            export_engine_ini,
+            import_engine_ini,
+            ue4ss_install,
+            ue4ss_install_file,
+            set_tool_enabled,
+            livemap_install_mod,
+            livemap_start,
+            livemap_stop,
+            livemap_status,
+            list_saves,
+            read_save,
+            write_save,
+            restore_save,
+            get_keybinds,
+            rebind_key,
+            nexus_login,
+            nexus_logout,
+            check_updates,
+            nexus_update_mod,
+            handle_nxm,
+            get_downloads,
+            install_download,
+            remove_download,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+/// Development helper: runs only the live-map server (see examples/mapserver.rs).
+#[doc(hidden)]
+pub fn dev_run_map_server(port: u16, cache: &Path) {
+    let server = tauri::async_runtime::block_on(livemap::start(port, cache)).expect("server");
+    println!("Live-Karte: http://127.0.0.1:{}/", server.port);
+    std::thread::park();
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    fn core_with_library(data: &Path) -> Core {
+        Core {
+            paths: Arc::new(Paths::new(data.to_path_buf())),
+            db: Db::default(),
+            deployment: Deployment::default(),
+            cache: PakCache::default(),
+            nexus_user: None,
+            recovery_warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn moves_library_to_new_folder() {
+        let data = std::env::temp_dir().join(format!("s2mm-library-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
+        std::fs::write(data.join("mods/mod1/files/Mod_P.pak"), b"content").unwrap();
+        let core = core_with_library(&data);
+        let target = data.join("new-library");
+        migrate_library(&core, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("mod1/files/Mod_P.pak")).unwrap(), b"content");
+        assert!(!data.join("mods/mod1").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_empty_target() {
+        let data = std::env::temp_dir().join(format!("s2mm-library-full-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
+        std::fs::create_dir_all(data.join("target")).unwrap();
+        std::fs::write(data.join("target/existing.txt"), b"x").unwrap();
+        let core = core_with_library(&data);
+        assert!(migrate_library(&core, &data.join("target")).is_err());
+        assert!(data.join("mods/mod1").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    fn sample_download(path: &str, state: &str, started_at: u64) -> Download {
+        Download {
+            id: format!("download-{started_at}"),
+            file_name: "Recovered Mod-42-1.2-1700000000.zip".into(),
+            mod_id: 42,
+            file_id: 7,
+            mod_name: Some("Recovered Mod".into()),
+            version: Some("1.2".into()),
+            received: 4,
+            total: Some(4),
+            state: state.into(),
+            error: None,
+            path: path.into(),
+            started_at,
+            meta: Some(InstallMetaSer {
+                name: Some("Recovered Mod".into()),
+                version: Some("1.2".into()),
+                author: Some("Author".into()),
+                summary: None,
+                picture_url: None,
+                nexus: Some(NexusRef { game_domain: "stalker2heartofchornobyl".into(), mod_id: 42, file_id: Some(7) }),
+            }),
+            replace: Some("existing-mod".into()),
+        }
+    }
+
+    #[test]
+    fn download_roundtrip_keeps_meta_and_replace() {
+        let download = sample_download("/tmp/example.zip", "done", 10);
+        let json = serde_json::to_string(&download).unwrap();
+        let back: Download = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.mod_name.as_deref(), Some("Recovered Mod"));
+        assert_eq!(back.replace.as_deref(), Some("existing-mod"));
+        assert!(back.meta.as_ref().and_then(|m| m.nexus.as_ref()).is_some());
+    }
+
+    #[test]
+    fn normalize_downloads_marks_interrupted_and_missing() {
+        let data = std::env::temp_dir().join(format!("s2mm-downloads-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        let existing = data.join("exists.zip");
+        std::fs::write(&existing, b"data").unwrap();
+        let mut list = vec![
+            sample_download(existing.to_str().unwrap(), "running", 1),
+            sample_download("/definitely/missing-s2mm-download.zip", "done", 2),
+        ];
+        normalize_downloads(&mut list);
+        assert_eq!(list[0].started_at, 2, "newest entry first");
+        assert_eq!(list[0].state, "failed");
+        assert_eq!(list[0].received, 0);
+        assert_eq!(list[1].state, "failed");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn recovers_downloads_from_folder() {
+        let data = std::env::temp_dir().join(format!("s2mm-recover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = data.join("Recovered Mod-42-1.2-1700000000.zip");
+        std::fs::write(&archive, b"data").unwrap();
+        let list = recover_downloads(&data);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].state, "done");
+        assert_eq!(list[0].mod_id, 42);
+        assert_eq!(list[0].received, 4);
+        assert!(list[0].path.ends_with("Recovered Mod-42-1.2-1700000000.zip"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn nxm_startup_matrix() {
+        assert_eq!(nxm_startup_action(true, true), NxmStartup::Register);
+        assert_eq!(nxm_startup_action(true, false), NxmStartup::Ignore);
+        assert_eq!(nxm_startup_action(false, true), NxmStartup::Unregister);
+        assert_eq!(nxm_startup_action(false, false), NxmStartup::Ignore);
+    }
+
+    #[test]
+    fn nxm_settings_roundtrip() {
+        let settings = Settings { nxm_handler: true, nxm_previous: Some("vortex.desktop".into()), ..Settings::default() };
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.nxm_handler);
+        assert_eq!(back.nxm_previous.as_deref(), Some("vortex.desktop"));
+    }
+
+    fn sample_mod() -> ModEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": "mod1",
+            "name": "Lootable Zone",
+            "version": "2.0",
+            "author": "Author",
+            "summary": "Summary",
+            "installedAt": 1,
+            "updatedAt": 2,
+            "archiveName": "Lootable Zone 2.0 1495 2.0 2026-09-02T14-18Z OxGWqGdrj.7z",
+            "nexus": { "gameDomain": "stalker2heartofchornobyl", "modId": 1495, "fileId": 17552 },
+            "pictureUrl": "pic",
+            "notes": "",
+            "selection": {},
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn reconcile_marks_archive_match_installed() {
+        let installed = sample_mod();
+        let mut download = sample_download("/tmp/recovered.7z", "done", 10);
+        download.file_name = installed.archive_name.clone().unwrap();
+        download.mod_id = 0;
+        download.file_id = 0;
+        download.mod_name = Some("recovered stem".into());
+        download.version = None;
+        download.meta = None;
+        let mut list = vec![download];
+        reconcile_downloads(&mut list, std::slice::from_ref(&installed));
+        assert_eq!(list[0].state, "installed");
+        assert_eq!(list[0].mod_id, 1495);
+        assert_eq!(list[0].file_id, 17552);
+        assert_eq!(list[0].mod_name.as_deref(), Some("Lootable Zone"));
+        assert!(list[0].meta.is_some());
+
+        reconcile_downloads(&mut list, &[installed]);
+        assert_eq!(list[0].state, "installed");
+    }
+
+    #[test]
+    fn reconcile_does_not_mark_other_file_installed() {
+        let installed = sample_mod();
+        let mut download = sample_download("/tmp/other-file.zip", "done", 10);
+        download.file_name = "other-file.zip".into();
+        download.mod_id = 1495;
+        download.file_id = 999;
+        download.meta = None;
+        let mut list = vec![download];
+        reconcile_downloads(&mut list, &[installed]);
+        assert_eq!(list[0].state, "done");
+    }
+
+    #[test]
+    fn reconcile_marks_nexus_file_match_installed() {
+        let installed = sample_mod();
+        let mut download = sample_download("/tmp/renamed.zip", "done", 10);
+        download.file_name = "renamed.zip".into();
+        download.mod_id = 1495;
+        download.file_id = 17552;
+        download.meta = None;
+        let mut list = vec![download];
+        reconcile_downloads(&mut list, &[installed]);
+        assert_eq!(list[0].state, "installed");
+    }
+
+    #[test]
+    fn update_available_requires_a_newer_version() {
+        assert!(update_available(Some("3.0.10"), Some("3.0.9"), Some(20000), Some(19747)));
+        assert!(!update_available(Some("3.0.2"), Some("3.0.9"), Some(17764), Some(19747)));
+        assert!(!update_available(Some("3.0.9"), Some("3.0.9"), Some(20000), Some(19747)));
+        assert!(update_available(None, None, Some(20000), Some(19747)));
+        assert!(!update_available(None, None, Some(17764), Some(19747)));
+    }
+
+    #[test]
+    fn normalize_clears_older_update() {
+        let mut db = Db::default();
+        let mut entry = sample_mod();
+        entry.version = Some("3.0.9".into());
+        entry.update = Some(UpdateInfo {
+            available: true,
+            latest_version: Some("3.0.2".into()),
+            latest_file_id: Some(17764),
+            checked_at: 1,
+        });
+        db.mods.push(entry);
+        db.normalize();
+        assert!(db.find_mod("mod1").unwrap().update.is_none());
+    }
+
+    #[test]
+    fn normalize_keeps_newer_update() {
+        let mut db = Db::default();
+        let mut entry = sample_mod();
+        entry.version = Some("3.0.9".into());
+        entry.update = Some(UpdateInfo {
+            available: true,
+            latest_version: Some("3.0.10".into()),
+            latest_file_id: Some(20000),
+            checked_at: 1,
+        });
+        db.mods.push(entry);
+        db.normalize();
+        let update = db.find_mod("mod1").unwrap().update.as_ref().unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest_version.as_deref(), Some("3.0.10"));
+    }
+}

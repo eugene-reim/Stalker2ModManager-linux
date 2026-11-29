@@ -1,0 +1,1064 @@
+//! Launching the game through Lutris on Linux.
+//!
+//! Lutris owns the Wine/Proton environment (runner version, DXVK/VKD3D,
+//! winetricks overrides, gamescope), so we delegate the launch to its CLI
+//! instead of rebuilding that environment ourselves.
+
+use crate::tr;
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Flatpak application ID of Lutris.
+const FLATPAK_ID: &str = "net.lutris.Lutris";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LutrisGame {
+    pub id: u64,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub runner: String,
+    /// Lutris' install directory; for GOG/Epic installs this is usually the Wine prefix.
+    #[serde(default)]
+    pub directory: Option<String>,
+    /// True when the game came from the Flatpak build (launch via `flatpak run`).
+    #[serde(default)]
+    pub flatpak: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Backend {
+    System,
+    Flatpak,
+}
+
+impl Backend {
+    fn command(self) -> Command {
+        let mut cmd = match self {
+            Backend::System => Command::new("lutris"),
+            Backend::Flatpak => {
+                let mut cmd = Command::new("flatpak");
+                cmd.args(["run", FLATPAK_ID]);
+                cmd
+            }
+        };
+        sanitize(&mut cmd);
+        cmd
+    }
+
+    fn installed(self) -> bool {
+        match self {
+            Backend::System => command_in_path("lutris"),
+            Backend::Flatpak => flatpak_app_installed(),
+        }
+    }
+}
+
+/// AppImage wrappers export library and Python paths that would leak into
+/// Lutris' own Python runtime and break it. Clear them for the child process.
+pub(crate) fn sanitize(cmd: &mut Command) {
+    crate::util::strip_appimage_env(cmd);
+}
+
+fn command_in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+fn flatpak_app_installed() -> bool {
+    if !command_in_path("flatpak") {
+        return false;
+    }
+    Command::new("flatpak")
+        .args(["info", FLATPAK_ID])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn run_uri(id: u64) -> String {
+    format!("lutris:rungameid/{id}")
+}
+
+/// Lists installed Lutris games, preferring the native installation and falling
+/// back to the Flatpak build.
+pub fn installed_games() -> Result<Vec<LutrisGame>> {
+    let mut errors = Vec::new();
+    let mut empty = None;
+    for backend in [Backend::System, Backend::Flatpak] {
+        if !backend.installed() {
+            continue;
+        }
+        match list_games(backend) {
+            Ok(mut games) => {
+                for game in &mut games {
+                    game.flatpak = backend == Backend::Flatpak;
+                }
+                games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                if games.is_empty() {
+                    // A stale native installation can have an empty library while the
+                    // Flatpak build holds the actual games.
+                    empty.get_or_insert(games);
+                    continue;
+                }
+                return Ok(games);
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if let Some(games) = empty {
+        return Ok(games);
+    }
+    match errors.into_iter().next() {
+        Some(e) => Err(e),
+        None => bail!(tr!(
+            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
+            "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
+        )),
+    }
+}
+
+fn list_games(backend: Backend) -> Result<Vec<LutrisGame>> {
+    let output = backend
+        .command()
+        .args(["--list-games", "--installed", "--json"])
+        .output()
+        .map_err(|e| anyhow!(tr!("Lutris konnte nicht gestartet werden: {e}", "Could not start Lutris: {e}", "Не удалось запустить Lutris: {e}", e = e)))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Older Lutris versions print log lines around the JSON array.
+    parse_json(&stdout).or_else(|_| parse_table(&stdout))
+}
+
+fn parse_json(text: &str) -> Result<Vec<LutrisGame>> {
+    let start = text.find('[').ok_or_else(|| anyhow!("no JSON array"))?;
+    let end = text.rfind(']').ok_or_else(|| anyhow!("no JSON array"))?;
+    if end < start {
+        bail!("invalid JSON array");
+    }
+    Ok(serde_json::from_str(&text[start..=end])?)
+}
+
+fn parse_table(text: &str) -> Result<Vec<LutrisGame>> {
+    let mut games = Vec::new();
+    for line in text.lines() {
+        let columns: Vec<&str> = line.split('|').map(str::trim).collect();
+        if columns.len() < 5 {
+            continue;
+        }
+        let Ok(id) = columns[0].parse::<u64>() else { continue };
+        let value = |s: &str| (!s.is_empty() && s != "-").then(|| s.to_string());
+        games.push(LutrisGame {
+            id,
+            name: columns[1].to_string(),
+            slug: columns[2].to_string(),
+            runner: value(columns[3]).unwrap_or_default(),
+            directory: value(columns[4]),
+            flatpak: false,
+        });
+    }
+    if games.is_empty() {
+        bail!("no games in table output");
+    }
+    Ok(games)
+}
+
+/// The result of scanning the Lutris library. `matchedId` is set when one of
+/// the entries belongs to the currently selected game folder.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LutrisDiscovery {
+    pub games: Vec<LutrisGame>,
+    pub matched_id: Option<u64>,
+}
+
+/// Lists Lutris games and optionally matches one against the game folder.
+pub fn discover(root: Option<&Path>) -> Result<LutrisDiscovery> {
+    let games = installed_games()?;
+    let matched_id = root.and_then(|root| find_for_root(&games, root)).map(|game| game.id);
+    Ok(LutrisDiscovery { games, matched_id })
+}
+
+/// Finds the Lutris entry that belongs to a game folder. `directory` is
+/// normally the install folder or the Wine prefix, so either side can be the
+/// ancestor of the other.
+pub fn find_for_root(games: &[LutrisGame], root: &Path) -> Option<LutrisGame> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut best: Option<(u8, &LutrisGame)> = None;
+    for game in games {
+        let Some(score) = directory_score(&root, game) else { continue };
+        let named = is_stalker(&game.name) || is_stalker(&game.slug);
+        let score = score + if named { 0 } else { 10 };
+        if best.map(|(current, _)| score < current).unwrap_or(true) {
+            best = Some((score, game));
+        }
+    }
+    best.map(|(_, game)| game.clone())
+        .or_else(|| games.iter().find(|game| is_stalker(&game.name) || is_stalker(&game.slug)).cloned())
+}
+
+fn directory_score(root: &Path, game: &LutrisGame) -> Option<u8> {
+    let directory = game.directory.as_deref().filter(|d| !d.is_empty())?;
+    let directory = Path::new(directory);
+    let directory = directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf());
+    if directory == root {
+        Some(0)
+    } else if root.starts_with(&directory) {
+        Some(1)
+    } else if directory.starts_with(root) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn is_stalker(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("stalker") || name.contains("s.t.a.l.k.e.r")
+}
+
+/// Candidate folders that contain Lutris' per-game YAML configs.
+#[cfg(not(windows))]
+fn config_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let mut dirs = Vec::new();
+    if let Some(data) = data {
+        dirs.push(data.join("lutris/games"));
+    }
+    if let Some(config) = config {
+        dirs.push(config.join("lutris/games"));
+    }
+    if let Some(home) = home {
+        dirs.push(home.join(".var/app/net.lutris.Lutris/config/lutris/games"));
+        dirs.push(home.join(".var/app/net.lutris.Lutris/data/lutris/games"));
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, Default)]
+struct GameConfig {
+    exe: Option<String>,
+    prefix: Option<String>,
+    wine_version: Option<String>,
+}
+
+/// Reads the top-level `game:` block of a Lutris game YAML. Installer/script
+/// configs have their `game` section nested under `script:` and are ignored.
+#[cfg(not(windows))]
+fn parse_game_config(text: &str) -> Option<GameConfig> {
+    let mut config = GameConfig::default();
+    let mut in_game = false;
+    let mut in_wine = false;
+    let mut setup = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            let key = trimmed.split_once(':').map(|(key, _)| key.trim()).unwrap_or(trimmed);
+            if matches!(key, "script" | "installer" | "game_slug") {
+                setup = true;
+            }
+            in_game = trimmed == "game:";
+            in_wine = trimmed == "wine:";
+            continue;
+        }
+        if in_game {
+            let Some((key, value)) = trimmed.split_once(':') else { continue };
+            match key.trim() {
+                "exe" if config.exe.is_none() => config.exe = yaml_value(value),
+                "prefix" if config.prefix.is_none() => config.prefix = yaml_value(value),
+                _ => {}
+            }
+        } else if in_wine {
+            let Some((key, value)) = trimmed.split_once(':') else { continue };
+            if key.trim() == "version" && config.wine_version.is_none() {
+                config.wine_version = yaml_value(value);
+            }
+        }
+    }
+    if setup {
+        return None;
+    }
+    config.exe.as_ref()?;
+    Some(config)
+}
+
+#[cfg(not(windows))]
+fn yaml_value(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value == "null" || value == "~" {
+        return None;
+    }
+    Some(value.trim_matches(|c| c == '\'' || c == '"').to_string())
+}
+
+#[cfg(not(windows))]
+fn expand_home(value: &str) -> PathBuf {
+    if let Some(rest) = value.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(value)
+}
+
+#[cfg(not(windows))]
+fn resolve_exe(config: &GameConfig) -> Option<PathBuf> {
+    let exe = expand_home(config.exe.as_deref()?);
+    if exe.is_absolute() {
+        return Some(exe);
+    }
+    let prefix = config.prefix.as_deref().map(expand_home)?;
+    let raw = exe.to_string_lossy().replace('\\', "/");
+    let raw = raw
+        .strip_prefix("drive_c/")
+        .or_else(|| raw.strip_prefix("C:/"))
+        .or_else(|| raw.strip_prefix("c:/"))
+        .unwrap_or(&raw);
+    Some(prefix.join("drive_c").join(raw))
+}
+
+#[cfg(not(windows))]
+fn root_from_exe(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|path| path.join("Stalker2/Content/Paks").is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| exe.parent().and_then(find_root_under))
+}
+
+/// Fallback for configs that launch a `.lnk` or a launcher instead of the game
+/// executable: find the shallowest `Stalker2/Content/Paks` below `start`.
+#[cfg(not(windows))]
+fn find_root_under(start: &Path) -> Option<PathBuf> {
+    let mut best: Option<(u8, PathBuf)> = None;
+    let walker = walkdir::WalkDir::new(start)
+        .max_depth(6)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            !(entry.depth() > 0
+                && matches!(name.as_str(), "windows" | "programdata" | "users" | "$recycle.bin"))
+        });
+    for entry in walker.flatten() {
+        if !entry.file_type().is_dir() || !entry.file_name().to_string_lossy().eq_ignore_ascii_case("Stalker2") {
+            continue;
+        }
+        let game_dir = entry.path();
+        if !game_dir.join("Content/Paks").is_dir() {
+            continue;
+        }
+        let Some(root) = game_dir.parent() else { continue };
+        let mut score = 10u8;
+        if game_dir.join("Binaries/Win64").is_dir() || game_dir.join("Binaries/WinGDK").is_dir() {
+            score = 0;
+        }
+        if game_dir.join("Content/Paks/pakchunk0-Windows.pak").is_file() {
+            score = score.saturating_sub(1);
+        }
+        if root
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase().starts_with("dlc"))
+            .unwrap_or(false)
+        {
+            score += 5;
+        }
+        if best.as_ref().map(|(best_score, _)| score < *best_score).unwrap_or(true) {
+            best = Some((score, root.to_path_buf()));
+        }
+    }
+    best.map(|(_, root)| root)
+}
+
+/// Game roots of all installed Lutris entries, used by the first-run game
+/// detection. Reading the YAML files is cheap and does not start Lutris.
+#[cfg(not(windows))]
+pub fn installed_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push = |root: PathBuf| {
+        if !roots.iter().any(|existing| existing == &root) {
+            roots.push(root);
+        }
+    };
+    for dir in config_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_yaml = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("yml") || ext.to_string_lossy().eq_ignore_ascii_case("yaml"))
+                .unwrap_or(false);
+            if !is_yaml {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Some(config) = parse_game_config(&text) else { continue };
+            if let Some(exe) = resolve_exe(&config) {
+                if let Some(root) = root_from_exe(&exe) {
+                    push(root);
+                    continue;
+                }
+            }
+            if let Some(prefix) = config.prefix.as_deref().map(expand_home) {
+                if let Some(root) = find_root_under(&prefix.join("drive_c")) {
+                    push(root);
+                }
+            }
+        }
+    }
+    roots
+}
+
+/// The Lutris game YAML that belongs to a Stalker 2 game folder.
+#[cfg(not(windows))]
+pub fn config_for_root(root: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    for dir in config_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_yaml = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("yml") || ext.to_string_lossy().eq_ignore_ascii_case("yaml"))
+                .unwrap_or(false);
+            if !is_yaml {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Some(config) = parse_game_config(&text) else { continue };
+            let Some(exe) = resolve_exe(&config) else { continue };
+            let Some(found) = root_from_exe(&exe) else { continue };
+            let found = found.canonicalize().unwrap_or(found);
+            if found == root {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    pub prefix: PathBuf,
+    pub wine: PathBuf,
+}
+
+#[cfg(not(windows))]
+fn prefix_from_root(root: &Path) -> Option<PathBuf> {
+    root.ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("drive_c")))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+#[cfg(not(windows))]
+fn runner_wine(version: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
+    let mut roots = Vec::new();
+    if let Some(data) = data {
+        roots.push(data.join("lutris/runners/wine"));
+    }
+    if let Some(home) = home {
+        roots.push(home.join(".var/app/net.lutris.Lutris/data/lutris/runners/wine"));
+    }
+    for root in roots {
+        let runner = root.join(version);
+        for relative in ["files/bin/wine", "bin/wine", "dist/bin/wine"] {
+            let path = runner.join(relative);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the Wine prefix and runner used by the game's Lutris entry. Returns
+/// `None` when no Lutris configuration belongs to this game.
+#[cfg(not(windows))]
+pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
+    let Some(config_path) = config_for_root(root) else { return Ok(None) };
+    let text = std::fs::read_to_string(&config_path).with_context(|| {
+        tr!(
+            "Lutris-Konfiguration lesen: {}",
+            "Reading Lutris config: {}",
+            "Чтение конфигурации Lutris: {}",
+            config_path.display()
+        )
+    })?;
+    let Some(config) = parse_game_config(&text) else { return Ok(None) };
+    let prefix = config
+        .prefix
+        .as_deref()
+        .map(expand_home)
+        .or_else(|| prefix_from_root(root))
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "Kein Wine-Präfix für dieses Spiel gefunden.",
+                "No Wine prefix was found for this game.",
+                "Не найден Wine-префикс для этой игры."
+            ))
+        })?;
+    if !prefix.is_dir() {
+        bail!(tr!(
+            "Wine-Präfix nicht gefunden: {}",
+            "Wine prefix not found: {}",
+            "Wine-префикс не найден: {}",
+            prefix.display()
+        ));
+    }
+    let wine = config
+        .wine_version
+        .as_deref()
+        .and_then(runner_wine)
+        .or_else(|| command_in_path("wine").then(|| PathBuf::from("wine")))
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "Der Wine-Runner aus der Lutris-Konfiguration wurde nicht gefunden.",
+                "The Wine runner from the Lutris configuration was not found.",
+                "Wine-раннер из конфигурации Lutris не найден."
+            ))
+        })?;
+    Ok(Some(Runtime { prefix, wine }))
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct OverrideState {
+    #[serde(default)]
+    config: Option<String>,
+    #[serde(default)]
+    added: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OverrideReport {
+    pub added: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+fn backup_once(config: &Path) -> Result<()> {
+    let backup = PathBuf::from(format!("{}.s2mm-backup", config.display()));
+    if !backup.exists() {
+        std::fs::copy(config, &backup).with_context(|| {
+            tr!(
+                "Lutris-Konfiguration sichern",
+                "Backing up Lutris configuration",
+                "Резервное копирование конфигурации Lutris"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+
+fn join_lines(lines: &[String]) -> String {
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn is_content(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('#')
+}
+
+fn unquote(value: &str) -> String {
+    let value = value.trim();
+    for quote in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(quote).and_then(|value| value.strip_suffix(quote)) {
+            return inner.to_string();
+        }
+    }
+    value.to_string()
+}
+
+fn yaml_pair(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (key, value) = trimmed.split_once(':')?;
+    Some((unquote(key.trim()), unquote(value.trim())))
+}
+
+fn find_wine(lines: &[String]) -> Option<usize> {
+    lines
+        .iter()
+        .position(|line| indent_of(line) == 0 && line.trim_start().starts_with("wine:"))
+}
+
+fn block_end(lines: &[String], start: usize) -> usize {
+    lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| indent_of(line) == 0 && is_content(line))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len())
+}
+
+fn find_overrides(lines: &[String], wine: usize) -> Option<usize> {
+    let end = block_end(lines, wine);
+    lines
+        .iter()
+        .enumerate()
+        .skip(wine + 1)
+        .take(end.saturating_sub(wine + 1))
+        .find(|(_, line)| {
+            yaml_pair(line)
+                .map(|(key, _)| key.eq_ignore_ascii_case("overrides"))
+                .unwrap_or(false)
+        })
+        .map(|(index, _)| index)
+}
+
+fn overrides_end(lines: &[String], overrides: usize) -> usize {
+    let indent = indent_of(&lines[overrides]);
+    lines
+        .iter()
+        .enumerate()
+        .skip(overrides + 1)
+        .find(|(_, line)| !line.trim().is_empty() && indent_of(line) <= indent)
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len())
+}
+
+fn override_value(text: &str, key: &str) -> Option<String> {
+    let lines = split_lines(text);
+    let wine = find_wine(&lines)?;
+    let overrides = find_overrides(&lines, wine)?;
+    let end = overrides_end(&lines, overrides);
+    lines[overrides + 1..end].iter().find_map(|line| {
+        let (found, value) = yaml_pair(line)?;
+        found.eq_ignore_ascii_case(key).then_some(value)
+    })
+}
+
+fn set_override(text: &str, key: &str, value: &str) -> String {
+    let mut lines = split_lines(text);
+    let Some(wine) = find_wine(&lines) else {
+        if !lines.is_empty() && !lines.last().map(|line| line.trim().is_empty()).unwrap_or(false) {
+            lines.push(String::new());
+        }
+        lines.push("wine:".into());
+        lines.push("  overrides:".into());
+        lines.push(format!("    {key}: {value}"));
+        return join_lines(&lines);
+    };
+
+    // Normalize `wine: {}` / `wine: null` to a block before adding children.
+    if yaml_pair(&lines[wine]).map(|(_, value)| !value.is_empty()).unwrap_or(false) {
+        lines[wine] = "wine:".into();
+    }
+    let wine_end = block_end(&lines, wine);
+    let Some(overrides) = find_overrides(&lines, wine) else {
+        let mut at = wine_end;
+        while at > wine + 1 && lines[at - 1].trim().is_empty() {
+            at -= 1;
+        }
+        lines.insert(at, "  overrides:".into());
+        lines.insert(at + 1, format!("    {key}: {value}"));
+        return join_lines(&lines);
+    };
+
+    // Normalize `overrides: {}` / `overrides: null` to a block.
+    if yaml_pair(&lines[overrides]).map(|(_, value)| !value.is_empty()).unwrap_or(false) {
+        let indent = indent_of(&lines[overrides]);
+        lines[overrides] = format!("{}overrides:", " ".repeat(indent));
+    }
+    let end = overrides_end(&lines, overrides);
+    let mut entry_indent = indent_of(&lines[overrides]) + 2;
+    for line in &lines[overrides + 1..end] {
+        if is_content(line) {
+            entry_indent = indent_of(line);
+            break;
+        }
+    }
+    let existing = lines[overrides + 1..end]
+        .iter()
+        .position(|line| yaml_pair(line).map(|(found, _)| found.eq_ignore_ascii_case(key)).unwrap_or(false));
+    if let Some(offset) = existing {
+        let index = overrides + 1 + offset;
+        let indent = indent_of(&lines[index]);
+        lines[index] = format!("{}{}: {}", " ".repeat(indent), key, value);
+    } else {
+        let mut at = end;
+        while at > overrides + 1 && lines[at - 1].trim().is_empty() {
+            at -= 1;
+        }
+        lines.insert(at, format!("{}{}: {}", " ".repeat(entry_indent), key, value));
+    }
+    join_lines(&lines)
+}
+
+fn remove_override(text: &str, key: &str) -> String {
+    let mut lines = split_lines(text);
+    let Some(wine) = find_wine(&lines) else { return text.to_string() };
+    let Some(overrides) = find_overrides(&lines, wine) else { return text.to_string() };
+    let end = overrides_end(&lines, overrides);
+    let Some(offset) = lines[overrides + 1..end]
+        .iter()
+        .position(|line| yaml_pair(line).map(|(found, _)| found.eq_ignore_ascii_case(key)).unwrap_or(false))
+    else {
+        return text.to_string();
+    };
+    lines.remove(overrides + 1 + offset);
+    let end = overrides_end(&lines, overrides);
+    if !lines[overrides + 1..end].iter().any(|line| is_content(line)) {
+        lines.remove(overrides);
+        if overrides < lines.len() && lines[overrides].trim().is_empty() && overrides > 0 && lines[overrides - 1].trim().is_empty() {
+            lines.remove(overrides);
+        }
+    }
+    join_lines(&lines)
+}
+
+fn remove_managed(path: &Path, added: &BTreeMap<String, String>) -> Result<()> {
+    let mut text = std::fs::read_to_string(path)?;
+    let mut changed = false;
+    for (key, value) in added {
+        if override_value(&text, key).as_deref() == Some(value.as_str()) {
+            text = remove_override(&text, key);
+            changed = true;
+        }
+    }
+    if changed {
+        backup_once(path)?;
+        crate::util::write_bytes(path, text.as_bytes()).with_context(|| {
+            tr!(
+                "Lutris-Konfiguration schreiben",
+                "Writing Lutris configuration",
+                "Запись конфигурации Lutris"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Adds the desired DLL overrides to a Lutris game config. Existing values are
+/// never overwritten; only missing keys and keys previously added by S2MM are
+/// changed. `state_path` remembers what S2MM added so it can be removed later.
+pub fn sync_overrides(config: &Path, desired: &BTreeMap<String, String>, state_path: &Path) -> Result<OverrideReport> {
+    if !config.is_file() {
+        bail!(tr!(
+            "Lutris-Konfiguration nicht gefunden: {path}",
+            "Lutris configuration not found: {path}",
+            "Конфигурация Lutris не найдена: {path}",
+            path = config.display()
+        ));
+    }
+    let config_string = config.to_string_lossy().into_owned();
+    let mut state: OverrideState = crate::util::read_json(state_path).unwrap_or_default();
+    if state.config.as_deref() != Some(config_string.as_str()) {
+        if let Some(previous) = state.config.as_deref().map(PathBuf::from) {
+            if previous.is_file() {
+                let _ = remove_managed(&previous, &state.added);
+            }
+        }
+        state.config = Some(config_string);
+        state.added.clear();
+    }
+
+    let mut text = std::fs::read_to_string(config).with_context(|| {
+        tr!(
+            "Lutris-Konfiguration lesen",
+            "Reading Lutris configuration",
+            "Чтение конфигурации Lutris"
+        )
+    })?;
+    let mut changed = false;
+    let stale: Vec<String> = state.added.keys().filter(|key| !desired.contains_key(*key)).cloned().collect();
+    for key in stale {
+        if let Some(value) = state.added.remove(&key) {
+            if override_value(&text, &key).as_deref() == Some(value.as_str()) {
+                text = remove_override(&text, &key);
+                changed = true;
+            }
+        }
+    }
+
+    let mut conflicts = Vec::new();
+    for (key, value) in desired {
+        match override_value(&text, key) {
+            Some(current) if current.eq_ignore_ascii_case(value) => {}
+            Some(_) => {
+                conflicts.push(key.clone());
+                state.added.remove(key);
+            }
+            None => {
+                text = set_override(&text, key, value);
+                state.added.insert(key.clone(), value.clone());
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        backup_once(config)?;
+        crate::util::write_bytes(config, text.as_bytes()).with_context(|| {
+            tr!(
+                "Lutris-Konfiguration schreiben",
+                "Writing Lutris configuration",
+                "Запись конфигурации Lutris"
+            )
+        })?;
+    }
+    crate::util::write_json(state_path, &state)?;
+    Ok(OverrideReport { added: state.added.keys().cloned().collect(), conflicts })
+}
+
+/// Removes the overrides S2MM added previously.
+pub fn cleanup_overrides(state_path: &Path) -> Result<()> {
+    let Ok(state) = crate::util::read_json::<OverrideState>(state_path) else { return Ok(()) };
+    if let Some(path) = state.config.as_deref().map(PathBuf::from) {
+        if path.is_file() {
+            remove_managed(&path, &state.added)?;
+        }
+    }
+    let _ = std::fs::remove_file(state_path);
+    Ok(())
+}
+
+/// Launches the Lutris entry with the given database ID.
+pub fn launch(id: u64) -> Result<()> {
+    let backend = launch_backend(id)?;
+    let mut cmd = backend.command();
+    cmd.arg(run_uri(id));
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(tr!(
+            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
+            "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
+        )),
+        Err(e) => Err(anyhow!(tr!(
+            "Lutris konnte nicht gestartet werden: {e}",
+            "Could not start Lutris: {e}", "Не удалось запустить Lutris: {e}",
+            e = e
+        ))),
+    }
+}
+
+fn launch_backend(id: u64) -> Result<Backend> {
+    let backends: Vec<Backend> = [Backend::System, Backend::Flatpak]
+        .into_iter()
+        .filter(|backend| backend.installed())
+        .collect();
+    match backends.as_slice() {
+        [] => bail!(tr!(
+            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
+            "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
+        )),
+        [only] => Ok(*only),
+        // Both installations exist: use the one whose library contains the ID.
+        many => Ok(many
+            .iter()
+            .copied()
+            .find(|backend| {
+                list_games(*backend)
+                    .map(|games| games.iter().any(|game| game.id == id))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(many[0])),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(id: u64, name: &str, directory: Option<&str>) -> LutrisGame {
+        LutrisGame {
+            id,
+            slug: format!("game-{id}"),
+            name: name.into(),
+            runner: "wine".into(),
+            directory: directory.map(Into::into),
+            flatpak: false,
+        }
+    }
+
+    #[test]
+    fn json_output_tolerates_log_noise() {
+        let text = "Running Lutris 0.5.22\n[\n {\"id\":7,\"slug\":\"stalker-2\",\"name\":\"S.T.A.L.K.E.R. 2\",\"runner\":\"wine\",\"directory\":\"/games/stalker2\"}\n]\nShutting down Lutris";
+        let games = parse_json(text).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, 7);
+        assert_eq!(games[0].directory.as_deref(), Some("/games/stalker2"));
+    }
+
+    #[test]
+    fn table_output_is_a_fallback() {
+        let text = "  12 | S.T.A.L.K.E.R. 2 | stalker-2 | wine | /games/stalker2\n   3 | Other | other | - | -";
+        let games = parse_table(text).unwrap();
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].runner, "wine");
+        assert_eq!(games[1].directory, None);
+        assert_eq!(games[1].runner, "");
+    }
+
+    #[test]
+    fn matches_game_directory_and_name() {
+        let games = vec![
+            game(1, "Other", Some("/games/other")),
+            game(2, "S.T.A.L.K.E.R. 2", Some("/games/stalker2")),
+        ];
+        let found = find_for_root(&games, Path::new("/games/stalker2/drive_c/GOG Games/STALKER 2")).unwrap();
+        assert_eq!(found.id, 2);
+        let by_name = find_for_root(&games, Path::new("/somewhere/else")).unwrap();
+        assert_eq!(by_name.id, 2);
+    }
+
+    #[test]
+    fn run_uri_uses_numeric_id() {
+        assert_eq!(run_uri(42), "lutris:rungameid/42");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn parses_lutris_game_config() {
+        let text = "game:\n  exe: /games/STALKER2/Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe\n  prefix: /games/STALKER2\nsystem:\n  env: {}\n";
+        let config = parse_game_config(text).unwrap();
+        assert_eq!(
+            config.exe.as_deref(),
+            Some("/games/STALKER2/Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe")
+        );
+        assert_eq!(config.prefix.as_deref(), Some("/games/STALKER2"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn resolves_windows_exe_inside_prefix() {
+        let config = GameConfig {
+            exe: Some("C:/Games/STALKER2/Stalker2.exe".into()),
+            prefix: Some("/prefix".into()),
+            wine_version: None,
+        };
+        assert_eq!(
+            resolve_exe(&config).unwrap(),
+            PathBuf::from("/prefix/drive_c/Games/STALKER2/Stalker2.exe")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_root_from_exe() {
+        let root = std::env::temp_dir().join(format!("s2mm-lutris-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("Stalker2/Content/Paks")).unwrap();
+        std::fs::create_dir_all(root.join("Stalker2/Binaries/Win64")).unwrap();
+        let exe = root.join("Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe");
+        assert_eq!(root_from_exe(&exe), Some(root.clone()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ignores_setup_configs() {
+        let setup = "game:\n  exe: /games/x/Launch.lnk\n  prefix: /games/x\ngame_slug: x\nname: X\nscript:\n  game:\n    exe: setup.exe\nslug: x-setup\n";
+        assert!(parse_game_config(setup).is_none());
+        let installed = "game:\n  exe: /games/x/Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe\n  prefix: /games/x\nwine:\n  overrides:\n    dwmapi: n,b\n";
+        assert!(parse_game_config(installed).is_some());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn parses_wine_version_and_prefix() {
+        let config = "game:\n  exe: /games/x/Stalker2.exe\n  prefix: /games/x\nwine:\n  version: GE-Proton11-12-x86_64\n  overrides:\n    dwmapi: n,b\n";
+        let parsed = parse_game_config(config).unwrap();
+        assert_eq!(parsed.prefix.as_deref(), Some("/games/x"));
+        assert_eq!(parsed.wine_version.as_deref(), Some("GE-Proton11-12-x86_64"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_prefix_from_drive_c() {
+        let root = Path::new("/games/x/drive_c/GOG Games/STALKER2");
+        assert_eq!(prefix_from_root(root), Some(PathBuf::from("/games/x")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn manages_only_missing_overrides() {
+        let dir = std::env::temp_dir().join(format!("s2mm-lutris-overrides-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("game.yml");
+        let state = dir.join("lutris-overrides.json");
+        let original = "game:\n  exe: /games/STALKER2/Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe\n  prefix: /games/STALKER2\nsystem:\n  env: {}\nwine:\n  overrides:\n    dsound: n,b\n    dwmapi: n,b\n  version: GE-Proton11-12-x86_64\n";
+        std::fs::write(&config, original).unwrap();
+        let desired = BTreeMap::from([
+            ("winmm".to_string(), "n,b".to_string()),
+            ("dwmapi".to_string(), "n,b".to_string()),
+        ]);
+        let report = sync_overrides(&config, &desired, &state).unwrap();
+        assert!(report.conflicts.is_empty());
+        assert_eq!(report.added, vec!["winmm".to_string()]);
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("winmm: n,b"));
+        assert!(text.contains("dsound: n,b"));
+        assert!(text.contains("version: GE-Proton11-12-x86_64"));
+        assert_eq!(text.matches("dwmapi:").count(), 1, "existing key must not be duplicated");
+        assert!(PathBuf::from(format!("{}.s2mm-backup", config.display())).is_file());
+
+        let again = sync_overrides(&config, &desired, &state).unwrap();
+        assert_eq!(again.added, vec!["winmm".to_string()]);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+
+        cleanup_overrides(&state).unwrap();
+        let cleaned = std::fs::read_to_string(&config).unwrap();
+        assert!(!cleaned.contains("winmm:"));
+        assert!(cleaned.contains("dsound: n,b"));
+        assert!(cleaned.contains("dwmapi: n,b"));
+        assert!(!state.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn keeps_conflicting_user_override() {
+        let dir = std::env::temp_dir().join(format!("s2mm-lutris-conflict-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("game.yml");
+        let state = dir.join("lutris-overrides.json");
+        std::fs::write(&config, "wine:\n  overrides:\n    dwmapi: b\n").unwrap();
+        let desired = BTreeMap::from([("dwmapi".to_string(), "n,b".to_string())]);
+        let report = sync_overrides(&config, &desired, &state).unwrap();
+        assert_eq!(report.conflicts, vec!["dwmapi".to_string()]);
+        assert!(std::fs::read_to_string(&config).unwrap().contains("dwmapi: b"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
