@@ -4,6 +4,7 @@ import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut, ShieldAlert }
 import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
+import { Select } from "../components/Select";
 import { VanillaDialog } from "../components/VanillaDialog";
 import { AboutSection } from "../components/About";
 import type { DetectedInstall, LutrisDiscovery, LutrisGame, Settings } from "../types";
@@ -29,8 +30,6 @@ function Row({ label, desc, children }: { label: string; desc?: ReactNode; child
     </div>
   );
 }
-
-const selectCls = "h-9 rounded-md border border-line-strong bg-bg pl-2.5 pr-8 text-sm text-text focus:border-accent focus:outline-none";
 
 export function SettingsPage() {
   const { state, run, setState, toast } = useStore();
@@ -128,19 +127,13 @@ export function SettingsPage() {
 
         <Section title={t("settings.section.language")}>
           <Row label={t("settings.language.label")} desc={t("settings.language.hint")}>
-            <select
-              className={selectCls}
+            <Select
+              align="end"
+              ariaLabel={t("settings.section.language")}
               value={s.language}
-              onChange={(e) => save({ language: e.target.value })}
-              aria-label={t("settings.section.language")}
-            >
-              <option value="auto">{t("common.label.auto")}</option>
-              {LANGUAGES.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
+              onChange={(value) => save({ language: value })}
+              options={[{ value: "auto", label: t("common.label.auto") }, ...LANGUAGES.map((l) => ({ value: l.id, label: l.label }))]}
+            />
           </Row>
         </Section>
 
@@ -179,13 +172,16 @@ export function SettingsPage() {
             </div>
           )}
           <Row label={t("settings.game.platform")} desc={t("settings.game.platformHint")}>
-            <select className={selectCls} value={s.platform} onChange={(e) => save({ platform: e.target.value as Settings["platform"] })}>
-              {Object.entries(platformLabel).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {k === "unknown" ? t("common.label.auto") : t(v)}
-                </option>
-              ))}
-            </select>
+            <Select
+              align="end"
+              ariaLabel={t("settings.game.platform")}
+              value={s.platform}
+              onChange={(value) => save({ platform: value as Settings["platform"] })}
+              options={Object.entries(platformLabel).map(([key, label]) => ({
+                value: key,
+                label: key === "unknown" ? t("common.label.auto") : t(label),
+              }))}
+            />
           </Row>
           {game && (
             <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-xs">
@@ -220,37 +216,41 @@ export function SettingsPage() {
 
         <Section title={t("settings.section.launch")}>
           <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
-            <select
-              className={selectCls}
+            <Select
+              align="end"
+              ariaLabel={t("settings.launch.method")}
               value={s.launchMethod}
-              onChange={(e) => save({ launchMethod: e.target.value as Settings["launchMethod"] })}
-            >
-              <option value="auto">{t("common.label.auto")}</option>
-              <option value="steam">{t("settings.launch.steam")}</option>
-              <option value="direct">{t("settings.launch.direct")}</option>
-              {state.isLinux && <option value="lutris">{t("settings.launch.lutris")}</option>}
-            </select>
+              onChange={(value) => save({ launchMethod: value as Settings["launchMethod"] })}
+              options={[
+                { value: "auto", label: t("common.label.auto") },
+                { value: "steam", label: t("settings.launch.steam") },
+                { value: "direct", label: t("settings.launch.direct") },
+                ...(state.isLinux ? [{ value: "lutris", label: t("settings.launch.lutris") }] : []),
+              ]}
+            />
           </Row>
           {s.launchMethod === "lutris" && state.isLinux && (
             <>
               <Row label={t("settings.launch.lutrisGame")} desc={t("settings.launch.lutrisHint")}>
-                <div className="flex items-center gap-2">
-                  <select
-                    className={selectCls}
-                    value={s.lutrisId ?? ""}
-                    onChange={(e) => save({ lutrisId: e.target.value ? Number(e.target.value) : null })}
-                  >
-                    <option value="">{t("settings.launch.chooseGame")}</option>
-                    {s.lutrisId != null && !lutrisGames.some((g) => g.id === s.lutrisId) && (
-                      <option value={s.lutrisId}>{t("settings.launch.savedId", { id: s.lutrisId })}</option>
-                    )}
-                    {lutrisGames.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                        {g.runner ? ` (${g.runner})` : ""}
-                      </option>
-                    ))}
-                  </select>
+                <div className="flex min-w-0 items-center gap-2">
+                  <Select
+                    align="end"
+                    className="min-w-0"
+                    ariaLabel={t("settings.launch.lutrisGame")}
+                    value={s.lutrisId != null ? String(s.lutrisId) : ""}
+                    onChange={(value) => save({ lutrisId: value ? Number(value) : null })}
+                    placeholder={t("settings.launch.chooseGame")}
+                    options={[
+                      { value: "", label: t("settings.launch.chooseGame") },
+                      ...(s.lutrisId != null && !lutrisGames.some((g) => g.id === s.lutrisId)
+                        ? [{ value: String(s.lutrisId), label: t("settings.launch.savedId", { id: s.lutrisId }) }]
+                        : []),
+                      ...lutrisGames.map((g) => ({
+                        value: String(g.id),
+                        label: `${g.name}${g.runner ? ` (${g.runner})` : ""}`,
+                      })),
+                    ]}
+                  />
                   <Button size="sm" disabled={lutrisLoading} onClick={detectLutris}>
                     {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.detect")}
                   </Button>

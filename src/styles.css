@@ -47,26 +47,8 @@ body {
 }
 
 input,
-textarea,
-select {
+textarea {
   user-select: text;
-}
-
-/* WebKitGTK renders native form controls with the GTK theme. Remove the
-   native select chrome and draw it with the app palette instead. */
-select {
-  appearance: none;
-  background-color: var(--color-bg);
-  color: var(--color-text);
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23a3a092' stroke-width='1.5'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.55rem center;
-  background-size: 0.9rem;
-}
-
-select option {
-  background-color: var(--color-panel);
-  color: var(--color-text);
 }
 
 ::selection {

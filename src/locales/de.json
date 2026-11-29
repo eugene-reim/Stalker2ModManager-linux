@@ -681,7 +681,6 @@
   "shell.topbar.run": "Starten",
   "shell.topbar.runMenu": "Startoptionen",
   "shell.topbar.runGame": "Spiel starten",
-  "shell.topbar.runTool": "Tool starten: {name}",
   "shell.topbar.stop": "Beenden",
   "shell.topbar.stopConfirm": "{label} beenden? S2MM beendet den Prozessbaum und stellt den Spielordner wieder her.",
   "shell.topbar.externalGame": "Stalker 2 wurde außerhalb von S2MM gestartet. S2MM kann es nicht beenden.",

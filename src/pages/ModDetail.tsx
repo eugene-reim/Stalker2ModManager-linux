@@ -32,6 +32,7 @@ import {
   kindLabel,
 } from "../components/ui";
 import { ModFileTree, UnmappedTree } from "../components/ModFileTree";
+import { Select } from "../components/Select";
 import type { ConflictReport, ModDetails, ModView } from "../types";
 import { ModThumb, useToggleMods } from "./ModsPage";
 import { useStore, type ModTab } from "../store";
@@ -553,20 +554,18 @@ function Files({ mod }: { mod: ModView }) {
               f.rootDll && !f.excluded ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="shrink-0 text-[11px] text-muted">{t("mods.files.injectAs")}</span>
-                  <select
-                    value={f.injectionName ?? ""}
-                    onChange={(e) => setInjection(f.logical, f.logical.split("/").pop() ?? f.logical, e.target.value)}
-                    aria-label={t("mods.files.injectionLabel")}
+                  <Select
+                    size="sm"
+                    className="max-w-[220px] font-mono"
+                    ariaLabel={t("mods.files.injectionLabel")}
                     title={t("mods.files.injectionTitle")}
-                    className="h-7 max-w-[220px] rounded-md border border-line-strong bg-bg pl-2 pr-7 font-mono text-[11px] text-text focus:border-accent focus:outline-none"
-                  >
-                    <option value="">{t("mods.files.original", { name: f.logical.split("/").pop() ?? f.logical })}</option>
-                    {f.injectionOptions.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
+                    value={f.injectionName ?? ""}
+                    onChange={(value) => setInjection(f.logical, f.logical.split("/").pop() ?? f.logical, value)}
+                    options={[
+                      { value: "", label: t("mods.files.original", { name: f.logical.split("/").pop() ?? f.logical }) },
+                      ...f.injectionOptions.map((name) => ({ value: name, label: name })),
+                    ]}
+                  />
                   {f.injectionName && <Badge tone="accent">{t("mods.files.renamed")}</Badge>}
                 </div>
               ) : null
@@ -735,19 +734,15 @@ function Config({ mod }: { mod: ModView }) {
   return (
     <div className="flex h-full flex-col px-5 py-4">
       {mcmLink}
-      <select
+      <Select
+        align="start"
+        className="w-full font-mono"
+        ariaLabel={t("mods.config.fileLabel")}
         value={file ?? ""}
-        onChange={(e) => setFile(e.target.value || null)}
-        aria-label={t("mods.config.fileLabel")}
-        className="h-9 w-full rounded-md border border-line-strong bg-bg pl-2 pr-8 font-mono text-xs text-text focus:border-accent focus:outline-none"
-      >
-        <option value="">{t("mods.config.chooseFile")}</option>
-        {details.configFiles.map((f) => (
-          <option key={f} value={f}>
-            {f}
-          </option>
-        ))}
-      </select>
+        onChange={(value) => setFile(value || null)}
+        placeholder={t("mods.config.chooseFile")}
+        options={[{ value: "", label: t("mods.config.chooseFile") }, ...details.configFiles.map((f) => ({ value: f, label: f }))]}
+      />
       {file && (
         <>
           <textarea
