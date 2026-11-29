@@ -2,6 +2,21 @@
 
 All notable changes to the Linux build of S2MM.
 
+## [Unreleased]
+
+### Added
+
+- Right-click context menu on mod rows, MO2-style: open, enable/disable,
+  install options, files/exclusions, configs, load-order moves, per-mod update
+  check and Nexus update, reinstall from archive or download, open mod folder
+  or Nexus page, edit and remove. Inapplicable entries stay visible but
+  disabled with a hint; arrow keys, `Shift+F10` and a hover “⋯” button open the
+  same menu.
+- Multi-selection menus collapse to enable/disable/remove for the whole
+  selection.
+- `check_updates` accepts an optional mod id, so the update check can target a
+  single mod instead of the whole library.
+
 ## [0.3.1] — 2026-11-29
 
 ### Changed

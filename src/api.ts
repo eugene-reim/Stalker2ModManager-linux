@@ -103,7 +103,7 @@ export const api = {
 
   nexusLogin: (key: string) => invoke<AppState>("nexus_login", { key }),
   nexusLogout: () => invoke<AppState>("nexus_logout"),
-  checkUpdates: () => invoke<AppState>("check_updates"),
+  checkUpdates: (id?: string | null) => invoke<AppState>("check_updates", { id: id ?? null }),
   nexusUpdateMod: (id: string) => invoke<void>("nexus_update_mod", { id }),
   handleNxm: (url: string) => invoke<void>("handle_nxm", { url }),
   getDownloads: () => invoke<Download[]>("get_downloads"),

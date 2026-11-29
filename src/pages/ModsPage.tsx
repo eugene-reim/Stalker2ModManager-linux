@@ -5,25 +5,40 @@ import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, v
 import { CSS } from "@dnd-kit/utilities";
 import {
   AlertTriangle,
+  ArchiveRestore,
   ArrowDownCircle,
   ArrowUpCircle,
   Check,
+  ChevronDown,
+  ChevronsDown,
+  ChevronsUp,
+  ChevronUp,
+  ExternalLink,
+  FileCog,
   FilePlus2,
+  FolderOpen,
   FolderPlus,
+  FolderTree,
   GripVertical,
   ListChecks,
+  MoreVertical,
   Package,
+  PanelRight,
+  Pencil,
+  RefreshCcw,
   RefreshCw,
   Search,
   Settings2,
   Sparkles,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
-import { api } from "../api";
-import { useStore } from "../store";
+import { api, nexusModUrl } from "../api";
+import { useStore, type ModTab } from "../store";
 import { useInstall } from "../App";
 import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel, profileName } from "../components/ui";
+import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { AutosortDialog } from "./AutosortDialog";
@@ -87,6 +102,7 @@ function ModRow({
   selecting,
   checked,
   onToggle,
+  onMenu,
 }: {
   mod: ModView;
   selected: boolean;
@@ -94,6 +110,7 @@ function ModRow({
   selecting: boolean;
   checked: boolean;
   onToggle: (shift: boolean) => void;
+  onMenu: (x: number, y: number) => void;
 }) {
   const { state: appState, setSelectedMod, setOptionsFor } = useStore();
   const steamOnly = appState?.settings.platform === "gog" && /Magazines Rechambered/i.test(mod.name);
@@ -108,7 +125,12 @@ function ModRow({
     <div
       ref={setNodeRef}
       style={style}
+      data-mod-id={mod.id}
       onClick={(e) => (selecting ? onToggle(e.shiftKey) : setSelectedMod(mod.id))}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(e.clientX, e.clientY);
+      }}
       className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-line px-3 transition-colors ${
         checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
       } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
@@ -219,12 +241,32 @@ function ModRow({
           </Badge>
         ))}
       </div>
+      <button
+        type="button"
+        aria-label={t("mods.row.menu", { name: mod.name })}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          const box = e.currentTarget.getBoundingClientRect();
+          onMenu(box.left, box.bottom + 4);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const box = e.currentTarget.getBoundingClientRect();
+          onMenu(box.left, box.bottom + 4);
+        }}
+        className="-mr-1 shrink-0 rounded p-1 text-dim opacity-0 transition-opacity hover:bg-hover hover:text-text focus:opacity-100 group-hover:opacity-100"
+      >
+        <MoreVertical size={15} />
+      </button>
     </div>
   );
 }
 
 export function ModsPage() {
-  const { state, run, setState, selectedMod, setSelectedMod, toast, setPage } = useStore();
+  const { state, run, setState, selectedMod, setSelectedMod, toast, setPage, setModTab, setOptionsFor, setEditFor } = useStore();
   const install = useInstall();
   const toggleMods = useToggleMods();
   const [query, setQuery] = useState("");
@@ -233,6 +275,7 @@ export function ModsPage() {
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastChecked, setLastChecked] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ mod: ModView; ids: string[]; x: number; y: number } | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -336,29 +379,258 @@ export function ModsPage() {
     if (ids.length) await toggleMods(ids, enabled);
   };
 
-  const removeChecked = async () => {
-    const ids = [...checked];
+  const reorderTo = async (ids: string[]) => {
+    setState({ ...state, mods: ids.map((id, i) => ({ ...mods.find((m) => m.id === id)!, priority: i + 1 })) });
+    const s = await run(() => api.reorderMods(ids));
+    if (s) setState(s);
+  };
+
+  const moveMod = async (id: string, to: number) => {
+    const ids = mods.map((m) => m.id);
+    const from = ids.indexOf(id);
+    if (from < 0 || to < 0 || to >= ids.length || to === from) return;
+    await reorderTo(arrayMove(ids, from, to));
+  };
+
+  const removeIds = async (ids: string[]) => {
     if (!ids.length) return;
-    const ok = await confirmDialog(tp("mods.confirm.removeSelected", ids.length), t("common.action.remove"));
-    if (!ok) return;
-    const next = await run(() => api.removeMods(ids), {
+    const name = mods.find((m) => m.id === ids[0])?.name ?? "";
+    const confirmed = await confirmDialog(
+      ids.length > 1 ? tp("mods.confirm.removeSelected", ids.length) : t("mods.confirm.remove", { name }),
+      t("common.action.remove"),
+    );
+    if (!confirmed) return;
+    const next = await run(() => (ids.length > 1 ? api.removeMods(ids) : api.removeMod(ids[0])), {
       busy: t("mods.busy.removing"),
-      success: tp("mods.toast.removed", ids.length),
+      success: ids.length > 1 ? tp("mods.toast.removed", ids.length) : undefined,
     });
-    if (next) {
-      setState(next);
-      setSelectedMod(null);
-      exitSelecting();
-    }
+    if (!next) return;
+    setState(next);
+    if (selectedMod && ids.includes(selectedMod)) setSelectedMod(null);
+    setEditFor(null);
+    exitSelecting();
+  };
+
+  const removeChecked = async () => {
+    await removeIds([...checked]);
   };
 
   const onDragEnd = async (e: DragEndEvent) => {
     if (!e.over || e.active.id === e.over.id) return;
     const ids = mods.map((m) => m.id);
-    const next = arrayMove(ids, ids.indexOf(String(e.active.id)), ids.indexOf(String(e.over.id)));
-    setState({ ...state, mods: next.map((id, i) => ({ ...mods.find((m) => m.id === id)!, priority: i + 1 })) });
-    const s = await run(() => api.reorderMods(next));
-    if (s) setState(s);
+    await reorderTo(arrayMove(ids, ids.indexOf(String(e.active.id)), ids.indexOf(String(e.over.id))));
+  };
+
+  const openModMenu = (mod: ModView, x: number, y: number) => {
+    if (selecting) {
+      const ids = checked.has(mod.id) ? checked : new Set([...checked, mod.id]);
+      if (ids !== checked) setChecked(ids);
+      setMenu({ mod, ids: [...ids], x, y });
+      return;
+    }
+    setSelectedMod(mod.id);
+    setMenu({ mod, ids: [mod.id], x, y });
+  };
+
+  const openTab = (mod: ModView, tab: ModTab) => {
+    setSelectedMod(mod.id);
+    setModTab(tab);
+  };
+
+  const checkOneMod = async (mod: ModView) => {
+    const next = await run(() => api.checkUpdates(mod.id), { busy: t("mods.busy.checkingUpdates") });
+    if (!next) return;
+    setState(next);
+    const current = next.mods.find((m) => m.id === mod.id);
+    if (current?.update?.available) {
+      toast("info", t("mods.menu.updateFound", { v: current.update.latestVersion ?? "?" }));
+    } else {
+      toast("success", t("mods.menu.upToDate"));
+    }
+  };
+
+  const updateFromNexus = async (mod: ModView) => {
+    const premium = !!state.nexusUser?.isPremium && !!mod.update?.latestFileId;
+    await run(() => api.nexusUpdateMod(mod.id));
+    toast("info", premium ? t("mods.detail.updateDownloading") : t("mods.detail.nexusOpened"));
+  };
+
+  const reinstallFromArchive = async (mod: ModView) => {
+    const file = await open({
+      title: t("mods.detail.reinstallTitle", { name: mod.name }),
+      filters: [{ name: t("mods.fileFilter"), extensions: ["zip", "7z", "rar", "pak", "utoc", "ucas", "dll", "asi"] }],
+    });
+    if (typeof file !== "string") return;
+    const next = await run(() => api.reinstallMod(mod.id, file), {
+      busy: t("mods.busy.replacing"),
+      success: t("mods.toast.replaced"),
+    });
+    if (next) setState(next);
+  };
+
+  const reinstallFromDownload = async (mod: ModView) => {
+    const next = await run(() => api.reinstallFromDownload(mod.id), {
+      busy: t("mods.busy.reinstalling"),
+      success: t("mods.toast.reinstalled"),
+    });
+    if (next) setState(next);
+  };
+
+  const menuItems = (entry: { mod: ModView; ids: string[] }): MenuItem[] => {
+    const mod = entry.mod;
+    if (entry.ids.length > 1) {
+      return [
+        { key: "enable", label: t("common.action.enable"), icon: <Check size={14} />, onSelect: () => void toggleMods(entry.ids, true) },
+        { key: "disable", label: t("common.action.disable"), icon: <X size={14} />, onSelect: () => void toggleMods(entry.ids, false) },
+        {
+          key: "remove",
+          label: t("common.action.remove"),
+          icon: <Trash2 size={14} />,
+          danger: true,
+          separated: true,
+          onSelect: () => void removeIds(entry.ids),
+        },
+      ];
+    }
+
+    const index = mods.findIndex((m) => m.id === mod.id);
+    const nexusReady = !!state.nexusEnabled && !!state.settings.nexusApiKey;
+    const nexus = mod.nexus;
+    const reorderHint = draggable ? undefined : t("mods.menu.reorderFiltered");
+    return [
+      {
+        key: "open",
+        label: t("common.action.open"),
+        icon: <PanelRight size={14} />,
+        onSelect: () => openTab(mod, "overview"),
+      },
+      {
+        key: "toggle",
+        label: mod.enabled ? t("common.action.disable") : t("common.action.enable"),
+        icon: mod.enabled ? <X size={14} /> : <Check size={14} />,
+        onSelect: () => void toggleMods([mod.id], !mod.enabled),
+      },
+      {
+        key: "options",
+        label: t("mods.menu.options"),
+        icon: <Settings2 size={14} />,
+        separated: true,
+        disabled: mod.layout.groups.length === 0,
+        hint: t("mods.menu.noOptions"),
+        onSelect: () => setOptionsFor(mod.id),
+      },
+      {
+        key: "files",
+        label: t("mods.menu.files"),
+        icon: <FolderTree size={14} />,
+        onSelect: () => openTab(mod, "files"),
+      },
+      {
+        key: "config",
+        label: t("mods.menu.config"),
+        icon: <FileCog size={14} />,
+        onSelect: () => openTab(mod, "config"),
+      },
+      {
+        key: "up",
+        label: t("mods.menu.moveUp"),
+        icon: <ChevronUp size={14} />,
+        separated: true,
+        disabled: !draggable || index <= 0,
+        hint: reorderHint,
+        onSelect: () => void moveMod(mod.id, index - 1),
+      },
+      {
+        key: "down",
+        label: t("mods.menu.moveDown"),
+        icon: <ChevronDown size={14} />,
+        disabled: !draggable || index < 0 || index >= mods.length - 1,
+        hint: reorderHint,
+        onSelect: () => void moveMod(mod.id, index + 1),
+      },
+      {
+        key: "top",
+        label: t("mods.menu.moveTop"),
+        icon: <ChevronsUp size={14} />,
+        disabled: !draggable || index <= 0,
+        hint: reorderHint,
+        onSelect: () => void moveMod(mod.id, 0),
+      },
+      {
+        key: "bottom",
+        label: t("mods.menu.moveBottom"),
+        icon: <ChevronsDown size={14} />,
+        disabled: !draggable || index < 0 || index >= mods.length - 1,
+        hint: reorderHint,
+        onSelect: () => void moveMod(mod.id, mods.length - 1),
+      },
+      {
+        key: "check",
+        label: t("mods.action.checkUpdates"),
+        icon: <RefreshCw size={14} />,
+        separated: true,
+        disabled: !nexusReady,
+        hint: t("mods.menu.noNexusKey"),
+        onSelect: () => void checkOneMod(mod),
+      },
+      {
+        key: "update",
+        label: t("mods.detail.newVersion"),
+        icon: <Sparkles size={14} />,
+        disabled: !mod.update?.available || !nexusReady,
+        hint: mod.update?.available ? t("mods.menu.noNexusKey") : t("mods.menu.noUpdate"),
+        onSelect: () => void updateFromNexus(mod),
+      },
+      {
+        key: "reinstall",
+        label: t("mods.menu.reinstallArchive"),
+        icon: <RefreshCcw size={14} />,
+        separated: true,
+        onSelect: () => void reinstallFromArchive(mod),
+      },
+      {
+        key: "download",
+        label: t("mods.detail.reinstallFromDownload"),
+        icon: <ArchiveRestore size={14} />,
+        disabled: !mod.archiveName,
+        hint: t("mods.menu.noDownload"),
+        onSelect: () => void reinstallFromDownload(mod),
+      },
+      {
+        key: "folder",
+        label: t("common.action.openFolder"),
+        icon: <FolderOpen size={14} />,
+        separated: true,
+        onSelect: () => void run(() => api.openLocation(`mod:${mod.id}`)),
+      },
+      {
+        key: "nexus",
+        label: t("mods.menu.openNexus"),
+        icon: <ExternalLink size={14} />,
+        disabled: !nexus,
+        hint: t("mods.menu.noNexus"),
+        onSelect: () => {
+          if (nexus) void run(() => api.openUrl(nexusModUrl(nexus.modId)));
+        },
+      },
+      {
+        key: "edit",
+        label: t("mods.detail.editTitle"),
+        icon: <Pencil size={14} />,
+        separated: true,
+        onSelect: () => {
+          setSelectedMod(mod.id);
+          setEditFor(mod.id);
+        },
+      },
+      {
+        key: "remove",
+        label: t("common.action.remove"),
+        icon: <Trash2 size={14} />,
+        danger: true,
+        onSelect: () => void removeIds([mod.id]),
+      },
+    ];
   };
 
   const addFiles = async () => {
@@ -627,6 +899,7 @@ export function ModsPage() {
                     selecting={selecting}
                     checked={checked.has(m.id)}
                     onToggle={(shift) => toggleChecked(m.id, shift)}
+                    onMenu={(x, y) => openModMenu(m, x, y)}
                   />
                 ))}
               </SortableContext>
@@ -637,6 +910,15 @@ export function ModsPage() {
       </section>
       {selected && <ModDetail key={selected.id} mod={selected} />}
       {sorting && <AutosortDialog onClose={() => setSorting(false)} />}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          heading={menu.ids.length > 1 ? tp("mods.menu.selected", menu.ids.length) : menu.mod.name}
+          items={menuItems(menu)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
