@@ -17,6 +17,12 @@ const DOC_EXTS: [&str; 14] = [
     "txt", "md", "pdf", "jpg", "jpeg", "png", "gif", "webp", "url", "html", "htm", "rtf", "doc", "docx",
 ];
 const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
+const ASI_SIDECAR_EXTS: [&str; 3] = ["ini", "json", "cfg"];
+const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
+
+fn is_checksum_metadata(path: &str) -> bool {
+    CHECKSUM_EXTS.contains(&ext_lower(path).as_str())
+}
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +32,8 @@ pub enum TargetKind {
     ZoneKit,
     Ue4ss,
     Binary,
+    /// .asi plugin next to the game executable.
+    Asi,
     GameFile,
 }
 
@@ -249,6 +257,9 @@ pub fn resolve_selected(files_dir: &Path, entry: &ModEntry) -> Vec<ResolvedFile>
     let mut out: Vec<ResolvedFile> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut push = |src: PathBuf, logical: String| {
+        if is_checksum_metadata(&logical) {
+            return;
+        }
         let key = logical.to_lowercase();
         match index.get(&key) {
             Some(&i) => out[i] = ResolvedFile { src, logical },
@@ -296,6 +307,9 @@ pub struct Classifier<'a> {
     game: &'a GameInfo,
     /// (lowercase logical prefix, folder name) of UE4SS mods inside this mod.
     ue4ss_roots: Vec<(String, String)>,
+    /// Lowercase logical directories containing .asi files. Their .ini/.json/.cfg
+    /// files are deployed next to the ASI in Binaries/Win64.
+    asi_roots: Vec<String>,
     /// The archive's own wrapper folder, used when a pak has no game-relative path.
     root: String,
     /// Keep the archive's file names and subfolders instead of flattening paks.
@@ -310,6 +324,7 @@ impl<'a> Classifier<'a> {
 
     pub fn new_with_layout(game: &'a GameInfo, files: &[ResolvedFile], mod_name: &str, root: &str, preserve: bool) -> Self {
         let mut ue4ss_roots = Vec::new();
+        let mut asi_roots = Vec::new();
         for f in files {
             let lower = f.logical.to_lowercase();
             if let Some(prefix) = lower.strip_suffix("scripts/main.lua") {
@@ -323,8 +338,16 @@ impl<'a> Classifier<'a> {
                     .unwrap_or_else(|| mod_name.chars().filter(|c| c.is_ascii_alphanumeric()).collect());
                 ue4ss_roots.push((prefix, name));
             }
+            if ext_lower(&f.logical) == "asi" {
+                let normalized = f.logical.replace('\\', "/");
+                let parent = normalized.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
+                asi_roots.push(parent.trim_matches('/').to_lowercase());
+            }
         }
-        Classifier { game, ue4ss_roots, root: root.trim_matches('/').to_string(), preserve }
+        asi_roots.sort();
+        asi_roots.dedup();
+        asi_roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+        Classifier { game, ue4ss_roots, asi_roots, root: root.trim_matches('/').to_string(), preserve }
     }
 
     fn binaries(&self, rest: &[&str]) -> String {
@@ -341,6 +364,9 @@ impl<'a> Classifier<'a> {
         let lower: Vec<String> = segs.iter().map(|s| s.to_lowercase()).collect();
         let file = *segs.last()?;
         let ext = ext_lower(file);
+        if is_checksum_metadata(file) {
+            return None;
+        }
         let pakish = crate::archive::PAK_EXTS.contains(&ext.as_str());
 
         // Only a path that starts with the game folder is already game-relative.
@@ -352,7 +378,8 @@ impl<'a> Classifier<'a> {
                     return Some((format!("Stalker2/Mods/{}", segs[2..].join("/")), TargetKind::ZoneKit));
                 }
                 if next == "binaries" && segs.len() > 3 {
-                    return Some((self.binaries(&segs[3..]), TargetKind::Binary));
+                    let kind = if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary };
+                    return Some((self.binaries(&segs[3..]), kind));
                 }
                 if pakish && !self.preserve {
                     return Some((file.to_string(), TargetKind::Pak));
@@ -384,7 +411,8 @@ impl<'a> Classifier<'a> {
             return Some((format!("Stalker2/Content/Paks/~mods/{rel}"), TargetKind::Pak));
         }
         if let Some(i) = lower[..lower.len() - 1].iter().rposition(|s| s == "ue4ss") {
-            return Some((self.binaries(&segs[i..]), TargetKind::Binary));
+            let kind = if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary };
+            return Some((self.binaries(&segs[i..]), kind));
         }
         for (prefix, name) in &self.ue4ss_roots {
             let n = prefix.split('/').filter(|s| !s.is_empty()).count();
@@ -393,14 +421,28 @@ impl<'a> Classifier<'a> {
                 return Some((target, TargetKind::Ue4ss));
             }
         }
+        if ASI_SIDECAR_EXTS.contains(&ext.as_str()) {
+            let dir = lower[..lower.len() - 1].join("/");
+            for root in &self.asi_roots {
+                let matches = if root.is_empty() { true } else { dir == *root || dir.starts_with(&format!("{root}/")) };
+                if !matches {
+                    continue;
+                }
+                let root_len = if root.is_empty() { 0 } else { root.split('/').filter(|s| !s.is_empty()).count() };
+                let rel = segs[root_len..].join("/");
+                return Some((join_logical(&self.game.binaries_dir, &rel), TargetKind::Binary));
+            }
+        }
         if DOC_EXTS.contains(&ext.as_str()) {
             return None;
         }
         if let Some(i) = lower.iter().position(|s| s == "win64" || s == "wingdk") {
-            return Some((self.binaries(&segs[i + 1..]), TargetKind::Binary));
+            let kind = if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary };
+            return Some((self.binaries(&segs[i + 1..]), kind));
         }
         if ext == "dll" || ext == "asi" {
-            return Some((self.binaries(&[file]), TargetKind::Binary));
+            let kind = if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary };
+            return Some((self.binaries(&[file]), kind));
         }
         if let Some(i) = lower.iter().position(|s| s == "content") {
             if segs.len() > i + 1 {
@@ -465,7 +507,10 @@ mod tests {
             c.classify("ue4ss/UE4SS-settings.ini").unwrap().0,
             "Stalker2/Binaries/Win64/ue4ss/UE4SS-settings.ini"
         );
-        assert_eq!(c.classify("plugin.asi").unwrap().0, "Stalker2/Binaries/Win64/plugin.asi");
+        assert_eq!(
+            c.classify("plugin.asi").unwrap(),
+            ("Stalker2/Binaries/Win64/plugin.asi".into(), TargetKind::Asi)
+        );
         assert_eq!(
             c.classify("ModConfigurationMenu/Windows/NewContent/Windows/Stalker2/Mods/ModConfigurationMenu/Content/Paks/Windows/MCM-NewContent.pak").unwrap(),
             (
@@ -547,5 +592,63 @@ mod tests {
         assert_eq!(a.layout.groups[0].kind, GroupKind::ExactlyOne);
         assert_eq!(a.layout.groups[0].options.len(), 2);
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn classifies_asi_sidecars_and_ignores_checksums() {
+        let g = game();
+        let files = vec![
+            rf("SOTZ_0.5.1/SOTZ_NativeBridge.asi"),
+            rf("SOTZ_0.5.1/SOTZ.ini"),
+            rf("SOTZ_0.5.1/config/extra.json"),
+            rf("SOTZ_0.5.1/readme.txt"),
+            rf("SOTZ_0.5.1/checksums.sha512"),
+        ];
+        let c = Classifier::new(&g, &files, "SOTZ");
+        assert_eq!(
+            c.classify("SOTZ_0.5.1/SOTZ_NativeBridge.asi").unwrap(),
+            ("Stalker2/Binaries/Win64/SOTZ_NativeBridge.asi".into(), TargetKind::Asi)
+        );
+        assert_eq!(
+            c.classify("SOTZ_0.5.1/SOTZ.ini").unwrap(),
+            ("Stalker2/Binaries/Win64/SOTZ.ini".into(), TargetKind::Binary)
+        );
+        assert_eq!(
+            c.classify("SOTZ_0.5.1/config/extra.json").unwrap(),
+            ("Stalker2/Binaries/Win64/config/extra.json".into(), TargetKind::Binary)
+        );
+        assert_eq!(c.classify("SOTZ_0.5.1/readme.txt"), None);
+        assert_eq!(c.classify("SOTZ_0.5.1/checksums.sha512"), None);
+
+        // Without an ASI in the mod, an unclassified config stays unclassified.
+        let plain = Classifier::new(&g, &[rf("Config/plain.ini")], "plain");
+        assert_eq!(plain.classify("Config/plain.ini"), None);
+
+        assert_eq!(
+            c.classify("Stalker2/Binaries/Win64/dsound.dll").unwrap(),
+            ("Stalker2/Binaries/Win64/dsound.dll".into(), TargetKind::Binary)
+        );
+        assert_eq!(
+            c.classify("Stalker2/Binaries/Win64/tool.asi").unwrap(),
+            ("Stalker2/Binaries/Win64/tool.asi".into(), TargetKind::Asi)
+        );
+    }
+
+    #[test]
+    fn checksum_metadata_is_not_resolved() {
+        let dir = std::env::temp_dir().join(format!("s2mm-checksum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Mod_P.pak", "Mod_P.pak.sha512", "mod.sha256", "mod.md5", "mod.sha1"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m", "name": "M", "installedAt": 0, "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [{ "src": ".", "dest": "", "priority": 0 }], "groups": [] }
+        }))
+        .unwrap();
+        let names: Vec<String> = resolve_selected(&dir, &entry).into_iter().map(|file| file.logical).collect();
+        assert_eq!(names, vec!["Mod_P.pak"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
