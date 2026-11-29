@@ -422,15 +422,25 @@ impl<'a> Classifier<'a> {
             }
         }
         if ASI_SIDECAR_EXTS.contains(&ext.as_str()) {
-            let dir = lower[..lower.len() - 1].join("/");
-            for root in &self.asi_roots {
-                let matches = if root.is_empty() { true } else { dir == *root || dir.starts_with(&format!("{root}/")) };
-                if !matches {
-                    continue;
+            let game_relative = lower.first().map(|s| s.as_str()) == Some("stalker2");
+            let has_content_path = lower[..lower.len() - 1].iter().any(|s| s == "content" || s == "paks");
+            if !game_relative && !has_content_path {
+                let dir = lower[..lower.len() - 1].join("/");
+                for root in &self.asi_roots {
+                    let matches = if root.is_empty() {
+                        // A root-level .asi only keeps root-level sidecars; arbitrary
+                        // subfolders may contain ordinary game configs.
+                        dir.is_empty()
+                    } else {
+                        dir == *root || dir.starts_with(&format!("{root}/"))
+                    };
+                    if !matches {
+                        continue;
+                    }
+                    let root_len = if root.is_empty() { 0 } else { root.split('/').filter(|s| !s.is_empty()).count() };
+                    let rel = segs[root_len..].join("/");
+                    return Some((join_logical(&self.game.binaries_dir, &rel), TargetKind::Binary));
                 }
-                let root_len = if root.is_empty() { 0 } else { root.split('/').filter(|s| !s.is_empty()).count() };
-                let rel = segs[root_len..].join("/");
-                return Some((join_logical(&self.game.binaries_dir, &rel), TargetKind::Binary));
             }
         }
         if DOC_EXTS.contains(&ext.as_str()) {
@@ -631,6 +641,31 @@ mod tests {
         assert_eq!(
             c.classify("Stalker2/Binaries/Win64/tool.asi").unwrap(),
             ("Stalker2/Binaries/Win64/tool.asi".into(), TargetKind::Asi)
+        );
+    }
+
+    #[test]
+    fn root_level_asi_only_keeps_root_level_sidecars() {
+        let g = game();
+        let files = vec![
+            rf("plugin.asi"),
+            rf("plugin.ini"),
+            rf("config/extra.json"),
+            rf("Stalker2/Content/GameLite/GameData/foo.cfg"),
+        ];
+        let c = Classifier::new(&g, &files, "plugin");
+        assert_eq!(
+            c.classify("plugin.asi").unwrap(),
+            ("Stalker2/Binaries/Win64/plugin.asi".into(), TargetKind::Asi)
+        );
+        assert_eq!(
+            c.classify("plugin.ini").unwrap(),
+            ("Stalker2/Binaries/Win64/plugin.ini".into(), TargetKind::Binary)
+        );
+        assert_eq!(c.classify("config/extra.json"), None);
+        assert_eq!(
+            c.classify("Stalker2/Content/GameLite/GameData/foo.cfg").unwrap(),
+            ("Stalker2/Content/GameLite/GameData/foo.cfg".into(), TargetKind::GameFile)
         );
     }
 
