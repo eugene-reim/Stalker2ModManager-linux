@@ -47,31 +47,31 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
   const groups: { title?: string; items: Item[] }[] = [
     {
       items: [
-        { id: "mods", label: t("Mods"), icon: Layers, count: state?.mods.length },
-        { id: "conflicts", label: t("Konflikte"), icon: Swords, count: conflictCount || undefined, tone: "text-accent" },
+        { id: "mods", label: t("shell.nav.mods"), icon: Layers, count: state?.mods.length },
+        { id: "conflicts", label: t("shell.nav.conflicts"), icon: Swords, count: conflictCount || undefined, tone: "text-accent" },
         {
           id: "overwrite",
-          label: t("Overwrite"),
+          label: t("shell.nav.overwrite"),
           icon: FolderOpen,
           count: state?.overwrite.length || undefined,
           tone: "text-accent",
         },
         ...(state?.nexusEnabled
-          ? [{ id: "downloads" as Page, label: t("Downloads"), icon: Download, count: running || undefined, tone: "text-accent" }]
+          ? [{ id: "downloads" as Page, label: t("shell.nav.downloads"), icon: Download, count: running || undefined, tone: "text-accent" }]
           : []),
       ],
     },
     {
-      title: t("Werkzeuge"),
+      title: t("shell.nav.tools"),
       items: [
-        { id: "mcm", label: t("Mod-Einstellungen"), icon: ListChecks },
-        { id: "keybinds", label: t("Tastenbelegung"), icon: Keyboard },
-        { id: "livemap", label: t("Live-Karte"), icon: MapIcon },
-        { id: "tweaks", label: t("Spiel-Tweaks"), icon: SlidersHorizontal },
-        { id: "tools", label: t("Externe Tools"), icon: Wrench },
+        { id: "mcm", label: t("shell.nav.modSettings"), icon: ListChecks },
+        { id: "keybinds", label: t("shell.nav.keybinds"), icon: Keyboard },
+        { id: "livemap", label: t("shell.nav.liveMap"), icon: MapIcon },
+        { id: "tweaks", label: t("shell.nav.tweaks"), icon: SlidersHorizontal },
+        { id: "tools", label: t("shell.nav.externalTools"), icon: Wrench },
       ],
     },
-    { items: [{ id: "settings", label: t("Einstellungen"), icon: Settings }] },
+    { items: [{ id: "settings", label: t("shell.nav.settings"), icon: Settings }] },
   ];
   return (
     <nav className="pda-texture flex w-56 shrink-0 flex-col border-r border-line bg-panel">
@@ -79,7 +79,7 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
         <Logo />
         <div className="leading-none">
           <div className="font-display text-2xl font-bold tracking-wider text-text">S2MM</div>
-          <div className="label-caps mt-1 text-[10.5px] text-dim">{t("Stalker 2 Mod Manager")}</div>
+          <div className="label-caps mt-1 text-[10.5px] text-dim">{t("shell.app.name")}</div>
         </div>
       </div>
       {groups.map((g, gi) => (
@@ -119,7 +119,7 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
         ) : (
           <button className="flex items-center gap-2 hover:text-muted" onClick={() => setPage("settings")}>
             <span className="h-2 w-2 rounded-full bg-dim" />
-            {t("Nexus nicht verbunden")}
+            {t("shell.nexus.notConnected")}
           </button>
         )}
         <div className="mt-2 font-mono text-[11px]">v{state?.appVersion}</div>
@@ -153,7 +153,7 @@ function ProfileMenu() {
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        <span className="label-caps text-[11px] text-dim">{t("Profil")}</span>
+        <span className="label-caps text-[11px] text-dim">{t("shell.profile.title")}</span>
         <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
         <ChevronDown size={15} className="text-dim" />
       </button>
@@ -175,7 +175,7 @@ function ProfileMenu() {
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${p.id === state.activeProfile ? "bg-accent" : "bg-transparent"}`} />
                 <span className="truncate">{profileName(p.id, p.name)}</span>
-                {p.id === "vanilla" && <Lock size={13} className="ml-auto text-dim" aria-label={t("schreibgeschützt")} />}
+                {p.id === "vanilla" && <Lock size={13} className="ml-auto text-dim" aria-label={t("shell.profile.readOnly")} />}
               </button>
             ))}
             <div className="my-1.5 h-px bg-line" />
@@ -187,7 +187,7 @@ function ProfileMenu() {
                 setDialog("new");
               }}
             >
-              {t("Neues Profil")}
+              {t("shell.profile.new")}
             </MenuItem>
             <MenuItem
               icon={<Pencil size={15} />}
@@ -198,7 +198,7 @@ function ProfileMenu() {
                 setDialog("rename");
               }}
             >
-              {t("Umbenennen")}
+              {t("common.action.rename")}
             </MenuItem>
             <MenuItem
               icon={<Trash2 size={15} />}
@@ -207,7 +207,7 @@ function ProfileMenu() {
                 setOpen(false);
                 if (
                   !(await confirmDialog(
-                    t("Profil „{name}“ löschen? Die Mods selbst bleiben erhalten.", { name: profileName(active?.id, active?.name) }),
+                    t("shell.profile.deleteConfirm", { name: profileName(active?.id, active?.name) }),
                     t("common.action.delete"),
                   ))
                 )
@@ -216,14 +216,14 @@ function ProfileMenu() {
                 if (s) setState(s);
               }}
             >
-              {t("Profil löschen")}
+              {t("shell.profile.delete")}
             </MenuItem>
           </div>
         </>
       )}
       {dialog && (
         <Modal
-          title={dialog === "new" ? t("Neues Profil") : t("Profil umbenennen")}
+          title={dialog === "new" ? t("shell.profile.new") : t("shell.profile.rename")}
           onClose={() => setDialog(null)}
           width="max-w-md"
           footer={
@@ -232,7 +232,7 @@ function ProfileMenu() {
                 {t("common.action.cancel")}
               </Button>
               <Button variant="primary" onClick={submit} disabled={!name.trim()}>
-                {dialog === "new" ? t("Anlegen") : t("common.action.save")}
+                {dialog === "new" ? t("common.action.create") : t("common.action.save")}
               </Button>
             </>
           }
@@ -242,12 +242,12 @@ function ProfileMenu() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()}
-            placeholder={t("z. B. Hardcore-Durchgang")}
+            placeholder={t("shell.profile.namePlaceholder")}
           />
           {dialog === "new" && (
             <label className="mt-3 flex items-center gap-2 text-sm text-muted">
               <input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} className="accent-[var(--color-accent)]" />
-              {t("Aktive Mods und Reihenfolge vom aktuellen Profil übernehmen")}
+              {t("shell.profile.copyMods")}
             </label>
           )}
         </Modal>
@@ -289,26 +289,26 @@ export function TopBar() {
     if (state.dllConflicts.length > 0) {
       const files = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
       const ok = await confirmDialog(
-        t("DLL-Konflikte: {files}. Beim Anwenden gewinnt der Mod weiter unten in der Ladereihenfolge. Trotzdem fortfahren?", {
+        t("shell.topbar.dllConflictConfirm", {
           files: files.join(", "),
         }),
-        t("Trotzdem anwenden"),
+        t("shell.topbar.applyAnyway"),
       );
       if (!ok) return;
     }
-    const r = await run(() => api.apply(), { busy: t("Mods werden angewendet …") });
+    const r = await run(() => api.apply(), { busy: t("common.state.applying") });
     if (r) {
       setState(r.state);
       toast(
         "success",
-        t("Angewendet: {placed} Dateien platziert, {removed} entfernt, {kept} unverändert.", {
+        t("common.toast.applied", {
           placed: r.placed,
           removed: r.removed,
           kept: r.kept,
         }),
       );
       if (r.generated.length) {
-        toast("info", t("Generierte Patches übernommen: {names}", { names: r.generated.join(", ") }));
+        toast("info", t("common.toast.generatedPatches", { names: r.generated.join(", ") }));
       }
     }
     return r;
@@ -319,7 +319,7 @@ export function TopBar() {
       const r = await apply();
       if (!r) return;
     }
-    await run(() => api.launchGame(), { success: t("Stalker 2 wird gestartet …") });
+    await run(() => api.launchGame(), { success: t("common.state.launchingGame") });
   };
 
   return (
@@ -329,7 +329,7 @@ export function TopBar() {
         <button
           onClick={() => run(() => api.openLocation("game"))}
           className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-muted hover:bg-hover"
-          title={t("Spielordner öffnen")}
+          title={t("shell.topbar.openGameFolder")}
         >
           <FolderOpen size={15} className="shrink-0 text-dim" />
           <span className="min-w-0 truncate font-mono">{game.path}</span>
@@ -340,14 +340,14 @@ export function TopBar() {
         {state.pending && (
           <span className="mr-1 flex items-center gap-2 whitespace-nowrap text-xs text-accent">
             <span className="pulse-dot h-2 w-2 rounded-full bg-accent" />
-            {t("Nicht angewendet")}
+            {t("shell.topbar.notApplied")}
           </span>
         )}
         <Button variant={state.pending ? "primary" : "secondary"} icon={<Upload size={16} />} onClick={apply} disabled={!game?.valid}>
           {t("common.action.apply")}
         </Button>
         <Button variant={state.pending ? "secondary" : "primary"} icon={<Play size={16} />} onClick={launch} disabled={!game?.valid}>
-          {t("Spiel starten")}
+          {t("shell.topbar.launch")}
         </Button>
       </div>
     </header>
@@ -404,8 +404,8 @@ export function DropOverlay({ active }: { active: boolean }) {
     <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-bg/80 p-10">
       <div className="flex h-full w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent-soft">
         <Upload size={44} className="text-accent" />
-        <p className="mt-4 font-display text-3xl font-semibold tracking-wide">{t("Zum Installieren loslassen")}</p>
-        <p className="mt-2 text-sm text-muted">{t("ZIP, 7z, RAR, PAK/UTOC/UCAS, DLL oder Ordner")}</p>
+        <p className="mt-4 font-display text-3xl font-semibold tracking-wide">{t("shell.drop.title")}</p>
+        <p className="mt-2 text-sm text-muted">{t("shell.drop.formats")}</p>
       </div>
     </div>
   );

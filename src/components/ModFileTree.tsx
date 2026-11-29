@@ -408,13 +408,13 @@ export function UnmappedTree({
         <div className="flex items-center gap-2" style={{ paddingLeft: depth * 12 + 22 }} title={file.logical}>
           <Checkbox checked={file.forced} onChange={(next) => onToggleFile(file.logical, next)} label={name} />
           <span className={`min-w-0 flex-1 truncate text-sm ${file.forced ? "text-text" : "text-muted"}`}>{name}</span>
-          {file.forced && <Badge tone="accent">{t("Wird installiert")}</Badge>}
+          {file.forced && <Badge tone="accent">{t("common.state.willInstall")}</Badge>}
         </div>
         <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 12 + 44 }}>
           <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim" title={file.target}>
             → {file.target}
           </span>
-          <IconButton label={t("Pfad ändern")} onClick={() => onEditFile(file)}>
+          <IconButton label={t("common.action.changePath")} onClick={() => onEditFile(file)}>
             <Pencil size={12} />
           </IconButton>
         </div>
@@ -457,12 +457,12 @@ export function UnmappedTree({
             </button>
             {createOnly && (
               <span className="shrink-0">
-                <Badge tone="accent">{t("Ordner wird erstellt")}</Badge>
+                <Badge tone="accent">{t("common.state.folderWillBeCreated")}</Badge>
               </span>
             )}
             {alreadyExists && (
               <span className="shrink-0">
-                <Badge tone="ok">{t("Ordner existiert bereits")}</Badge>
+                <Badge tone="ok">{t("common.state.folderExists")}</Badge>
               </span>
             )}
           </div>
@@ -471,7 +471,7 @@ export function UnmappedTree({
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim" title={dir.target}>
                 → {dir.target}
               </span>
-              <IconButton label={t("Zielordner ändern")} onClick={() => onEditDir(dir)}>
+              <IconButton label={t("common.action.changeTarget")} onClick={() => onEditDir(dir)}>
                 <Pencil size={12} />
               </IconButton>
             </div>

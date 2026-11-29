@@ -92,16 +92,19 @@ export function canonicalKey(key: string): string {
 }
 
 const labels: Record<string, string> = {
-  SPACE: "Leertaste", RETURN: "Enter", ESCAPE: "Esc", BACKSPACE: "Rücktaste", INS: "Einfg", DEL: "Entf", HOME: "Pos1",
-  END: "Ende", PAGEUP: "Bild ↑", PAGEDOWN: "Bild ↓", LEFTARROW: "←", RIGHTARROW: "→", UPARROW: "↑", DOWNARROW: "↓",
-  LEFTSHIFT: "Shift links", TAB: "Tab", CAPSLOCK: "Feststell", ZERO: "0", ONE: "1", TWO: "2", THREE: "3", FOUR: "4",
-  FIVE: "5", SIX: "6", SEVEN: "7", EIGHT: "8", NINE: "9", CONTROL: "Strg", SHIFT: "Shift", ALT: "Alt",
+  SPACE: "keys.space", RETURN: "keys.enter", ESCAPE: "keys.escape", BACKSPACE: "keys.backspace", INS: "keys.insert",
+  DEL: "keys.delete", HOME: "keys.home", END: "keys.end", PAGEUP: "keys.pageUp", PAGEDOWN: "keys.pageDown",
+  LEFTARROW: "keys.left", RIGHTARROW: "keys.right", UPARROW: "keys.up", DOWNARROW: "keys.down",
+  LEFTSHIFT: "keys.shiftLeft", TAB: "keys.tab", CAPSLOCK: "keys.capsLock", ZERO: "keys.digit.zero",
+  ONE: "keys.digit.one", TWO: "keys.digit.two", THREE: "keys.digit.three", FOUR: "keys.digit.four",
+  FIVE: "keys.digit.five", SIX: "keys.digit.six", SEVEN: "keys.digit.seven", EIGHT: "keys.digit.eight",
+  NINE: "keys.digit.nine", CONTROL: "keys.ctrl", SHIFT: "keys.shift", ALT: "keys.alt",
 };
 
 export function keyLabel(key: string): string {
   const c = canonicalKey(key);
   const num = /^NUM(ZERO|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE)$/.exec(c);
-  if (num) return `Num ${labels[num[1]]}`;
+  if (num) return t("keys.numpad", { key: t(labels[num[1]]) });
   return labels[c] ? t(labels[c]) : c.length <= 3 ? c : cap(key.replace(/_/g, " "));
 }
 

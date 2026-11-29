@@ -8,11 +8,11 @@ import type { GroupKind, ModOption, ModView, OptionGroup } from "../types";
 import { t } from "../i18n";
 
 const kindHint: Record<GroupKind, string> = {
-  exactlyOne: "Genau eine auswählen",
-  atMostOne: "Höchstens eine auswählen",
-  atLeastOne: "Mindestens eine auswählen",
-  any: "Beliebig viele auswählen",
-  all: "Alle werden installiert",
+  exactlyOne: "options.group.exactlyOne",
+  atMostOne: "options.group.atMostOne",
+  atLeastOne: "options.group.atLeastOne",
+  any: "options.group.any",
+  all: "options.group.all",
 };
 
 function initialSelection(mod: ModView) {
@@ -30,9 +30,9 @@ function initialSelection(mod: ModView) {
 }
 
 function groupError(g: OptionGroup, chosen: string[]) {
-  if (g.kind === "exactlyOne" && chosen.length !== 1) return t("Bitte genau eine Option wählen.");
-  if (g.kind === "atLeastOne" && chosen.length < 1) return t("Bitte mindestens eine Option wählen.");
-  if (g.kind === "atMostOne" && chosen.length > 1) return t("Höchstens eine Option erlaubt.");
+  if (g.kind === "exactlyOne" && chosen.length !== 1) return t("options.error.exactlyOne");
+  if (g.kind === "atLeastOne" && chosen.length < 1) return t("options.error.atLeastOne");
+  if (g.kind === "atMostOne" && chosen.length > 1) return t("options.error.atMostOne");
   return null;
 }
 
@@ -89,14 +89,14 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
 
   return (
     <Modal
-      title={<>{t("Optionen ·")} <span className="text-accent">{mod.name}</span></>}
+      title={<>{t("options.title")} <span className="text-accent">{mod.name}</span></>}
       onClose={onClose}
       width={hasImages ? "max-w-5xl" : "max-w-2xl"}
       footer={
         <>
           {errors.length > 0 && <span className="mr-auto self-center text-xs text-danger">{errors[0]}</span>}
           <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
-          <Button variant="primary" onClick={save} disabled={errors.length > 0}>{t("Übernehmen")}</Button>
+          <Button variant="primary" onClick={save} disabled={errors.length > 0}>{t("common.action.accept")}</Button>
         </>
       }
     >
@@ -104,9 +104,9 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
         <div className="space-y-6">
           <p className="text-[13px] leading-relaxed text-muted">
             {mod.layout.fomod
-              ? t("Diese Mod bringt einen Installer (FOMOD) mit. Wähle die gewünschten Komponenten.")
-              : t("S2MM hat in dieser Mod mehrere Varianten bzw. optionale Ordner erkannt.")}{" "}
-            {t("Du kannst die Auswahl jederzeit ändern – danach „Anwenden“ klicken.")}
+              ? t("options.hint.fomod")
+              : t("options.hint.variants")}{" "}
+            {t("options.hint.selection")}
           </p>
           {steps.map(([step, groups]) => (
             <div key={step} className="space-y-4">
