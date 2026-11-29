@@ -17,6 +17,10 @@ mod nexus;
 mod pak;
 mod persistence;
 mod plan;
+// Phase 1 foundation: the data types are exercised by tests and wired into the
+// launch/apply path in a later step.
+#[allow(dead_code)]
+mod staging;
 mod tweaks;
 mod ue4ss;
 mod util;
