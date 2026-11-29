@@ -252,23 +252,23 @@ export function formatDate(secs: number) {
 
 export function profileName(id?: string, name?: string) {
   if (id === "vanilla") return "Vanilla";
-  if (id === "default" && name === "Standard") return t("Standard");
+  if (id === "default" && name === "Standard") return t("common.label.default");
   return name ?? "";
 }
 
 export const platformLabel: Record<string, string> = {
-  steam: "Steam",
-  gamePass: "Game Pass / Xbox",
-  gog: "GOG",
-  epic: "Epic",
-  unknown: "Unbekannt",
+  steam: "platforms.steam",
+  gamePass: "platforms.gamePass",
+  gog: "platforms.gog",
+  epic: "platforms.epic",
+  unknown: "platforms.unknown",
 };
 
-/** Labels are German source strings – render them through t(). */
+/** Labels are translation keys – render them through t(). */
 export const kindLabel: Record<string, { label: string; title: string }> = {
-  pak: { label: "PAK", title: "Pak-Mod (~mods-Ordner)" },
-  zoneKit: { label: "Zone Kit", title: "Offizielles Mod-Format (Stalker2\\Mods)" },
-  ue4ss: { label: "UE4SS", title: "UE4SS-Lua-Mod" },
-  binary: { label: "DLL", title: "Dateien im Binaries-Ordner (z. B. Plugins, UE4SS)" },
-  gameFile: { label: "Datei", title: "Ersetzt Dateien im Spielordner" },
+  pak: { label: "kinds.pak.label", title: "kinds.pak.title" },
+  zoneKit: { label: "kinds.zoneKit.label", title: "kinds.zoneKit.title" },
+  ue4ss: { label: "kinds.ue4ss.label", title: "kinds.ue4ss.title" },
+  binary: { label: "kinds.binary.label", title: "kinds.binary.title" },
+  gameFile: { label: "kinds.gameFile.label", title: "kinds.gameFile.title" },
 };
