@@ -16,6 +16,26 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const RUN_STATE_VERSION: u32 = 1;
 
+/// Directories that are scanned for empty leftovers after a run.
+const CLEANUP_ROOTS: [&str; 3] = [
+    "Stalker2/Content/Paks/~mods",
+    "Stalker2/Mods",
+    "Stalker2/Binaries/Win64/ue4ss/Mods",
+];
+
+/// Structural roots that must never be removed, even when empty.
+const PROTECTED_DIRS: [&str; 9] = [
+    "Stalker2",
+    "Stalker2/Content",
+    "Stalker2/Content/Paks",
+    "Stalker2/Content/Paks/~mods",
+    "Stalker2/Mods",
+    "Stalker2/Binaries",
+    "Stalker2/Binaries/Win64",
+    "Stalker2/Binaries/Win64/ue4ss",
+    "Stalker2/Binaries/Win64/ue4ss/Mods",
+];
+
 #[derive(Clone, Debug)]
 pub struct StagingPaths {
     pub root: PathBuf,
@@ -523,7 +543,7 @@ impl Staging {
         let plan = recovery_plan_with_known_baseline(&manifest, &baseline, &current);
         let mut outcome = execute_plan(&plan, game_path, &self.overwrite)?;
         outcome.game_path = game_path.to_string_lossy().into_owned();
-        outcome.removed_dirs = cleanup_empty_dirs(game_path, &state.created_dirs);
+        outcome.removed_dirs = cleanup_empty_dirs(game_path, &state.created_dirs, &manifest);
         self.clear_run_state()?;
         Ok(outcome)
     }
@@ -752,12 +772,39 @@ fn unique_overwrite_path(overwrite: &Path, target: &str) -> Result<(PathBuf, boo
     ))
 }
 
-fn cleanup_empty_dirs(game_path: &Path, dirs: &[String]) -> usize {
-    let mut sorted: Vec<&String> = dirs.iter().collect();
+fn cleanup_empty_dirs(game_path: &Path, created: &[String], manifest: &Manifest) -> usize {
+    let mut candidates: BTreeSet<String> = created.iter().cloned().collect();
+    for file in &manifest.files {
+        let mut parent = Path::new(&file.target).parent();
+        while let Some(path) = parent {
+            if path.as_os_str().is_empty() {
+                break;
+            }
+            candidates.insert(path.to_string_lossy().replace('\\', "/"));
+            parent = path.parent();
+        }
+    }
+    for root in CLEANUP_ROOTS {
+        let path = join_rel(game_path, root);
+        if !path.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&path).min_depth(1).into_iter().flatten() {
+            if entry.file_type().is_dir() {
+                candidates.insert(rel_path(game_path, entry.path()));
+            }
+        }
+    }
+
+    let protected: BTreeSet<String> = PROTECTED_DIRS.iter().map(|dir| dir.to_lowercase()).collect();
+    let mut sorted: Vec<String> = candidates.into_iter().collect();
     sorted.sort_by_key(|dir| std::cmp::Reverse(dir.matches('/').count()));
     let mut removed = 0;
     for rel in sorted {
-        let Ok(path) = safe_game_path(game_path, rel) else { continue };
+        if protected.contains(&rel.to_lowercase()) {
+            continue;
+        }
+        let Ok(path) = safe_game_path(game_path, &rel) else { continue };
         if path.is_dir() && std::fs::remove_dir(&path).is_ok() {
             removed += 1;
         }
@@ -796,6 +843,7 @@ mod tests {
     use crate::layout::TargetKind;
     use crate::model::DeployedFile;
     use crate::plan::PlannedFile;
+    use crate::staging::manifest::ManifestEntry;
 
     struct Fixture {
         root: PathBuf,
@@ -1113,6 +1161,47 @@ mod tests {
         assert!(f.game.join("Stalker2/Crashes/crash.dmp").is_file());
         assert!(f.game.join("foo.log").is_file());
         assert!(f.game.join("bar.dmp").is_file());
+    }
+
+    #[test]
+    fn cleanup_removes_empty_mod_dirs_but_not_protected_roots() {
+        let f = fixture("cleanup-roots");
+        let wrapper = f.game.join("Stalker2/Content/Paks/~mods/Wrapper/Sub");
+        let feature = f.game.join("Stalker2/Mods/Feature/Content/Paks/Windows");
+        let lua = f.game.join("Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Sub");
+        let kept = f.game.join("Stalker2/Content/Paks/~mods/Kept");
+        std::fs::create_dir_all(&wrapper).unwrap();
+        std::fs::create_dir_all(&feature).unwrap();
+        std::fs::create_dir_all(&lua).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("user.txt"), b"keep").unwrap();
+
+        let entry = |target: &str| ManifestEntry {
+            target: target.into(),
+            mod_id: "m".into(),
+            size: 0,
+            mtime: 0,
+            hash: None,
+            backup: None,
+        };
+        let manifest = Manifest {
+            files: vec![
+                entry("Stalker2/Content/Paks/~mods/Wrapper/Sub/a.pak"),
+                entry("Stalker2/Mods/Feature/Content/Paks/Windows/b.pak"),
+                entry("Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Sub/c.pak"),
+                entry("Stalker2/Content/Paks/~mods/Kept/Keep.pak"),
+            ],
+            ..Manifest::default()
+        };
+        let removed = cleanup_empty_dirs(&f.game, &[], &manifest);
+        assert!(removed > 0);
+        assert!(!f.game.join("Stalker2/Content/Paks/~mods/Wrapper").exists());
+        assert!(!f.game.join("Stalker2/Mods/Feature").exists());
+        assert!(!f.game.join("Stalker2/Binaries/Win64/ue4ss/Mods/Lua").exists());
+        assert!(f.game.join("Stalker2/Content/Paks/~mods").is_dir());
+        assert!(f.game.join("Stalker2/Mods").is_dir());
+        assert!(f.game.join("Stalker2/Binaries/Win64/ue4ss/Mods").is_dir());
+        assert!(kept.join("user.txt").is_file());
     }
 
     #[test]
