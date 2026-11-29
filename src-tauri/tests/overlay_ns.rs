@@ -1,0 +1,131 @@
+//! Integration checks for the P3 overlay namespace helper.
+//!
+//! They spawn the real `stalker2mm` binary (`overlay-exec`) so `unshare` runs
+//! in a fresh single-threaded process, exactly like in the application. Hosts
+//! with unprivileged user namespaces disabled skip instead of failing.
+
+#![cfg(target_os = "linux")]
+
+use stalker2mm_lib::overlay::ns;
+use stalker2mm_lib::overlay::{make_work, ExecSpec};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_stalker2mm");
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("s2mm-ns-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn remove_root(root: &Path) -> bool {
+    stalker2mm_lib::overlay::remove_work(root)
+}
+
+fn helper(spec: &ExecSpec) -> Command {
+    ns::command_with(Path::new(BIN), spec).unwrap()
+}
+
+#[test]
+fn overlay_is_private_and_writes_go_to_upper() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("run");
+    let game = root.join("game");
+    let mods = root.join("mods");
+    let layer = mods.join("001-low");
+    let upper = root.join("overwrite");
+    write(&game.join("Stalker2/Content/Paks/base.pak"), "base");
+    write(&game.join("Stalker2/Content/Paks/~mods/vanilla.pak"), "vanilla");
+    write(&layer.join("Stalker2/Content/Paks/~mods/mod.pak"), "mod");
+    write(&layer.join("Stalker2/Config/engine.ini"), "from-mod");
+    fs::create_dir_all(&upper).unwrap();
+    let data = root.join("data");
+    let work = make_work(&data, "test").unwrap();
+
+    let spec = ExecSpec {
+        game: game.to_string_lossy().into_owned(),
+        upper: upper.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: vec![layer.to_string_lossy().into_owned()],
+        cwd: game.to_string_lossy().into_owned(),
+        argv: vec![
+            "sh".into(),
+            "-c".into(),
+            "cat Stalker2/Config/engine.ini > merged.txt; \
+             cat Stalker2/Content/Paks/~mods/mod.pak Stalker2/Content/Paks/~mods/vanilla.pak >> merged.txt; \
+             printf changed > Stalker2/Content/Paks/base.pak; \
+             printf new > created.txt"
+                .into(),
+        ],
+    };
+
+    let output = helper(&spec).output().unwrap();
+    assert!(
+        output.status.success(),
+        "helper failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let merged = fs::read_to_string(upper.join("merged.txt")).unwrap();
+    assert_eq!(merged, "from-modmodvanilla");
+    assert_eq!(fs::read_to_string(upper.join("created.txt")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(upper.join("Stalker2/Content/Paks/base.pak")).unwrap(), "changed");
+
+    // The real game folder must be exactly as before.
+    assert_eq!(fs::read_to_string(game.join("Stalker2/Content/Paks/base.pak")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(game.join("Stalker2/Content/Paks/~mods/vanilla.pak")).unwrap(), "vanilla");
+    assert!(!game.join("merged.txt").exists());
+    assert!(!game.join("created.txt").exists());
+
+    assert!(remove_root(&root), "cleanup failed for {}", root.display());
+}
+
+#[test]
+fn overlays_of_separate_processes_are_isolated() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("isolate");
+    let game = root.join("game");
+    write(&game.join("file.txt"), "base");
+    let data = root.join("data");
+
+    let mut runs = Vec::new();
+    for index in 0..2 {
+        let upper = root.join(format!("upper-{index}"));
+        fs::create_dir_all(&upper).unwrap();
+        let work = make_work(&data, "iso").unwrap();
+        let spec = ExecSpec {
+            game: game.to_string_lossy().into_owned(),
+            upper: upper.to_string_lossy().into_owned(),
+            work: work.to_string_lossy().into_owned(),
+            layers: vec![],
+            cwd: game.to_string_lossy().into_owned(),
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                format!("sleep 0.2; printf run-{index} > file.txt; sleep 0.2"),
+            ],
+        };
+        let child = helper(&spec).spawn().unwrap();
+        runs.push((index, upper, child));
+    }
+    for (index, upper, mut child) in runs {
+        assert!(child.wait().unwrap().success(), "overlay helper failed");
+        assert_eq!(fs::read_to_string(upper.join("file.txt")).unwrap(), format!("run-{index}"));
+        assert_eq!(fs::read_to_string(game.join("file.txt")).unwrap(), "base");
+    }
+    assert!(remove_root(&root), "cleanup failed for {}", root.display());
+}

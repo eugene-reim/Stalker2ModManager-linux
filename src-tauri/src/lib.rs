@@ -13,6 +13,7 @@ mod layout;
 mod lutris;
 mod model;
 mod nexus;
+pub mod overlay;
 mod pak;
 mod persistence;
 mod plan;
@@ -3141,7 +3142,7 @@ fn load_headless_core() -> Result<Core> {
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "overlay" | "help" | "--help" | "-h")
     )
 }
 
@@ -3165,6 +3166,8 @@ fn cli_usage() {
            s2mm mod list\n\
            s2mm mod enable <mod-id>\n\
            s2mm mod disable <mod-id>\n\
+           s2mm overlay farm [--json]\n\
+           s2mm overlay run -- <command> [args...]\n\
          \n\
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
@@ -3579,6 +3582,58 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown mod command: {sub}"),
             }
         }
+        "overlay" => {
+            let game = core.require_game()?;
+            let library = core.mods_dir();
+            let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
+            let specs = overlay::specs_from_plan(&plan, &core.db);
+            let layers = overlay::build_layers(&specs, &overlay::layers_root(&core.paths.data))?;
+            let sub = args.get(1).map(String::as_str).unwrap_or("farm");
+            match sub {
+                "farm" => {
+                    let value = serde_json::json!({
+                        "game": game.path,
+                        "upper": core.paths.overwrite,
+                        "layers": layers,
+                    });
+                    json_or(json, value, || {
+                        print!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                    });
+                }
+                "run" => {
+                    let argv: Vec<String> = match args.iter().position(|arg| arg == "--") {
+                        Some(index) => args[index + 1..].to_vec(),
+                        None => bail!("usage: s2mm overlay run -- <command> [args...]"),
+                    };
+                    if argv.is_empty() {
+                        bail!("usage: s2mm overlay run -- <command> [args...]");
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    bail!("overlay is only supported on Linux");
+                    #[cfg(target_os = "linux")]
+                    {
+                        std::fs::create_dir_all(&core.paths.overwrite)?;
+                        overlay::reap_work(&core.paths.data, None);
+                        let work = overlay::make_work(&core.paths.data, "cli")?;
+                        let spec = overlay::ExecSpec {
+                            game: game.path.clone(),
+                            upper: core.paths.overwrite.to_string_lossy().into_owned(),
+                            work: work.to_string_lossy().into_owned(),
+                            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+                            cwd: game.path.clone(),
+                            argv,
+                        };
+                        println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                        let status = overlay::ns::execute(&spec)?;
+                        overlay::remove_work(&work);
+                        if !status.success() {
+                            bail!("command exited with {status}");
+                        }
+                    }
+                }
+                _ => bail!("usage: s2mm overlay farm|run"),
+            }
+        }
         _ => cli_usage(),
     }
     Ok(())
@@ -3586,6 +3641,14 @@ pub fn run_cli() -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if overlay::ns::is_exec_invocation() {
+        if let Err(error) = overlay::ns::exec_from_env() {
+            eprintln!("overlay exec: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
