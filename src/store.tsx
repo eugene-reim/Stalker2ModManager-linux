@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getLang, resolveLang, setLang, type Lang } from "./i18n";
 import type { AppState, Download } from "./types";
 
-export type Page = "mods" | "conflicts" | "overwrite" | "tweaks" | "keybinds" | "mcm" | "livemap" | "tools" | "downloads" | "settings";
+export type Page = "mods" | "conflicts" | "overwrite" | "tweaks" | "keybinds" | "mcm" | "tools" | "downloads" | "settings";
 export type ModTab = "overview" | "files" | "config";
 export type ToastKind = "info" | "success" | "error";
 

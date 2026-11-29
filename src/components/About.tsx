@@ -10,7 +10,6 @@ export const REPO_URL = "https://github.com/eugene-reim/Stalker2ModManager-linux
 
 /** People and projects S2MM builds on. Names are not translated. */
 const CREDITS: { name: string; url: string; what: MessageKey }[] = [
-  { name: "joric – Stalker 2 interactive map", url: "https://github.com/joric/stalker", what: "about.credits.map" },
   { name: "UE4SS (RE-UE4SS)", url: "https://github.com/UE4SS-RE/RE-UE4SS", what: "about.credits.ue4ss" },
   {
     name: "Mod Configuration Menu (MCM)",

@@ -27,7 +27,6 @@ import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel, profileName } f
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { AutosortDialog } from "./AutosortDialog";
-import { Ue4ssSignatureWarning } from "../components/Ue4ssSignatureWarning";
 import { t, tp, type MessageKey } from "../i18n";
 
 type Filter = "all" | "enabled" | "disabled" | "updates" | "issues";
@@ -498,7 +497,6 @@ export function ModsPage() {
             {t("mods.banner.vanilla")}
           </Banner>
         )}
-        <Ue4ssSignatureWarning className="mx-5 mb-3" />
         {state.gameUpdated && <Banner tone="info">{t("mods.banner.gameUpdated")}</Banner>}
         {s2mmMod && mcmMod && (
           <Banner
