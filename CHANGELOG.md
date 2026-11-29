@@ -2,6 +2,20 @@
 
 All notable changes to the Linux build of S2MM.
 
+## [0.3.1] — 2026-11-29
+
+### Changed
+
+- Runtime changes to mod-owned configs (`.ini`, `.cfg`, `.json`, `.yaml`,
+  `.yml`, `.xml`, `.txt`) are now written back into the owning mod's library,
+  like MO2, instead of staying in Overwrite. This includes UE4SS framework
+  configs such as `UE4SS-settings.ini`, `VTableLayout.ini` and `mods.txt`.
+  Updating or reinstalling the mod resets them.
+- New files and changes to vanilla game files still go to Overwrite. Logs
+  stay in the game folder.
+- Overwrite no longer accumulates mod configs, so it remains reserved for
+  generated output and unowned files.
+
 ## [0.3.0] — 2026-11-29
 
 ### Added
