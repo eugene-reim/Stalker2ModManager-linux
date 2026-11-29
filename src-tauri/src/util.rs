@@ -48,6 +48,29 @@ pub fn version_is_newer(latest: &str, current: &str) -> bool {
     compare_versions(latest, current) == Ordering::Greater
 }
 
+/// Runtime changes to files with these extensions are written back into the
+/// owning mod's library instead of staying in Overwrite.
+pub const CONFIG_EXTS: [&str; 7] = ["ini", "cfg", "json", "yaml", "yml", "xml", "txt"];
+
+/// Atomically replaces `destination` with `source` (temp file in the same
+/// directory, then rename).
+pub fn copy_atomic(source: &Path, destination: &Path) -> Result<()> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("destination has no parent: {}", destination.display()))?;
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".s2mm-config-{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(error) = std::fs::copy(source, &temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    if let Err(error) = std::fs::rename(&temp, destination) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub fn slugify(s: &str, max: usize) -> String {
     let mut out = String::new();
     let mut dash = false;

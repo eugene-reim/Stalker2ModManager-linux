@@ -3168,6 +3168,8 @@ fn cli_usage() {
            s2mm mod disable <mod-id>\n\
            s2mm overlay farm [--json]\n\
            s2mm overlay run -- <command> [args...]\n\
+           s2mm overlay session [--json]\n\
+           s2mm overlay finish [--json]\n\
          \n\
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
@@ -3623,15 +3625,50 @@ pub fn run_cli() -> Result<()> {
                             cwd: game.path.clone(),
                             argv,
                         };
+                        let session = overlay::session::OverlaySession {
+                            game: spec.game.clone(),
+                            upper: spec.upper.clone(),
+                            work: spec.work.clone(),
+                            layers: spec.layers.clone(),
+                            started_at: now(),
+                            origins: overlay::session::origins_from_plan(&plan),
+                            upper_before: overlay::session::upper_files(Path::new(&spec.upper)),
+                        };
+                        session.save(&core.paths.data)?;
                         println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
                         let status = overlay::ns::execute(&spec)?;
-                        overlay::remove_work(&work);
+                        println!("overlay session saved; run `s2mm overlay finish` to write configs back");
                         if !status.success() {
                             bail!("command exited with {status}");
                         }
                     }
                 }
-                _ => bail!("usage: s2mm overlay farm|run"),
+                "session" => {
+                    match overlay::session::OverlaySession::load(&core.paths.data)? {
+                        Some(session) => {
+                            let value = serde_json::to_value(&session)?;
+                            json_or(json, value, || {
+                                println!("game:    {}", session.game);
+                                println!("upper:   {}", session.upper);
+                                println!("work:    {}", session.work);
+                                println!("layers:  {}", session.layers.len());
+                                println!("origins: {}", session.origins.len());
+                                println!("started: {}", session.started_at);
+                            });
+                        }
+                        None => println!("no overlay session"),
+                    }
+                }
+                "finish" => {
+                    let report = overlay::session::finish(&core.paths.data, &core.paths.overwrite)?;
+                    let value = serde_json::to_value(&report)?;
+                    json_or(json, value, || {
+                        println!("captured: {}", report.captured);
+                        println!("kept:     {}", report.kept);
+                        println!("removed:  {}", report.removed);
+                    });
+                }
+                _ => bail!("usage: s2mm overlay farm|run|session|finish"),
             }
         }
         _ => cli_usage(),

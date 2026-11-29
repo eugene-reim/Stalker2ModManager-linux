@@ -10,6 +10,11 @@ All notable changes to the Linux build of S2MM.
   hardlink layer from the resolved plan and `s2mm overlay run -- <cmd>` runs a
   command with the game folder overlaid in a private user+mount namespace
   (Overwrite is the writable upper layer). The real game folder is untouched.
+- Overlay sessions: `s2mm overlay session` shows the active run and
+  `s2mm overlay finish` writes changed mod-owned configs back into the mod
+  library, removes them from Overwrite, prunes empty copy-up folders and
+  clears the work directory. Files that were already in Overwrite before the
+  run stay there and keep winning over the mod.
 - Right-click context menu on mod rows, MO2-style: open, enable/disable,
   install options, files/exclusions, configs, load-order moves, per-mod update
   check and Nexus update, reinstall from archive or download, open mod folder
