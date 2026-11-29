@@ -63,7 +63,7 @@ export function KeyCapture({
       width="max-w-md"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>{t("Abbrechen")}</Button>
+          <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
           <Button variant="primary" disabled={!picked} onClick={() => picked && onDone(picked.key, picked.mods)}>{t("Übernehmen")}</Button>
         </>
       }

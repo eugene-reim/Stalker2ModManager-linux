@@ -4,7 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { locale, t } from "../i18n";
 
 export function confirmDialog(message: string, okLabel?: string) {
-  return ask(message, { title: "S2MM", kind: "warning", okLabel: okLabel ?? t("Ja"), cancelLabel: t("Abbrechen") });
+  return ask(message, { title: "S2MM", kind: "warning", okLabel: okLabel ?? t("common.action.yes"), cancelLabel: t("common.action.cancel") });
 }
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
@@ -194,7 +194,7 @@ export function Modal({
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <h2 className="font-display text-xl font-semibold tracking-wide">{title}</h2>
-          <IconButton label={t("Schließen")} onClick={onClose}>
+          <IconButton label={t("common.action.close")} onClick={onClose}>
             <X size={18} />
           </IconButton>
         </div>

@@ -39,7 +39,7 @@ export function AutosortDialog({ onClose }: { onClose: () => void }) {
           <span className="mr-auto self-center text-xs text-muted">
             {entries ? (changed ? t("{n} Mod(s) werden verschoben", { n: changed }) : t("Die Reihenfolge ist bereits optimal")) : ""}
           </span>
-          <Button variant="ghost" onClick={onClose}>{t("Abbrechen")}</Button>
+          <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
           <Button variant="primary" icon={<Wand2 size={15} />} disabled={!changed} onClick={accept}>
             {t("Übernehmen")}
           </Button>

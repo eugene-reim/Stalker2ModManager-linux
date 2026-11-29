@@ -95,7 +95,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
       footer={
         <>
           {errors.length > 0 && <span className="mr-auto self-center text-xs text-danger">{errors[0]}</span>}
-          <Button variant="ghost" onClick={onClose}>{t("Abbrechen")}</Button>
+          <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
           <Button variant="primary" onClick={save} disabled={errors.length > 0}>{t("Übernehmen")}</Button>
         </>
       }

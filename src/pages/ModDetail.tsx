@@ -109,7 +109,7 @@ function Overview({ mod }: { mod: ModView }) {
           "„{name}“ aus S2MM entfernen? Die Dateien der Mod werden gelöscht. Klicke danach auf „Anwenden“, um sie auch aus dem Spiel zu entfernen.",
           { name: mod.name },
         ),
-        t("Entfernen"),
+        t("common.action.remove"),
       ))
     )
       return;
@@ -173,7 +173,7 @@ function Overview({ mod }: { mod: ModView }) {
               <ExternalLink size={15} />
             </IconButton>
           )}
-          <IconButton label={t("Bearbeiten")} onClick={() => setEditing(true)}>
+          <IconButton label={t("common.action.edit")} onClick={() => setEditing(true)}>
             <Pencil size={15} />
           </IconButton>
         </div>
@@ -197,7 +197,7 @@ function Overview({ mod }: { mod: ModView }) {
               );
             }}
           >
-            {t("Aktualisieren")}
+            {t("common.action.refresh")}
           </Button>
         </div>
       )}
@@ -336,7 +336,7 @@ function Overview({ mod }: { mod: ModView }) {
           </Button>
         )}
         <Button size="sm" variant="danger" icon={<Trash2 size={14} />} onClick={remove} className="ml-auto shrink-0">
-          {t("Entfernen")}
+          {t("common.action.remove")}
         </Button>
       </div>
 
@@ -374,10 +374,10 @@ function EditDialog({ mod, onClose }: { mod: ModView; onClose: () => void }) {
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            {t("Abbrechen")}
+            {t("common.action.cancel")}
           </Button>
           <Button variant="primary" onClick={save}>
-            {t("Speichern")}
+            {t("common.action.save")}
           </Button>
         </>
       }
@@ -630,7 +630,7 @@ function Files({ mod }: { mod: ModView }) {
           footer={
             <>
               <Button variant="ghost" onClick={() => setTargetEditor(null)}>
-                {t("Abbrechen")}
+                {t("common.action.cancel")}
               </Button>
               <Button
                 variant="primary"
@@ -644,7 +644,7 @@ function Files({ mod }: { mod: ModView }) {
                   void saveForced();
                 }}
               >
-                {t("Speichern")}
+                {t("common.action.save")}
               </Button>
             </>
           }
@@ -810,7 +810,7 @@ function Config({ mod }: { mod: ModView }) {
                 }
               }}
             >
-              {t("Speichern")}
+              {t("common.action.save")}
             </Button>
           </div>
         </>

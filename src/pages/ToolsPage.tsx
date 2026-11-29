@@ -19,7 +19,7 @@ export function ToolsPage() {
   const launch = (tool: Tool) => run(() => api.launchTool(tool.id), { success: t("Tool gestartet: {name}", { name: tool.name }) });
 
   const remove = async (tool: Tool) => {
-    if (!(await confirmDialog(t("„{name}“ entfernen?", { name: tool.name }), t("Entfernen")))) return;
+    if (!(await confirmDialog(t("„{name}“ entfernen?", { name: tool.name }), t("common.action.remove")))) return;
     const s = await run(() => api.removeTool(tool.id));
     if (s) setState(s);
   };
@@ -98,10 +98,10 @@ export function ToolsPage() {
                 <Button size="sm" icon={<Play size={14} />} onClick={() => launch(tool)}>
                   {t("Ausführen")}
                 </Button>
-                <IconButton label={t("Bearbeiten")} onClick={() => setDraft(tool)}>
+                <IconButton label={t("common.action.edit")} onClick={() => setDraft(tool)}>
                   <Pencil size={15} />
                 </IconButton>
-                <IconButton label={t("Entfernen")} onClick={() => remove(tool)}>
+                <IconButton label={t("common.action.remove")} onClick={() => remove(tool)}>
                   <Trash2 size={15} />
                 </IconButton>
               </div>
@@ -117,10 +117,10 @@ export function ToolsPage() {
             footer={
               <>
                 <Button variant="ghost" onClick={() => setDraft(null)}>
-                  {t("Abbrechen")}
+                  {t("common.action.cancel")}
                 </Button>
                 <Button variant="primary" onClick={save} disabled={!draft.path.trim()}>
-                  {t("Speichern")}
+                  {t("common.action.save")}
                 </Button>
               </>
             }

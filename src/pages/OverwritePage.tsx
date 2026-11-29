@@ -65,7 +65,7 @@ export function OverwritePage() {
           <div className="flex gap-2">
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Name des neuen Mods")} />
             <Button variant="primary" disabled={!name.trim() || files.length === 0} onClick={createMod}>
-              {t("Erstellen")}
+              {t("common.action.create")}
             </Button>
           </div>
         </div>

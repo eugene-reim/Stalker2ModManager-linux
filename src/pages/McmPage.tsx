@@ -257,7 +257,7 @@ export function McmPage() {
                 {t("Verwerfen")}
               </Button>
               <Button variant="primary" icon={<Save size={16} />} disabled={!dirty} onClick={save}>
-                {t("Speichern")}
+                {t("common.action.save")}
               </Button>
             </div>
           </>

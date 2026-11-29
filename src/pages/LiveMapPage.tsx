@@ -124,7 +124,7 @@ export function LiveMapPage() {
                   const s = await run(() => api.livemapInstallMod(), { success: t("Live-Map-Mod hinzugefügt.") });
                   if (s) setState(s);
                 }}>
-                  {t("Hinzufügen")}
+                  {t("common.action.add")}
                 </Button>
               )
             }
@@ -134,7 +134,7 @@ export function LiveMapPage() {
           <Step
             done={applied}
             title={t("Im Spiel anwenden")}
-            action={state.pending && <Button size="sm" variant="primary" icon={<Upload size={14} />} onClick={apply}>{t("Anwenden")}</Button>}
+            action={state.pending && <Button size="sm" variant="primary" icon={<Upload size={14} />} onClick={apply}>{t("common.action.apply")}</Button>}
           >
             {t("Danach Stalker 2 (neu) starten.")}
           </Step>

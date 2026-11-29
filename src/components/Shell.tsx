@@ -208,7 +208,7 @@ function ProfileMenu() {
                 if (
                   !(await confirmDialog(
                     t("Profil „{name}“ löschen? Die Mods selbst bleiben erhalten.", { name: profileName(active?.id, active?.name) }),
-                    t("Löschen"),
+                    t("common.action.delete"),
                   ))
                 )
                   return;
@@ -229,10 +229,10 @@ function ProfileMenu() {
           footer={
             <>
               <Button variant="ghost" onClick={() => setDialog(null)}>
-                {t("Abbrechen")}
+                {t("common.action.cancel")}
               </Button>
               <Button variant="primary" onClick={submit} disabled={!name.trim()}>
-                {dialog === "new" ? t("Anlegen") : t("Speichern")}
+                {dialog === "new" ? t("Anlegen") : t("common.action.save")}
               </Button>
             </>
           }
@@ -344,7 +344,7 @@ export function TopBar() {
           </span>
         )}
         <Button variant={state.pending ? "primary" : "secondary"} icon={<Upload size={16} />} onClick={apply} disabled={!game?.valid}>
-          {t("Anwenden")}
+          {t("common.action.apply")}
         </Button>
         <Button variant={state.pending ? "secondary" : "primary"} icon={<Play size={16} />} onClick={launch} disabled={!game?.valid}>
           {t("Spiel starten")}
@@ -370,7 +370,7 @@ export function Toasts() {
         >
           <span className="mt-0.5">{icon[item.kind]}</span>
           <p className="flex-1 whitespace-pre-line text-sm leading-snug">{item.message}</p>
-          <button aria-label={t("Schließen")} onClick={() => dismissToast(item.id)} className="text-dim hover:text-text">
+          <button aria-label={t("common.action.close")} onClick={() => dismissToast(item.id)} className="text-dim hover:text-text">
             <X size={15} />
           </button>
         </div>

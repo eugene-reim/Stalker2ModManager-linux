@@ -145,7 +145,7 @@ export function TweaksPage() {
           {!tw.engineIniExists && <Badge tone="accent">{t("Engine.ini wird neu angelegt")}</Badge>}
           {tw.readOnly && <Badge tone="info">{t("schreibgeschützt")}</Badge>}
           <Button size="sm" variant="ghost" icon={<FolderOpen size={14} />} onClick={() => run(() => api.openLocation("config"))}>
-            {t("Öffnen")}
+            {t("common.action.open")}
           </Button>
           <Button
             size="sm"
@@ -269,7 +269,7 @@ export function TweaksPage() {
             title={t("Engine.ini importieren")}
             width="max-w-lg"
             onClose={() => setImporting(false)}
-            footer={<Button variant="ghost" onClick={() => setImporting(false)}>{t("Abbrechen")}</Button>}
+            footer={<Button variant="ghost" onClick={() => setImporting(false)}>{t("common.action.cancel")}</Button>}
           >
             <p className="text-[13px] leading-relaxed text-muted">
               {t("Wähle eine .ini-Datei, z. B. aus einem Tweak-Guide oder einen früheren Export. Vor der ersten Änderung wird die aktuelle Engine.ini gesichert.")}

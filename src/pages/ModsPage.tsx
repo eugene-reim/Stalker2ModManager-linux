@@ -146,7 +146,7 @@ function ModRow({
         </button>
       )}
       <span className="w-7 text-right font-mono text-xs text-dim">{String(mod.priority).padStart(2, "0")}</span>
-      <Toggle checked={mod.enabled} label={mod.enabled ? t("Deaktivieren") : t("Aktivieren")} onChange={(v) => toggleMods([mod.id], v)} />
+      <Toggle checked={mod.enabled} label={mod.enabled ? t("common.action.disable") : t("common.action.enable")} onChange={(v) => toggleMods([mod.id], v)} />
       <ModThumb mod={mod} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -361,7 +361,7 @@ export function ModsPage() {
         "„{n}“ ausgewählte Mods aus S2MM entfernen? Die Dateien der Mods werden gelöscht. Klicke danach auf „Anwenden“, um sie auch aus dem Spiel zu entfernen.",
         { n: ids.length },
       ),
-      t("Entfernen"),
+      t("common.action.remove"),
     );
     if (!ok) return;
     const next = await run(() => api.removeMods(ids), {
@@ -440,7 +440,7 @@ export function ModsPage() {
               }
             }}
           >
-            {selecting ? t("Fertig") : t("Auswählen")}
+            {selecting ? t("common.action.done") : t("Auswählen")}
           </Button>
           <div className="relative ml-auto w-64">
             <Search size={15} className="pointer-events-none absolute left-3 top-2.5 text-dim" />
@@ -495,7 +495,7 @@ export function ModsPage() {
                 {t("Ausgewählte entfernen")}
               </Button>
               <Button size="sm" variant="ghost" onClick={exitSelecting}>
-                {t("Fertig")}
+                {t("common.action.done")}
               </Button>
             </div>
           </div>

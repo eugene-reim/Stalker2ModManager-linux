@@ -343,7 +343,7 @@ export function SettingsPage() {
                   if (next) setState(next);
                 }}
               >
-                {state.tools.ue4ss.modId ? t("Aktualisieren") : t("Installieren")}
+                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("Installieren")}
               </Button>
               <Button
                 size="sm"
@@ -454,7 +454,7 @@ export function SettingsPage() {
 
         <Section title={t("Daten")}>
           <Row label={t("Datenordner")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
-            <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>{t("Öffnen")}</Button>
+            <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>{t("common.action.open")}</Button>
           </Row>
           <Row
             label={t("Mod-Speicher")}
@@ -467,7 +467,7 @@ export function SettingsPage() {
           >
             <div className="flex items-center gap-2">
               <Button icon={<FolderSearch size={15} />} onClick={changeLibrary}>{t("Ändern")}</Button>
-              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>{t("Öffnen")}</Button>
+              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>{t("common.action.open")}</Button>
               {customLibrary && <Button variant="ghost" onClick={resetLibrary}>{t("Standard")}</Button>}
             </div>
           </Row>

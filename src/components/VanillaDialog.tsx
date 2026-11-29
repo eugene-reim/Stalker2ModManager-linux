@@ -38,7 +38,7 @@ export function VanillaDialog({ welcome = false, onClose }: { welcome?: boolean;
 
   if (report) {
     return (
-      <Modal title={t("Vanilla hergestellt")} onClose={onClose} width="max-w-lg" footer={<Button variant="primary" onClick={onClose}>{t("Fertig")}</Button>}>
+      <Modal title={t("Vanilla hergestellt")} onClose={onClose} width="max-w-lg" footer={<Button variant="primary" onClick={onClose}>{t("common.action.done")}</Button>}>
         <div className="flex items-start gap-3">
           <ShieldCheck size={22} className="mt-0.5 shrink-0 text-ok" />
           <div className="space-y-2 text-[13px] leading-relaxed">
@@ -53,7 +53,7 @@ export function VanillaDialog({ welcome = false, onClose }: { welcome?: boolean;
               <p className="text-muted">
                 {t("Nichts wurde gelöscht – alles liegt in einem Sicherungsordner.")}{" "}
                 <button className="inline-flex items-center gap-1 text-accent hover:underline" onClick={() => run(() => api.openFolder(report.quarantine!))}>
-                  <FolderOpen size={13} /> {t("Öffnen")}
+                  <FolderOpen size={13} /> {t("common.action.open")}
                 </button>
               </p>
             )}
@@ -71,7 +71,7 @@ export function VanillaDialog({ welcome = false, onClose }: { welcome?: boolean;
       width="max-w-lg"
       footer={
         <>
-          <Button variant="ghost" onClick={skip}>{welcome ? t("Überspringen") : t("Abbrechen")}</Button>
+          <Button variant="ghost" onClick={skip}>{welcome ? t("Überspringen") : t("common.action.cancel")}</Button>
           <Button variant="primary" icon={<ShieldCheck size={16} />} onClick={restore}>
             {t("Vanilla wiederherstellen")}
           </Button>
