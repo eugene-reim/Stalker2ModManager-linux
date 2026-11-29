@@ -42,6 +42,15 @@ fn run_state_version() -> u32 {
     RUN_STATE_VERSION
 }
 
+/// What an S2MM-owned staging run launched.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RunKind {
+    #[default]
+    Game,
+    Tool,
+}
+
 /// A deployment session that has been started but not finished.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +65,18 @@ pub struct RunState {
     /// Game-relative folders that did not exist before the deployment and may be
     /// removed again when they are empty.
     pub created_dirs: Vec<String>,
+    /// Game or external tool. Older run files default to a game run.
+    #[serde(default)]
+    pub kind: RunKind,
+    #[serde(default)]
+    pub tool_id: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    /// Process id (game process is discovered by exe; tool is the group leader).
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub process_started_at: u64,
 }
 
 impl Default for RunState {
@@ -68,6 +89,11 @@ impl Default for RunState {
             baseline_files: 0,
             manifest_files: 0,
             created_dirs: Vec::new(),
+            kind: RunKind::Game,
+            tool_id: None,
+            tool_name: None,
+            pid: None,
+            process_started_at: 0,
         }
     }
 }
@@ -165,6 +191,49 @@ pub struct StagingStatus {
     pub baseline_files: usize,
 }
 
+/// UI-facing run state. Only `Owned` may be stopped by S2MM.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RunView {
+    None,
+    Owned {
+        label: String,
+        started_at: u64,
+        owned: bool,
+        run_kind: RunKind,
+        tool_id: Option<String>,
+        pid: Option<u32>,
+        alive: bool,
+    },
+    External {
+        label: String,
+    },
+}
+
+/// Classifies a persisted run plus current process liveness for the top bar.
+pub fn classify_run(state: Option<&RunState>, game_running: bool, tool_alive: bool) -> RunView {
+    let Some(state) = state else {
+        return if game_running {
+            RunView::External { label: "Stalker 2".into() }
+        } else {
+            RunView::None
+        };
+    };
+    let (label, alive) = match state.kind {
+        RunKind::Game => ("Stalker 2".to_string(), game_running),
+        RunKind::Tool => (state.tool_name.clone().unwrap_or_else(|| "Tool".into()), tool_alive),
+    };
+    RunView::Owned {
+        label,
+        started_at: if state.process_started_at > 0 { state.process_started_at } else { state.started_at },
+        owned: true,
+        run_kind: state.kind,
+        tool_id: state.tool_id.clone(),
+        pid: state.pid,
+        alive,
+    }
+}
+
 /// Context for one S2MM data directory/Overwrite layer.
 pub struct Staging {
     pub paths: StagingPaths,
@@ -258,6 +327,11 @@ impl Staging {
                 baseline_files: baseline.files.len(),
                 manifest_files: manifest.files.len(),
                 created_dirs: created_dirs(game_path, plan, deployment),
+                kind: RunKind::Game,
+                tool_id: None,
+                tool_name: None,
+                pid: None,
+                process_started_at: 0,
             };
             write_json(&self.paths.baseline, &baseline)?;
             manifest.save(&self.paths.manifest)?;
@@ -315,6 +389,9 @@ impl Staging {
         deployment: &Deployment,
         is_game_running: impl Fn() -> bool,
     ) -> std::result::Result<StartedRun, BeginRunError> {
+        if self.load_run_state().map_err(BeginRunError::Staging)?.is_none() {
+            ensure_game_stopped_with(is_game_running()).map_err(BeginRunError::Staging)?;
+        }
         match self.begin_run(game_path, plan, deployment) {
             Ok(started) => return Ok(started),
             Err(BeginRunError::AlreadyRunning { .. }) => {}
@@ -324,12 +401,43 @@ impl Staging {
         self.begin_run(game_path, plan, deployment)
     }
 
+    /// Records what was launched (game/tool, pid) so an app restart can still
+    /// offer Stop and target the right process tree.
+    pub fn record_session(
+        &self,
+        kind: RunKind,
+        tool_id: Option<String>,
+        tool_name: Option<String>,
+        pid: Option<u32>,
+    ) -> Result<()> {
+        let Some(mut state) = self.load_run_state()? else {
+            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+        };
+        state.kind = kind;
+        state.tool_id = tool_id;
+        state.tool_name = tool_name;
+        state.pid = pid;
+        state.process_started_at = now();
+        write_json(&self.paths.run, &state)?;
+        Ok(())
+    }
+
+    /// Rejects a new run/apply while a staged game or tool is still alive.
+    pub fn ensure_run_stopped(&self) -> Result<()> {
+        if let Some(state) = self.load_run_state()? {
+            ensure_state_stopped(&state, default_game_running())?;
+        } else {
+            ensure_game_stopped()?;
+        }
+        Ok(())
+    }
+
     /// Executes recovery for the current run and clears its state.
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
         let Some(state) = self.load_run_state()? else {
             bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
         };
-        ensure_game_stopped()?;
+        ensure_state_stopped(&state, default_game_running())?;
         if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
             bail!(tr!(
                 "Staging-Lauf gehört zu einem anderen Spielordner: {}",
@@ -358,10 +466,10 @@ impl Staging {
             }
             return Ok(RecoveryOutcome::default());
         };
-        // Only a real pending run needs the game to be stopped. Checking this
+        // Only a real pending run needs the game/tool to be stopped. Checking this
         // unconditionally made every startup during a game session report a
         // failed recovery even when there was nothing to recover.
-        ensure_game_stopped_with(is_game_running())?;
+        ensure_state_stopped(&state, is_game_running())?;
         let game_path = PathBuf::from(&state.game_path);
         if !game_path.is_dir() {
             bail!(tr!(
@@ -458,6 +566,24 @@ fn default_game_running() -> bool {
 
 fn ensure_game_stopped() -> Result<()> {
     ensure_game_stopped_with(default_game_running())
+}
+
+/// A staged tool is identified by its process-group leader. A game is identified
+/// by the shipping exe scan.
+fn ensure_state_stopped(state: &RunState, game_running: bool) -> Result<()> {
+    if state.kind == RunKind::Tool {
+        if let Some(pid) = state.pid.filter(|pid| crate::game::process_group_alive(*pid)) {
+            bail!(tr!(
+                "Das Tool läuft noch (PID {pid}). Bitte warten oder „Stop“ verwenden.",
+                "The tool is still running (PID {pid}). Wait or use “Stop”.",
+                "Инструмент всё ещё работает (PID {pid}). Подождите или нажмите «Stop».",
+                pid = pid
+            ));
+        }
+        // A tool run can also overlap an externally started game; keep the old
+        // game guard for that case.
+    }
+    ensure_game_stopped_with(game_running)
 }
 
 fn ensure_game_stopped_with(running: bool) -> Result<()> {
@@ -1036,5 +1162,64 @@ mod tests {
         let manifest = Manifest::load(&f.staging.paths.manifest).unwrap();
         assert!(manifest.find("Stalker2/Content/Paks/~mods/first.pak").is_some());
         assert!(manifest.find("Stalker2/Content/Paks/~mods/second.pak").is_none());
+    }
+
+    #[test]
+    fn classifies_external_game_versus_owned_runs() {
+        assert!(matches!(classify_run(None, false, false), RunView::None));
+        assert!(matches!(classify_run(None, true, false), RunView::External { .. }));
+
+        let mut state = RunState::default();
+        state.kind = RunKind::Game;
+        state.started_at = 10;
+        match classify_run(Some(&state), true, false) {
+            RunView::Owned { label, started_at, owned, run_kind, alive, .. } => {
+                assert_eq!(label, "Stalker 2");
+                assert_eq!(started_at, 10);
+                assert!(owned);
+                assert_eq!(run_kind, RunKind::Game);
+                assert!(alive);
+            }
+            other => panic!("unexpected run view: {other:?}"),
+        }
+
+        state.kind = RunKind::Tool;
+        state.tool_id = Some("tool-1".into());
+        state.tool_name = Some("Packer".into());
+        state.pid = Some(42);
+        state.process_started_at = 20;
+        match classify_run(Some(&state), false, true) {
+            RunView::Owned { label, started_at, run_kind, tool_id, pid, alive, .. } => {
+                assert_eq!(label, "Packer");
+                assert_eq!(started_at, 20);
+                assert_eq!(run_kind, RunKind::Tool);
+                assert_eq!(tool_id.as_deref(), Some("tool-1"));
+                assert_eq!(pid, Some(42));
+                assert!(alive);
+            }
+            other => panic!("unexpected run view: {other:?}"),
+        }
+        let value = serde_json::to_value(classify_run(Some(&state), false, true)).unwrap();
+        assert_eq!(value["kind"], "owned");
+        assert!(value.get("startedAt").is_some());
+        assert!(value.get("runKind").is_some());
+        assert!(value.get("toolId").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_run_stopped_detects_an_alive_tool_group() {
+        use std::os::unix::process::CommandExt;
+        let f = fixture("tool-stop");
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        f.staging.record_session(RunKind::Tool, Some("tool".into()), Some("Sleep".into()), Some(child.id())).unwrap();
+
+        assert!(f.staging.ensure_run_stopped().is_err());
+        crate::game::stop_process_tree(child.id(), true).unwrap();
+        let _ = child.wait();
+        assert!(f.staging.ensure_run_stopped().is_ok());
+        f.staging.finish_run(&f.game).unwrap();
     }
 }

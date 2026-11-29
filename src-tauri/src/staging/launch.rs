@@ -1,5 +1,6 @@
 //! Waiting for a launched game without blocking the UI thread.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Result of watching a launched game.
@@ -11,6 +12,8 @@ pub enum WaitOutcome {
     NeverAppeared,
     /// The game was still running when the maximum wait elapsed.
     TimedOut,
+    /// A stop was requested while the waiting thread was still polling.
+    Cancelled,
 }
 
 #[derive(Clone, Debug)]
@@ -43,12 +46,26 @@ impl Default for WaitTiming {
 pub fn run_until_exit(
     is_running: impl Fn() -> bool,
     timing: &WaitTiming,
+    now: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+) -> WaitOutcome {
+    run_until_exit_with(is_running, || false, timing, now, sleep)
+}
+
+/// Like [`run_until_exit`], with a cancellation predicate used by Stop.
+pub fn run_until_exit_with(
+    is_running: impl Fn() -> bool,
+    should_stop: impl Fn() -> bool,
+    timing: &WaitTiming,
     mut now: impl FnMut() -> Duration,
     mut sleep: impl FnMut(Duration),
 ) -> WaitOutcome {
     let start = now();
     let mut appeared = false;
     loop {
+        if should_stop() {
+            return WaitOutcome::Cancelled;
+        }
         let elapsed = now().saturating_sub(start);
         if is_running() {
             appeared = true;
@@ -67,6 +84,15 @@ pub fn run_until_exit(
             sleep(timing.poll);
         }
     }
+}
+
+/// Single-flight gate for one S2MM-owned game/tool process per instance.
+pub fn try_begin_run(gate: &AtomicBool) -> bool {
+    gate.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+
+pub fn end_run(gate: &AtomicBool) {
+    gate.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -144,5 +170,32 @@ mod tests {
         );
         assert_eq!(outcome, WaitOutcome::Exited);
         assert_eq!(clock.get(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancellation_wakes_the_waiter() {
+        let clock = Cell::new(Duration::ZERO);
+        let stopped = Cell::new(false);
+        let outcome = run_until_exit_with(
+            || true,
+            || stopped.get(),
+            &timing(1_000, 10_000, 60_000, 1_000),
+            || clock.get(),
+            |step| {
+                clock.set(clock.get() + step);
+                stopped.set(true);
+            },
+        );
+        assert_eq!(outcome, WaitOutcome::Cancelled);
+    }
+
+    #[test]
+    fn only_one_run_can_be_acquired() {
+        let gate = AtomicBool::new(false);
+        assert!(try_begin_run(&gate));
+        assert!(!try_begin_run(&gate));
+        end_run(&gate);
+        assert!(try_begin_run(&gate));
+        end_run(&gate);
     }
 }
