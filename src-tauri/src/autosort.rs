@@ -24,8 +24,8 @@ pub struct SortEntry {
     pub reason: String,
 }
 
-const FRAMEWORK_WORDS: [&str; 8] = [
-    "ue4ss", "mod configuration menu", "mcm", "framework", "library", "loader", "api", "s2mm live-map",
+const FRAMEWORK_WORDS: [&str; 7] = [
+    "ue4ss", "mod configuration menu", "mcm", "framework", "library", "loader", "api",
 ];
 const PATCH_WORDS: [&str; 9] = ["patch", "fix", "compat", "kompat", "addon", "add-on", "hotfix", "tweak for", "merge"];
 

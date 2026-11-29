@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppState,
   Binding,
-  LiveStatus,
   SaveFileInfo,
   SaveView,
   SortEntry,
@@ -98,13 +97,7 @@ export const api = {
   importEngineIni: (path: string, replace: boolean) =>
     invoke<{ entries: number; state: TweakState }>("import_engine_ini", { path, replace }),
 
-  ue4ssInstall: () => invoke<AppState>("ue4ss_install"),
-  ue4ssInstallFile: (path: string) => invoke<AppState>("ue4ss_install_file", { path }),
-  setToolEnabled: (tool: "ue4ss" | "livemap" | "mcm", enabled: boolean) => invoke<AppState>("set_tool_enabled", { tool, enabled }),
-  livemapInstallMod: () => invoke<AppState>("livemap_install_mod"),
-  livemapStart: (openBrowser: boolean) => invoke<LiveStatus>("livemap_start", { openBrowser }),
-  livemapStop: () => invoke<LiveStatus>("livemap_stop"),
-  livemapStatus: () => invoke<LiveStatus>("livemap_status"),
+  setToolEnabled: (tool: "mcm", enabled: boolean) => invoke<AppState>("set_tool_enabled", { tool, enabled }),
   listSaves: () => invoke<{ dir: string | null; files: SaveFileInfo[] }>("list_saves"),
   readSave: (path: string) => invoke<SaveView>("read_save", { path }),
   writeSave: (path: string, edits: { pointer: string; value: unknown }[]) => invoke<SaveView>("write_save", { path, edits }),

@@ -1,12 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Download, ExternalLink, FileArchive, FolderOpen, FolderSearch, KeyRound, LogOut, ShieldAlert } from "lucide-react";
+import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut, ShieldAlert } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
 import { VanillaDialog } from "../components/VanillaDialog";
 import { AboutSection } from "../components/About";
-import { Ue4ssSignatureWarning, installCustomUe4ss } from "../components/Ue4ssSignatureWarning";
 import type { DetectedInstall, LutrisDiscovery, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t, tp } from "../i18n";
 
@@ -39,7 +38,6 @@ export function SettingsPage() {
   const [detected, setDetected] = useState<DetectedInstall[]>([]);
   const [args, setArgs] = useState(state?.settings.launchArgs ?? "");
   const [configDir, setConfigDir] = useState(state?.settings.configDir ?? "");
-  const [port, setPort] = useState(String(state?.settings.mapPort ?? 27420));
   const [vanilla, setVanilla] = useState(false);
   const [lutrisGames, setLutrisGames] = useState<LutrisGame[]>([]);
   const [lutrisLoading, setLutrisLoading] = useState(false);
@@ -321,75 +319,6 @@ export function SettingsPage() {
               <Toggle label={t("settings.install.pSuffixToggle")} checked={s.addPSuffix} onChange={(v) => save({ addPSuffix: v })} />
             </Row>
           )}
-        </Section>
-
-        <Section title={t("settings.section.ue4ss")}>
-          <Ue4ssSignatureWarning />
-          <Row
-            label={t("settings.ue4ss.title")}
-            desc={
-              state.tools.ue4ss.modId
-                ? t("settings.ue4ss.managed", {
-                    v: state.tools.ue4ss.version ? ` · ${state.tools.ue4ss.version}` : "",
-                  })
-                : state.tools.ue4ssInGame
-                  ? t("settings.ue4ss.manualFound")
-                  : t("settings.ue4ss.description")
-            }
-          >
-            <div className="flex items-center gap-3">
-              <Button
-                size="sm"
-                icon={<Download size={14} />}
-                onClick={async () => {
-                  const next = await run(() => api.ue4ssInstall(), {
-                    busy: t("common.state.downloadingUe4ss"),
-                    success: t("settings.ue4ss.installedToast"),
-                  });
-                  if (next) setState(next);
-                }}
-              >
-                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("common.action.install")}
-              </Button>
-              <Button
-                size="sm"
-                icon={<FileArchive size={14} />}
-                title={t("settings.ue4ss.customTooltip")}
-                onClick={async () => {
-                  const next = await installCustomUe4ss(run);
-                  if (next) setState(next);
-                }}
-              >
-                {t("settings.ue4ss.customFile")}
-              </Button>
-              {state.tools.ue4ss.modId && (
-                <Toggle
-                  label={t("settings.ue4ss.enabled")}
-                  checked={state.tools.ue4ss.enabled}
-                  onChange={async (v) => {
-                    const next = await run(() => api.setToolEnabled("ue4ss", v));
-                    if (next) setState(next);
-                  }}
-                />
-              )}
-            </div>
-          </Row>
-          <Field label={t("settings.ue4ss.portLabel")} hint={t("settings.ue4ss.portHint")}>
-            <div className="flex gap-2">
-              <Input
-                value={port}
-                onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))}
-                inputMode="numeric"
-                className="w-32 font-mono text-xs"
-              />
-              <Button
-                disabled={!port || Number(port) === s.mapPort || Number(port) < 1024 || Number(port) > 65535}
-                onClick={() => save({ mapPort: Number(port) })}
-              >
-                {t("common.action.accept")}
-              </Button>
-            </div>
-          </Field>
         </Section>
 
         <Section title={t("settings.section.nexus")}>

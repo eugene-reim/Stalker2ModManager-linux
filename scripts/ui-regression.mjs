@@ -85,18 +85,6 @@ try {
   await page.waitForFunction((s) => document.querySelector(s)?.getAttribute("aria-checked") === "false", {}, protection);
   assert.ok((await page.$eval("body", (e) => e.innerText)).includes("Could not save state"));
   console.log("PASS partial save failure refreshes the actual protection state while retaining the error");
-  await open("lang=en&ue4ss=failed&recovery=1");
-  await clickNav("Live map");
-  await page.waitForFunction(() => document.body.innerText.includes("UE4SS failed to start on the last game launch."));
-  const text = await page.$eval("body", (e) => e.innerText);
-  assert.ok(text.includes("GUObjectArray"));
-  assert.ok(text.includes("S2MM-Live\\live.json"));
-  assert.ok(text.includes("Mod recovered from the library (disabled)."));
-  assert.ok(!text.includes("Game connected"), "Fatal UE4SS error must not show connected status");
-  await page.screenshot({ path: join(out, "livemap-error-en.png") });
-  await page.setViewport({ width: 980, height: 620 });
-  assert.ok(await page.$$eval('[role="alert"]', (alerts) => alerts.every((e) => e.scrollWidth <= e.clientWidth)), "Diagnostic text overflows at minimum window width");
-  console.log("PASS fatal UE4SS diagnostics, recovery notice, corrected path and minimum width");
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();

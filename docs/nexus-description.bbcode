@@ -1,7 +1,7 @@
 [center][img]https://raw.githubusercontent.com/LizenzFracht/Stalker2ModManager/master/src-tauri/icons/128x128@2x.png[/img]
 
 [size=6][b]S2MM – Stalker 2 Mod Manager[/b][/size]
-[size=3]Install, sort and conflict-check your mods – edit MCM settings and key bindings – follow yourself on a live map.[/size]
+[size=3]Install, sort and conflict-check your mods – edit MCM settings and key bindings.[/size]
 
 [b]Windows & Linux · Setup & Portable · English, German & Russian · Free and open source (MIT)[/b]
 
@@ -17,7 +17,7 @@ Drag & drop ZIP, 7z or RAR archives, loose .pak/.utoc/.ucas files, DLL/ASI plugi
 [*]classic pak mods → [i]~mods[/i] (with load-order prefix and [i]_P[/i] suffix)
 [*]official Zone Kit mods → [i]Stalker2\Mods\<Name>[/i] (e.g. the Mod Configuration Menu)
 [*]UE4SS Lua mods → [i]Binaries\Win64\ue4ss\Mods[/i]
-[*]DLL/ASI plugins and UE4SS itself → [i]Binaries\Win64[/i]
+[*]DLL/ASI plugins and UE4SS framework files → [i]Binaries\Win64[/i]
 [/list]
 Mods with a [b]FOMOD installer[/b] or several [b]variant folders[/b] get an options dialog – and you can change your choice later without reinstalling.
 
@@ -45,17 +45,12 @@ Drag mods into order – the lower one wins. S2MM reads the content of every pak
 
 [center][img]https://raw.githubusercontent.com/LizenzFracht/Stalker2ModManager/master/docs/media/04-keybindings.png[/img][/center]
 
-[b]Live map[/b]
-S2MM opens [url=https://github.com/joric/stalker]joric's interactive Stalker 2 map[/url] in your browser and shows your in-game position and viewing direction live – with follow mode and a layer filter. A tiny bundled UE4SS mod reports your position; the map server only runs on your own PC.
-
-[center][img]https://raw.githubusercontent.com/LizenzFracht/Stalker2ModManager/master/docs/media/live-map.gif[/img][/center]
-
 [b]Game tweaks[/b]
 Curated Engine.ini switches (chromatic aberration, vignette, film grain, depth of field, motion blur, sharpening, texture pool, shader cache, view distance …), your own CVars, import/export of Engine.ini files and one-click restore.
 
 [b]And more[/b]
 [list]
-[*]Installs [b]UE4SS on demand[/b] – current release from GitHub incl. the Stalker 2 config for Steam or Game Pass, toggleable like a mod.
+[*]Deploys Lua mods into a manually installed UE4SS – S2MM does not download or update the framework.
 [*]Finds Steam, Game Pass/Xbox, GOG and Epic installs and warns after game updates.
 [*]English, German and Russian interface, following your system language.
 [*]Portable mode – all data stays next to the program.
@@ -90,7 +85,6 @@ Windows may show a SmartScreen warning because the program is not code-signed ("
 
 [size=5][b]Credits[/b][/size]
 [list]
-[*][url=https://github.com/joric/stalker]joric[/url] – the interactive Stalker 2 map used for the live map
 [*][url=https://github.com/UE4SS-RE/RE-UE4SS]UE4SS (RE-UE4SS)[/url] – Lua scripting framework and Stalker 2 game config
 [*]the authors of the Mod Configuration Menu (MCM) for Stalker 2
 [*][url=https://github.com/trumank/uesave-rs]uesave[/url] by trumank – Unreal SaveGame library

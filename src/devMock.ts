@@ -9,15 +9,6 @@ let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
 let settingsOverride: Partial<AppState["settings"]> = {};
-const ue4ssLog =
-  params.get("ue4ss") === "failed"
-    ? {
-        state: "failed" as const,
-        detail: "Fatal Error: AOB scans could not be completed\nWas unable to find AOB for 'GUObjectArray'",
-        logPath: "Stalker2/Binaries/Win64/ue4ss/UE4SS.log",
-        logTime: 1761400000,
-      }
-    : { state: "unknown" as const, detail: null, logPath: null, logTime: 0 };
 const NEXUS = "stalker2heartofchornobyl";
 
 let externalTools: Tool[] = [
@@ -57,7 +48,7 @@ let mods: ModView[] = [
     author: "UE4SS-RE",
     priority: 1,
     category: "Framework",
-    summary: "Lua scripting framework for Unreal Engine – required by Lua mods and the live map.",
+    summary: "Lua scripting framework for Unreal Engine – required by Lua mods.",
     plan: { kinds: ["binary"], files: 27, covered: 0, fullyOverwritten: false, unmapped: [], forced: [], forcedDirs: [] },
   },
   {
@@ -238,10 +229,7 @@ const state = (): AppState => ({
     nxmPrevious: null,
     autoInstallDownloads: true,
     checkUpdatesOnStart: true,
-    ue4ssModId: "ue4ss",
-    livemapModId: "livemap",
     libraryDir: null,
-    mapPort: 27420,
     firstRunDone: params.get("welcome") !== "1",
     language: params.get("lang") ?? "auto",
     ...settingsOverride,
@@ -282,16 +270,6 @@ const state = (): AppState => ({
   isLinux: params.has("lutris"),
   conflictErrors: 0,
   tools: {
-    ue4ss: { modId: "ue4ss", enabled: true, version: "v3.0.1-1183" },
-    ue4ssInGame: true,
-    ue4ssLog,
-    // ?sig=broken shows the "UE4SS does not match the game version" warning.
-    ue4ssSignatures: {
-      checked: 6,
-      missing: params.get("sig") === "broken" ? ["GUObjectArray", "ProcessLocalScriptFunction"] : [],
-      source: "game",
-    },
-    liveMapMod: { modId: "livemap", enabled: true, version: "0.1.0" },
     mcm: { modId: "mcm", enabled: true, version: "2.0" },
   },
   externalTools,
@@ -579,14 +557,6 @@ export function install() {
         };
       case "read_save":
         return save;
-      case "livemap_status":
-      case "livemap_start":
-        return {
-          running: true,
-          url: "http://127.0.0.1:27420/",
-          ue4ssLog,
-          position: { ok: ue4ssLog.state !== "failed", age: 1, x: 402400, y: 578997, z: 1200, yaw: 37 },
-        };
       case "autosort_preview":
         return [
           { id: "ue4ss", from: 0, to: 0, reason: "Framework/base" },

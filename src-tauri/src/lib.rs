@@ -10,7 +10,6 @@ mod i18n;
 mod install;
 mod keybinds;
 mod layout;
-mod livemap;
 mod lutris;
 mod model;
 mod nexus;
@@ -20,11 +19,10 @@ mod plan;
 // Mode C staging: wired into apply/launch; some helpers are exercised by tests.
 #[allow(dead_code)]
 mod staging;
+mod tools;
 mod tweaks;
-mod ue4ss;
 mod util;
 mod vanilla;
-mod tools;
 
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
@@ -118,7 +116,6 @@ pub struct AppCore {
     core: Arc<Mutex<Core>>,
     paths: Arc<Paths>,
     downloads: Arc<Mutex<Vec<Download>>>,
-    map_server: Arc<Mutex<Option<livemap::Server>>>,
     /// One background waiter at a time for a staged game launch.
     staging_watch: Arc<AtomicBool>,
 }
@@ -134,14 +131,6 @@ struct ToolMod {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct ToolsView {
-    ue4ss: ToolMod,
-    /// UE4SS files are present in the game folder (installed by us or manually).
-    ue4ss_in_game: bool,
-    /// Result of the last game start according to UE4SS.log.
-    ue4ss_log: ue4ss::LogStatus,
-    /// UE4SS's game signatures checked against the current game exe (None = no UE4SS).
-    ue4ss_signatures: Option<ue4ss::SigCheck>,
-    live_map_mod: ToolMod,
     mcm: ToolMod,
 }
 
@@ -199,29 +188,6 @@ impl Core {
             } else {
                 std::fs::remove_file(&path)?;
             }
-        }
-        Ok(())
-    }
-
-    fn refresh_live_map(&mut self) -> Result<()> {
-        let Some(id) = self.tool_mod(self.db.settings.livemap_mod_id.as_ref(), "s2mm live-map").mod_id else { return Ok(()) };
-        let Some(entry) = self.db.find_mod(&id) else { return Ok(()) };
-        if entry.author.as_deref() != Some("S2MM") {
-            return Ok(());
-        }
-        // Inspect the game first so Linux resolves LOCALAPPDATA inside its Proton prefix.
-        let _ = self.game();
-        std::fs::create_dir_all(livemap::live_dir())?;
-        let library = self.mods_dir();
-        if livemap::refresh_library_script(&plan::mod_files_dir(&library, &id))? {
-            if let Some(entry) = self.db.find_mod_mut(&id) {
-                entry.updated_at = now();
-                entry.version = Some(env!("CARGO_PKG_VERSION").into());
-            }
-            self.recovery_warnings.push(tr!(
-                "Live-Map-Mod aktualisiert. Spiel schließen, „Anwenden“ klicken und das Spiel neu starten.",
-                "Live map mod updated. Close the game, click Apply, then restart the game.", "Мод живой карты обновлён. Закройте игру, нажмите «Применить» и снова запустите игру."
-            ));
         }
         Ok(())
     }
@@ -329,18 +295,7 @@ impl Core {
     }
 
     fn tools(&self) -> ToolsView {
-        let s = &self.db.settings;
-        let ue4ss = self.tool_mod(s.ue4ss_mod_id.as_ref(), "ue4ss");
-        let library = self.mods_dir();
-        let library_copy = ue4ss.mod_id.as_ref().map(|id| plan::mod_files_dir(&library, id));
-        ToolsView {
-            ue4ss_signatures: self.game().filter(|g| g.valid).and_then(|g| ue4ss::signature_status(&g, library_copy.as_deref())),
-            ue4ss,
-            ue4ss_in_game: self.game().map(|g| g.ue4ss_installed).unwrap_or(false),
-            ue4ss_log: self.game().map(|g| ue4ss::log_status(&g)).unwrap_or_default(),
-            live_map_mod: self.tool_mod(s.livemap_mod_id.as_ref(), "s2mm live-map"),
-            mcm: self.tool_mod(None, "mod configuration menu"),
-        }
+        ToolsView { mcm: self.tool_mod(None, "mod configuration menu") }
     }
 
     fn insert_mod(&mut self, entry: ModEntry, enable: bool) {
@@ -2791,96 +2746,11 @@ async fn remove_download(app: AppHandle, core: State<'_, AppCore>, id: String, d
     Ok(())
 }
 
-// ---------------------------------------------------------------- tools: UE4SS, live map
-
-#[tauri::command]
-async fn ue4ss_install(core: State<'_, AppCore>) -> Res<StateView> {
-    let app = core.inner().clone();
-    let (platform, existing) = {
-        let c = app.lock();
-        let platform = c.game().map(|g| g.platform).unwrap_or(c.db.settings.platform);
-        (platform, c.tool_mod(c.db.settings.ue4ss_mod_id.as_ref(), "ue4ss").mod_id)
-    };
-    let work = app.paths.data.join("ue4ss-download");
-    let prepared = ue4ss::prepare(&work, platform).await.map_err(|e| format!("{e:#}"))?;
-    let app2 = app.clone();
-    let entry = tauri::async_runtime::spawn_blocking(move || {
-        let meta = InstallMeta {
-            name: Some("UE4SS".into()),
-            version: Some(prepared.version.clone()),
-            author: Some("UE4SS-RE".into()),
-            summary: Some(tr!("Lua-Scripting-Framework für Unreal Engine – Voraussetzung für Lua-Mods und die Live-Karte.", "Lua scripting framework for Unreal Engine – required by Lua mods and the live map.", "Фреймворк Lua-скриптов для Unreal Engine — необходим для Lua-модов и живой карты.")),
-            ..Default::default()
-        };
-        install_one(&app2, &prepared.folder, meta, existing, true)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("{e:#}"))?;
-    let _ = std::fs::remove_dir_all(&work);
-    with_core(&core, move |c| {
-        c.db.settings.ue4ss_mod_id = Some(entry.id.clone());
-        // Make sure UE4SS is enabled in the active profile.
-        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
-            pm.enabled = true;
-        }
-        c.save()?;
-        Ok(c.state_view())
-    })
-    .await
-}
-
-/// Installs a UE4SS package the user picked (e.g. a Stalker-2 build from Nexus Mods) as the
-/// managed UE4SS, replacing the current one.
-#[tauri::command]
-async fn ue4ss_install_file(core: State<'_, AppCore>, path: String) -> Res<StateView> {
-    let app = core.inner().clone();
-    let existing = {
-        let c = app.lock();
-        c.tool_mod(c.db.settings.ue4ss_mod_id.as_ref(), "ue4ss").mod_id
-    };
-    let src = PathBuf::from(&path);
-    let work = app.paths.data.join("ue4ss-custom");
-    let entry = tauri::async_runtime::spawn_blocking(move || -> Result<ModEntry> {
-        // Check the package before it replaces the working UE4SS.
-        let _ = std::fs::remove_dir_all(&work);
-        let folder = work.join(src.file_stem().unwrap_or_default());
-        archive::unpack(&src, &folder)?;
-        let has_ue4ss = walkdir::WalkDir::new(&folder).into_iter().flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("UE4SS.dll"));
-        if !has_ue4ss {
-            let _ = std::fs::remove_dir_all(&work);
-            bail!(tr!("Das Paket enthält keine UE4SS.dll – ist das wirklich UE4SS?", "The package contains no UE4SS.dll – is this really UE4SS?", "В пакете нет UE4SS.dll — это действительно UE4SS?"));
-        }
-        let meta = InstallMeta {
-            name: Some("UE4SS".into()),
-            summary: Some(tr!("Eigenes UE4SS-Paket ({}).", "Custom UE4SS package ({}).", "Собственный пакет UE4SS ({}).", src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
-            ..Default::default()
-        };
-        let entry = install_one(&app, &folder, meta, existing, true);
-        let _ = std::fs::remove_dir_all(&work);
-        entry
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("{e:#}"))?;
-    with_core(&core, move |c| {
-        c.db.settings.ue4ss_mod_id = Some(entry.id.clone());
-        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
-            pm.enabled = true;
-        }
-        c.save()?;
-        Ok(c.state_view())
-    })
-    .await
-}
-
 #[tauri::command]
 async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
         let tools = c.tools();
         let id = match tool.as_str() {
-            "ue4ss" => tools.ue4ss.mod_id,
-            "livemap" => tools.live_map_mod.mod_id,
             "mcm" => tools.mcm.mod_id,
             _ => None,
         }
@@ -2895,91 +2765,6 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
         Ok(c.state_view())
     })
     .await
-}
-
-#[tauri::command]
-async fn livemap_install_mod(core: State<'_, AppCore>) -> Res<StateView> {
-    let app = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<StateView> {
-        let existing = {
-            let c = app.lock();
-            c.tool_mod(c.db.settings.livemap_mod_id.as_ref(), "s2mm live-map").mod_id
-        };
-        let work = app.paths.data.join("livemap-build").join("S2MM_LiveMap");
-        let _ = std::fs::remove_dir_all(&work);
-        std::fs::create_dir_all(work.join("Scripts"))?;
-        std::fs::write(work.join("Scripts/main.lua"), livemap::LUA_MOD)?;
-        std::fs::write(work.join("enabled.txt"), b"")?;
-        std::fs::create_dir_all(livemap::live_dir())?;
-        let meta = InstallMeta {
-            name: Some("S2MM Live-Map".into()),
-            version: Some(env!("CARGO_PKG_VERSION").into()),
-            author: Some("S2MM".into()),
-            summary: Some(tr!("Schreibt die Spielerposition für die Live-Karte (benötigt UE4SS).", "Writes the player position for the live map (requires UE4SS).", "Записывает позицию игрока для живой карты (требуется UE4SS).")),
-            ..Default::default()
-        };
-        let entry = install_one(&app, &work, meta, existing, true)?;
-        let _ = std::fs::remove_dir_all(work.parent().unwrap());
-        let mut c = app.lock();
-        c.db.settings.livemap_mod_id = Some(entry.id.clone());
-        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == entry.id) {
-            pm.enabled = true;
-        }
-        c.save()?;
-        Ok(c.state_view())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("{e:#}"))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveStatus {
-    running: bool,
-    url: Option<String>,
-    position: livemap::LivePosition,
-    ue4ss_log: ue4ss::LogStatus,
-}
-
-fn live_status_of(core: &AppCore) -> LiveStatus {
-    let port = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|s| s.port);
-    LiveStatus {
-        running: port.is_some(),
-        url: port.map(|p| format!("http://127.0.0.1:{p}/")),
-        position: livemap::read_position(),
-        ue4ss_log: core.lock().game().map(|g| ue4ss::log_status(&g)).unwrap_or_default(),
-    }
-}
-
-#[tauri::command]
-async fn livemap_start(_app: AppHandle, core: State<'_, AppCore>, open_browser: bool) -> Res<LiveStatus> {
-    let running = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).is_some();
-    if !running {
-        let port = core.lock().db.settings.map_port;
-        let server = livemap::start(port, &core.paths.data.join("mapcache")).await.map_err(|e| format!("{e:#}"))?;
-        *core.map_server.lock().unwrap_or_else(|p| p.into_inner()) = Some(server);
-    }
-    let status = live_status_of(core.inner());
-    if open_browser {
-        if let Some(url) = &status.url {
-            util::open_external(url).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(status)
-}
-
-#[tauri::command]
-async fn livemap_stop(core: State<'_, AppCore>) -> Res<LiveStatus> {
-    if let Some(s) = core.map_server.lock().unwrap_or_else(|p| p.into_inner()).take() {
-        s.stop();
-    }
-    Ok(live_status_of(core.inner()))
-}
-
-#[tauri::command]
-async fn livemap_status(core: State<'_, AppCore>) -> Res<LiveStatus> {
-    Ok(live_status_of(core.inner()))
 }
 
 // ---------------------------------------------------------------- MCM / SaveGame settings
@@ -3707,17 +3492,13 @@ pub fn run() {
                 }
             }
             let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
-            let mut core = Core { paths: paths.clone(), db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings };
+            let core = Core { paths: paths.clone(), db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings };
             let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
-            if let Err(e) = core.refresh_live_map() {
-                core.recovery_warnings.push(tr!("Live-Map-Mod konnte nicht aktualisiert werden: {e:#}", "Could not update the live map mod: {e:#}", "Не удалось обновить мод живой карты: {e:#}", e = e));
-            }
             core.save()?;
             let app_core = AppCore {
                 core: Arc::new(Mutex::new(core)),
                 paths,
                 downloads: Arc::new(Mutex::new(downloads)),
-                map_server: Arc::new(Mutex::new(None)),
                 staging_watch: Arc::new(AtomicBool::new(false)),
             };
             app.manage(app_core.clone());
@@ -3789,13 +3570,7 @@ pub fn run() {
             set_engine_ini_protection,
             export_engine_ini,
             import_engine_ini,
-            ue4ss_install,
-            ue4ss_install_file,
             set_tool_enabled,
-            livemap_install_mod,
-            livemap_start,
-            livemap_stop,
-            livemap_status,
             list_saves,
             read_save,
             write_save,
@@ -3813,14 +3588,6 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
-}
-
-/// Development helper: runs only the live-map server (see examples/mapserver.rs).
-#[doc(hidden)]
-pub fn dev_run_map_server(port: u16, cache: &Path) {
-    let server = tauri::async_runtime::block_on(livemap::start(port, cache)).expect("server");
-    println!("Live-Karte: http://127.0.0.1:{}/", server.port);
-    std::thread::park();
 }
 
 #[cfg(test)]

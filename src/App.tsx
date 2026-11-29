@@ -14,7 +14,6 @@ import { SetupScreen } from "./pages/SetupScreen";
 import { OptionsDialog } from "./pages/OptionsDialog";
 import { KeybindsPage } from "./pages/KeybindsPage";
 import { McmPage } from "./pages/McmPage";
-import { LiveMapPage } from "./pages/LiveMapPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { VanillaDialog } from "./components/VanillaDialog";
 import { t, tp } from "./i18n";
@@ -30,12 +29,7 @@ export function useInstall() {
     setState(r.state);
     r.errors.forEach((e) => toast("error", e));
     if (r.added.length) {
-      toast(
-        "success",
-        r.added.length === 1
-          ? t("common.toast.modInstalled")
-          : tp("common.toast.modsInstalled", r.added.length),
-      );
+      toast("success", r.added.length === 1 ? t("common.toast.modInstalled") : tp("common.toast.modsInstalled", r.added.length));
       setSelectedMod(r.added[r.added.length - 1]);
       const setup = r.state.mods.find((m) => r.added.includes(m.id) && m.needsSetup);
       if (setup) setOptionsFor(setup.id);
@@ -112,7 +106,6 @@ export default function App() {
           {page === "tweaks" && <TweaksPage />}
           {page === "keybinds" && <KeybindsPage />}
           {page === "mcm" && <McmPage />}
-          {page === "livemap" && <LiveMapPage />}
           {page === "tools" && <ToolsPage />}
           {page === "downloads" && <DownloadsPage />}
           {page === "settings" && <SettingsPage />}

@@ -385,56 +385,6 @@ fn stages_real_mcm_archive() {
 }
 
 #[test]
-#[ignore = "network"]
-fn ue4ss_download_and_plan() {
-    let tmp = std::env::temp_dir().join(format!("s2mm-ue4ss-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("game/Stalker2/Content/Paks")).unwrap();
-    std::fs::create_dir_all(tmp.join("game/Stalker2/Binaries/Win64")).unwrap();
-    let prepared = tauri::async_runtime::block_on(crate::ue4ss::prepare(&tmp.join("work"), Platform::Steam)).unwrap();
-    let mods_root = tmp.join("mods");
-    let e = stage(&mods_root, &prepared.folder, InstallMeta::default(), None).unwrap();
-    let mut db = Db::default();
-    db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
-    db.mods.push(e);
-    let g = game::inspect(&tmp.join("game"), &Settings::default());
-    let p = plan::build(&db, &g, &mods_root);
-    let t: Vec<&str> = p.files.iter().map(|f| f.target.as_str()).collect();
-    assert!(t.contains(&"Stalker2/Binaries/Win64/dwmapi.dll"), "{t:?}");
-    assert!(t.contains(&"Stalker2/Binaries/Win64/ue4ss/UE4SS.dll"), "{t:?}");
-    assert!(t.contains(&"Stalker2/Binaries/Win64/ue4ss/VTableLayout.ini"), "Stalker2 config missing: {t:?}");
-    assert!(t.iter().any(|x| x.contains("ue4ss/UE4SS_Signatures/")), "{t:?}");
-    assert!(!t.iter().any(|x| x.ends_with("/enabled.txt")), "bundled mods must stay controlled by mods.txt: {t:?}");
-    println!("UE4SS {} → {} Dateien", prepared.version, t.len());
-    std::fs::remove_dir_all(&tmp).unwrap();
-}
-
-#[test]
-#[ignore = "network"]
-fn livemap_server_proxies_and_injects() {
-    use std::io::{Read, Write as _};
-    let tmp = std::env::temp_dir().join(format!("s2mm-map-{}", std::process::id()));
-    let server = tauri::async_runtime::block_on(crate::livemap::start(27999, &tmp)).unwrap();
-    let get = |path: &str| {
-        let mut s = std::net::TcpStream::connect("127.0.0.1:27999").unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-        let mut buf = Vec::new();
-        s.read_to_end(&mut buf).unwrap();
-        String::from_utf8_lossy(&buf).into_owned()
-    };
-    let live = get("/s2mm/live");
-    assert!(live.starts_with("HTTP/1.1 200") && live.contains("\"ok\""), "{live}");
-    let index = get("/");
-    assert!(index.starts_with("HTTP/1.1 200"), "{}", &index[..200.min(index.len())]);
-    assert!(index.contains("window.__s2mmMap = () => map;"), "map hook not injected");
-    assert!(index.contains("/s2mm/overlay.js"));
-    let js = get("/js/lib/maptalks-gl/maptalks-gl.js");
-    assert!(js.starts_with("HTTP/1.1 200") && js.contains("text/javascript"));
-    server.stop();
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn db_with_staged_mods_serializes() {
     let tmp = std::env::temp_dir().join(format!("s2mm-ser-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);

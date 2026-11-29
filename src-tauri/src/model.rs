@@ -61,12 +61,6 @@ pub struct Settings {
     pub auto_install_downloads: bool,
     #[serde(default = "yes")]
     pub check_updates_on_start: bool,
-    /// Library mod that holds UE4SS when installed through the manager.
-    pub ue4ss_mod_id: Option<String>,
-    /// Library mod with the live-map position writer (UE4SS Lua).
-    pub livemap_mod_id: Option<String>,
-    #[serde(default = "default_map_port")]
-    pub map_port: u16,
     /// The welcome dialog (offering a vanilla reset) was shown.
     pub first_run_done: bool,
     /// Keep Engine.ini read-only so the game does not overwrite the tweaks on exit.
@@ -79,10 +73,6 @@ pub struct Settings {
 
 fn auto_language() -> String {
     "auto".into()
-}
-
-fn default_map_port() -> u16 {
-    27420
 }
 
 impl Default for Settings {
@@ -104,9 +94,6 @@ impl Default for Settings {
             auto_install_downloads: true,
             check_updates_on_start: true,
             library_dir: None,
-            ue4ss_mod_id: None,
-            livemap_mod_id: None,
-            map_port: default_map_port(),
             first_run_done: false,
             language: auto_language(),
             protect_engine_ini: true,

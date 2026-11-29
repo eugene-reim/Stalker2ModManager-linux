@@ -19,10 +19,7 @@ export interface Settings {
   nxmPrevious: string | null;
   autoInstallDownloads: boolean;
   checkUpdatesOnStart: boolean;
-  ue4ssModId: string | null;
-  livemapModId: string | null;
   libraryDir: string | null;
-  mapPort: number;
   firstRunDone: boolean;
   language: string;
   protectEngineIni: boolean;
@@ -57,25 +54,7 @@ export interface Tool {
 }
 
 export interface ToolsView {
-  ue4ss: ToolMod;
-  ue4ssInGame: boolean;
-  ue4ssLog: Ue4ssLogStatus;
-  ue4ssSignatures: Ue4ssSigCheck | null;
-  liveMapMod: ToolMod;
   mcm: ToolMod;
-}
-
-export interface Ue4ssSigCheck {
-  checked: number;
-  missing: string[];
-  source: "game" | "library";
-}
-
-export interface Ue4ssLogStatus {
-  state: "ok" | "failed" | "unknown";
-  detail: string | null;
-  logPath: string | null;
-  logTime: number;
 }
 
 export interface Binding {
@@ -112,13 +91,6 @@ export interface SaveLeaf {
 export interface SaveView {
   saveType: string;
   leaves: SaveLeaf[];
-}
-
-export interface LiveStatus {
-  ue4ssLog: Ue4ssLogStatus;
-  running: boolean;
-  url: string | null;
-  position: { ok: boolean; age: number; x: number; y: number; z: number; yaw: number };
 }
 
 export interface GameInfo {

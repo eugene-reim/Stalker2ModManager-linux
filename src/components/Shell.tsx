@@ -10,7 +10,6 @@ import {
   Lock,
   Layers,
   ListChecks,
-  Map as MapIcon,
   Loader2,
   Play,
   Plus,
@@ -66,7 +65,6 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
       items: [
         { id: "mcm", label: t("shell.nav.modSettings"), icon: ListChecks },
         { id: "keybinds", label: t("shell.nav.keybinds"), icon: Keyboard },
-        { id: "livemap", label: t("shell.nav.liveMap"), icon: MapIcon },
         { id: "tweaks", label: t("shell.nav.tweaks"), icon: SlidersHorizontal },
         { id: "tools", label: t("shell.nav.externalTools"), icon: Wrench },
       ],
