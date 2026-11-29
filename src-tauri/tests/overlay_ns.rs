@@ -129,3 +129,61 @@ fn overlays_of_separate_processes_are_isolated() {
     }
     assert!(remove_root(&root), "cleanup failed for {}", root.display());
 }
+
+#[test]
+fn session_exec_applies_the_overlay_and_passes_through_without_a_session() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("session-exec");
+    let game = root.join("game");
+    let layer = root.join("mods/001-low");
+    let upper = root.join("overwrite");
+    let data = root.join("data");
+    write(&game.join("base.txt"), "base");
+    write(&layer.join("mod.txt"), "mod");
+    fs::create_dir_all(&upper).unwrap();
+    let work = make_work(&data, "session").unwrap();
+    let session = serde_json::json!({
+        "game": game.to_string_lossy(),
+        "upper": upper.to_string_lossy(),
+        "work": work.to_string_lossy(),
+        "layers": [layer.to_string_lossy()],
+        "startedAt": 1,
+        "origins": {},
+        "upperBefore": [],
+    });
+    fs::create_dir_all(data.join("overlay")).unwrap();
+    fs::write(data.join("overlay/session.json"), serde_json::to_vec(&session).unwrap()).unwrap();
+    // A fresh timestamp so the staleness check accepts the session.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let text = fs::read_to_string(data.join("overlay/session.json")).unwrap().replace("\"startedAt\":1", &format!("\"startedAt\":{now}"));
+    fs::write(data.join("overlay/session.json"), text).unwrap();
+
+    let output = Command::new(BIN)
+        .arg("overlay-session-exec")
+        .args(["sh", "-c", "cat mod.txt base.txt > merged.txt; printf changed > base.txt"])
+        .env("S2MM_DATA", &data)
+        .current_dir(&game)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read_to_string(upper.join("merged.txt")).unwrap(), "modbase");
+    assert_eq!(fs::read_to_string(upper.join("base.txt")).unwrap(), "changed");
+    assert_eq!(fs::read_to_string(game.join("base.txt")).unwrap(), "base");
+
+    // Without a session the wrapper behaves like the command itself.
+    fs::remove_file(data.join("overlay/session.json")).unwrap();
+    let pass = root.join("pass.txt");
+    let output = Command::new(BIN)
+        .arg("overlay-session-exec")
+        .args(["sh", "-c", &format!("printf passthrough > {}", pass.display())])
+        .env("S2MM_DATA", &data)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read_to_string(&pass).unwrap(), "passthrough");
+
+    assert!(remove_root(&root));
+}

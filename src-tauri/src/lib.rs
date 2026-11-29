@@ -674,12 +674,20 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
             ));
         }
         app_core.stop_requested.store(false, Ordering::SeqCst);
+        let overlay = overlay_ready(c, &g).unwrap_or_else(|error| {
+            eprintln!("overlay: {error:#}; using deployment mode");
+            false
+        });
         let result = (|| -> Result<StateView> {
-            apply_impl(c)?;
-            if let Err(error) = staging.record_session(staging::state::RunKind::Game, None, None, None) {
-                let _ = staging.finish_run(Path::new(&g.path));
-                let _ = clear_deployment(c);
-                return Err(error);
+            if overlay {
+                begin_overlay_run(c, &g, &staging)?;
+            } else {
+                apply_impl(c)?;
+                if let Err(error) = staging.record_session(staging::state::RunKind::Game, None, None, None) {
+                    let _ = staging.finish_run(Path::new(&g.path));
+                    let _ = clear_deployment(c);
+                    return Err(error);
+                }
             }
             if let Err(error) = game::launch(&g, &c.db.settings) {
                 let _ = staging.finish_run(Path::new(&g.path));
@@ -696,6 +704,86 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         result
     })
     .await
+}
+
+/// Overlay mode needs Linux, Lutris, unprivileged user namespaces and a free
+/// `system.prefix_command`. Anything else falls back to the deployment mode.
+#[cfg(target_os = "linux")]
+fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<bool> {
+    if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
+        return Ok(false);
+    }
+    if !overlay::ns::user_namespaces_available() {
+        eprintln!("overlay: unprivileged user namespaces are unavailable; using deployment mode");
+        return Ok(false);
+    }
+    let Some(config) = lutris::config_for_root(&game.root()) else {
+        eprintln!("overlay: Lutris configuration not found; using deployment mode");
+        return Ok(false);
+    };
+    let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
+    match overlay::launch::ensure_prefix_command(&config, &wrapper)? {
+        overlay::launch::PrefixStatus::Set | overlay::launch::PrefixStatus::Already => Ok(true),
+        overlay::launch::PrefixStatus::Conflict(existing) => {
+            eprintln!("overlay: Lutris prefix_command is already “{existing}”; using deployment mode");
+            Ok(false)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn overlay_ready(_c: &mut Core, _game: &GameInfo) -> Result<bool> {
+    Ok(false)
+}
+
+/// Prepares the farm, session and run lock for an overlay run. The real game
+/// folder is never modified; any leftover deployment from mode C is purged.
+#[cfg(target_os = "linux")]
+fn begin_overlay_run(c: &mut Core, game: &GameInfo, staging: &staging::state::Staging) -> Result<()> {
+    let attempt = (|| -> Result<()> {
+        staging.recover_pending()?;
+        if !c.deployment.files.is_empty() {
+            deploy::purge(game, &c.deployment)?;
+            c.deployment = Deployment::default();
+            write_json(&c.paths.deployment, &c.deployment)?;
+        }
+        let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
+        let layers = overlay::build_layers(&overlay::specs_from_plan(&plan, &c.db), &overlay::layers_root(&c.paths.data))?;
+        overlay::reap_work(&c.paths.data, None);
+        let work = overlay::make_work(&c.paths.data, "run")?;
+        let session = overlay::session::OverlaySession {
+            game: game.path.clone(),
+            upper: c.paths.overwrite.to_string_lossy().into_owned(),
+            work: work.to_string_lossy().into_owned(),
+            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+            started_at: now(),
+            origins: overlay::session::origins_from_plan(&plan),
+            upper_before: overlay::session::upper_files(&c.paths.overwrite),
+        };
+        staging.begin_overlay(Path::new(&game.path))?;
+        if let Err(error) = session.save(&c.paths.data) {
+            let _ = overlay::remove_work(&work);
+            let _ = staging.finish_run(Path::new(&game.path));
+            return Err(error);
+        }
+        let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
+        if let Some(config) = lutris::config_for_root(&game.root()) {
+            if let Err(error) = overlay::launch::ensure_prefix_command(&config, &wrapper) {
+                eprintln!("overlay: could not set the Lutris prefix command: {error:#}");
+            }
+        }
+        staging.record_session(staging::state::RunKind::Game, None, None, None)?;
+        Ok(())
+    })();
+    if attempt.is_err() {
+        let _ = overlay::session::OverlaySession::clear(&c.paths.data);
+    }
+    attempt
+}
+
+#[cfg(not(target_os = "linux"))]
+fn begin_overlay_run(_c: &mut Core, _game: &GameInfo, _staging: &staging::state::Staging) -> Result<()> {
+    bail!("overlay mode is only supported on Linux");
 }
 
 #[tauri::command]
@@ -3104,7 +3192,7 @@ fn forward_nxm(app: &AppHandle, args: &[String]) {
     }
 }
 
-fn portable_data_dir() -> PathBuf {
+pub(crate) fn portable_data_dir() -> PathBuf {
     let program = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok());
     if let Some(dir) = program.as_deref().and_then(Path::parent) {
         if dir.join("portable.txt").exists() {
@@ -3678,6 +3766,14 @@ pub fn run_cli() -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("overlay-session-exec") {
+        if let Err(error) = overlay::launch::exec_session() {
+            eprintln!("overlay session exec: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     if overlay::ns::is_exec_invocation() {
         if let Err(error) = overlay::ns::exec_from_env() {

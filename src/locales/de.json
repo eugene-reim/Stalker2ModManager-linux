@@ -491,6 +491,8 @@
   "settings.launch.manageOverridesHint": "Trägt für von S2MM eingesetzte DLLs „n,b“ in die Wine-DLL-Overrides des gewählten Lutris-Spiels ein. Vor der ersten Änderung wird die Lutris-Konfiguration gesichert; bestehende abweichende Werte bleiben unangetastet.",
   "settings.launch.manualId": "Lutris-ID (manuell)",
   "settings.launch.method": "Startmethode",
+  "settings.launch.overlay": "Overlay-Modus (experimentell)",
+  "settings.launch.overlayHint": "Linux, Lutris und unprivilegierte User-Namespaces. Mods werden für das laufende Spiel zusammengeführt statt in den Spielordner kopiert; sonst normaler Deploy.",
   "settings.launch.methodHint": "„Automatisch“ startet Steam-Versionen über Steam, andere direkt über die EXE.",
   "settings.launch.noLutrisEntry": "Kein Lutris-Eintrag für dieses Spiel gefunden. Wähle das passende Spiel aus der Liste.",
   "settings.launch.savedId": "Gespeicherte ID: {id}",

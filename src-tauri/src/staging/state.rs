@@ -71,6 +71,15 @@ pub enum RunKind {
     Tool,
 }
 
+/// How a run exposes the mods: a physical deployment (mode C) or an overlay.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RunMode {
+    #[default]
+    Deploy,
+    Overlay,
+}
+
 /// A deployment session that has been started but not finished.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +106,9 @@ pub struct RunState {
     pub pid: Option<u32>,
     #[serde(default)]
     pub process_started_at: u64,
+    /// Physical deployment or per-process overlay.
+    #[serde(default)]
+    pub mode: RunMode,
 }
 
 impl Default for RunState {
@@ -114,6 +126,7 @@ impl Default for RunState {
             tool_name: None,
             pid: None,
             process_started_at: 0,
+            mode: RunMode::Deploy,
         }
     }
 }
@@ -355,6 +368,7 @@ impl Staging {
                 tool_name: None,
                 pid: None,
                 process_started_at: 0,
+                mode: RunMode::Deploy,
             };
             write_json(&self.paths.baseline, &baseline)?;
             manifest.save(&self.paths.manifest)?;
@@ -434,6 +448,63 @@ impl Staging {
         self.begin_run(game_path, plan, deployment)
     }
 
+    /// Takes the run lock for an overlay run. No baseline/manifest: the real
+    /// game folder is never modified, so there is nothing to restore.
+    pub fn begin_overlay(&self, game_path: &Path) -> Result<()> {
+        if self.paths.run.exists() || self.paths.lock.exists() {
+            bail!(tr!(
+                "Es läuft bereits ein S2MM-Prozess. Bitte zuerst beenden.",
+                "An S2MM-owned process is already running. Stop it first.",
+                "Уже запущен процесс S2MM. Сначала остановите его."
+            ));
+        }
+        if !game_path.is_dir() {
+            bail!(tr!(
+                "Spielordner {} existiert nicht",
+                "Game folder {} does not exist",
+                "Папка игры {} не существует",
+                game_path.display()
+            ));
+        }
+        std::fs::create_dir_all(&self.paths.root)?;
+        let lock_info = LockInfo {
+            pid: std::process::id(),
+            started_at: now(),
+            game_path: game_path.to_string_lossy().into_owned(),
+        };
+        let mut lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.paths.lock)
+            .context(tr!("Sperre anlegen", "Creating lock", "Создание блокировки"))?;
+        let state = RunState {
+            game_path: game_path.to_string_lossy().into_owned(),
+            started_at: now(),
+            mode: RunMode::Overlay,
+            ..RunState::default()
+        };
+        if let Err(error) = (|| -> Result<()> {
+            lock.write_all(&serde_json::to_vec_pretty(&lock_info)?)?;
+            lock.sync_all()?;
+            write_json(&self.paths.run, &state)?;
+            Ok(())
+        })() {
+            drop(lock);
+            let _ = std::fs::remove_file(&self.paths.lock);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn clear_overlay_state(&self) -> Result<()> {
+        for path in [&self.paths.run, &self.paths.lock] {
+            if path.exists() {
+                std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Records what was launched (game/tool, pid) so an app restart can still
     /// offer Stop and target the right process tree.
     pub fn record_session(
@@ -479,6 +550,11 @@ impl Staging {
                 state.game_path
             ));
         }
+        if state.mode == RunMode::Overlay {
+            crate::overlay::session::finish(&self.data, &self.overwrite)?;
+            self.clear_overlay_state()?;
+            return Ok(RecoveryOutcome::default());
+        }
         self.recover_state(&state, game_path)
     }
 
@@ -503,6 +579,11 @@ impl Staging {
         // unconditionally made every startup during a game session report a
         // failed recovery even when there was nothing to recover.
         ensure_state_stopped(&state, is_game_running())?;
+        if state.mode == RunMode::Overlay {
+            crate::overlay::session::finish(&self.data, &self.overwrite)?;
+            self.clear_overlay_state()?;
+            return Ok(RecoveryOutcome::default());
+        }
         let game_path = PathBuf::from(&state.game_path);
         if !game_path.is_dir() {
             bail!(tr!(
