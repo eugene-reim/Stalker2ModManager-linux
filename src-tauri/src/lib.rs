@@ -3027,7 +3027,7 @@ fn load_headless_core() -> Result<Core> {
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "mod" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "help" | "--help" | "-h")
     )
 }
 
@@ -3046,6 +3046,8 @@ fn cli_usage() {
            s2mm overwrite sync <mod-id> [--path <overwrite path>]\n\
            s2mm overwrite create-mod <name>\n\
            s2mm overwrite clear\n\
+           s2mm staging status [--json]\n\
+           s2mm staging recover [--json]\n\
            s2mm mod list\n\
            s2mm mod enable <mod-id>\n\
            s2mm mod disable <mod-id>\n\
@@ -3378,6 +3380,47 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown overwrite command: {sub}"),
             }
         }
+        "staging" => {
+            let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "status" => {
+                    let status = staging.status()?;
+                    let value = serde_json::to_value(&status)?;
+                    json_or(json, value, || {
+                        println!("staging:  {}", if status.running { "running" } else { "idle" });
+                        if status.stale_lock {
+                            println!("lock:     stale");
+                        }
+                        if let Some(run) = &status.run {
+                            println!("game:     {}", run.game_path);
+                            println!("started:  {}", run.started_at);
+                            println!("manifest: {} files", run.manifest_files);
+                            println!("baseline: {} files", run.baseline_files);
+                        } else {
+                            println!("manifest: {} files", status.manifest_files);
+                            println!("baseline: {} files", status.baseline_files);
+                        }
+                    });
+                }
+                "recover" => {
+                    let outcome = staging.recover_pending()?;
+                    let value = serde_json::to_value(&outcome)?;
+                    json_or(json, value, || {
+                        println!("actions:   {}", outcome.actions);
+                        println!("removed:   {}", outcome.removed);
+                        println!("restored:  {}", outcome.restored);
+                        println!("overwrite: {}", outcome.moved_to_overwrite);
+                        println!("left:      {}", outcome.left_alone);
+                        println!("dirs:      {}", outcome.removed_dirs);
+                        for moved in &outcome.overwrite {
+                            println!("  {} -> {}", moved.source, moved.target);
+                        }
+                    });
+                }
+                _ => bail!("unknown staging command: {sub}"),
+            }
+        }
         "mod" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("list");
             match sub {
@@ -3447,6 +3490,26 @@ pub fn run() {
                 }
             }
             let deployment: Deployment = read_json(&paths.deployment)?;
+            // Mode C: a crash during a previous staging run leaves a manifest and
+            // baseline behind. Restore the game before the UI offers another apply.
+            match staging::state::Staging::new(&paths.data, &paths.overwrite).recover_pending() {
+                Ok(outcome) if outcome.actions > 0 => recovery_warnings.push(tr!(
+                    "Staging-Wiederherstellung: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {dirs} Ordner aufgeräumt.",
+                    "Staging recovery: {removed} removed, {restored} restored, {moved} moved to Overwrite, {dirs} folders cleaned.",
+                    "Восстановление staging: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, очищено папок {dirs}.",
+                    removed = outcome.removed,
+                    restored = outcome.restored,
+                    moved = outcome.moved_to_overwrite,
+                    dirs = outcome.removed_dirs
+                )),
+                Ok(_) => {}
+                Err(e) => recovery_warnings.push(tr!(
+                    "Staging-Wiederherstellung fehlgeschlagen: {e:#}",
+                    "Staging recovery failed: {e:#}",
+                    "Не удалось восстановить staging: {e:#}",
+                    e = e
+                )),
+            }
             match nxm_startup_action(nexus::ENABLED, db.settings.nxm_handler) {
                 NxmStartup::Register => {
                     // Refresh the desktop entry too: the AppImage path can change

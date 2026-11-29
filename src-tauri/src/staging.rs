@@ -17,3 +17,4 @@
 pub(crate) mod manifest;
 pub(crate) mod recovery;
 pub(crate) mod snapshot;
+pub(crate) mod state;
