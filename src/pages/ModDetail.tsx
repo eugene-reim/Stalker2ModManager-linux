@@ -263,7 +263,7 @@ function Overview({ mod }: { mod: ModView }) {
           <ul className="space-y-1.5 text-[13px]">
             {selectedOptions.map((o, i) => (
               <li key={i} className="flex gap-2">
-                <span className="text-dim">{t(o.group)}:</span>
+                <span className="text-dim">{o.group}:</span>
                 <span>{o.names.length ? o.names.join(", ") : <em className="text-dim">{t("mods.detail.none")}</em>}</span>
               </li>
             ))}

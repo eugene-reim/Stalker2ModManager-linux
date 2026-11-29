@@ -28,11 +28,11 @@ import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { AutosortDialog } from "./AutosortDialog";
 import { Ue4ssSignatureWarning } from "../components/Ue4ssSignatureWarning";
-import { t, tp } from "../i18n";
+import { t, tp, type MessageKey } from "../i18n";
 
 type Filter = "all" | "enabled" | "disabled" | "updates" | "issues";
 
-const filters: { id: Filter; label: string }[] = [
+const filters: { id: Filter; label: MessageKey }[] = [
   { id: "all", label: "mods.filter.all" },
   { id: "enabled", label: "mods.filter.enabled" },
   { id: "disabled", label: "mods.filter.disabled" },

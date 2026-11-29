@@ -1,10 +1,15 @@
 import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { locale, t } from "../i18n";
+import { locale, t, type MessageKey } from "../i18n";
 
 export function confirmDialog(message: string, okLabel?: string) {
-  return ask(message, { title: "S2MM", kind: "warning", okLabel: okLabel ?? t("common.action.yes"), cancelLabel: t("common.action.cancel") });
+  return ask(message, {
+    title: "S2MM",
+    kind: "warning",
+    okLabel: okLabel ?? t("common.action.yes"),
+    cancelLabel: t("common.action.cancel"),
+  });
 }
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
@@ -256,7 +261,7 @@ export function profileName(id?: string, name?: string) {
   return name ?? "";
 }
 
-export const platformLabel: Record<string, string> = {
+export const platformLabel: Record<string, MessageKey> = {
   steam: "platforms.steam",
   gamePass: "platforms.gamePass",
   gog: "platforms.gog",
@@ -265,7 +270,7 @@ export const platformLabel: Record<string, string> = {
 };
 
 /** Labels are translation keys – render them through t(). */
-export const kindLabel: Record<string, { label: string; title: string }> = {
+export const kindLabel: Record<string, { label: MessageKey; title: MessageKey }> = {
   pak: { label: "kinds.pak.label", title: "kinds.pak.title" },
   zoneKit: { label: "kinds.zoneKit.label", title: "kinds.zoneKit.title" },
   ue4ss: { label: "kinds.ue4ss.label", title: "kinds.ue4ss.title" },

@@ -3,13 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, ScrollText } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { t } from "../i18n";
+import { t, type MessageKey } from "../i18n";
 import { Button, Modal } from "./ui";
 
 export const REPO_URL = "https://github.com/eugene-reim/Stalker2ModManager-linux";
 
 /** People and projects S2MM builds on. Names are not translated. */
-const CREDITS: { name: string; url: string; what: string }[] = [
+const CREDITS: { name: string; url: string; what: MessageKey }[] = [
   { name: "joric – Stalker 2 interactive map", url: "https://github.com/joric/stalker", what: "about.credits.map" },
   { name: "UE4SS (RE-UE4SS)", url: "https://github.com/UE4SS-RE/RE-UE4SS", what: "about.credits.ue4ss" },
   {
@@ -39,14 +39,16 @@ export function AboutSection() {
         <span className="font-mono text-muted">S2MM v{state.appVersion}</span>
         <span className="text-dim">·</span>
         <span className="text-muted">{t("about.license")}</span>
-        <Button size="sm" variant="ghost" icon={<ExternalLink size={14} />} className="ml-auto" onClick={() => run(() => api.openUrl(REPO_URL))}>
-          GitHub
-        </Button>
         <Button
           size="sm"
-          icon={<ScrollText size={14} />}
-          onClick={async () => setNotices(await invoke<string>("third_party_notices"))}
+          variant="ghost"
+          icon={<ExternalLink size={14} />}
+          className="ml-auto"
+          onClick={() => run(() => api.openUrl(REPO_URL))}
         >
+          GitHub
+        </Button>
+        <Button size="sm" icon={<ScrollText size={14} />} onClick={async () => setNotices(await invoke<string>("third_party_notices"))}>
           {t("about.notices.title")}
         </Button>
       </div>
@@ -65,9 +67,7 @@ export function AboutSection() {
         </ul>
       </div>
 
-      <p className="text-xs leading-relaxed text-dim">
-        {t("about.disclaimer")}
-      </p>
+      <p className="text-xs leading-relaxed text-dim">{t("about.disclaimer")}</p>
 
       {notices !== null && (
         <Modal title={t("about.notices.title")} onClose={() => setNotices(null)} width="max-w-4xl">

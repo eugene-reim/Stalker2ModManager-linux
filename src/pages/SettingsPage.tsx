@@ -349,7 +349,7 @@ export function SettingsPage() {
                   if (next) setState(next);
                 }}
               >
-                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("settings.ue4ss.install")}
+                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("common.action.install")}
               </Button>
               <Button
                 size="sm"

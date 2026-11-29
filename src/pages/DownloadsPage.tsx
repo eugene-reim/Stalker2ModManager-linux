@@ -73,46 +73,44 @@ export function DownloadsPage() {
       <div className="mx-auto max-w-4xl px-8 py-7">
         <div className="flex items-start gap-4">
           <div className="flex-1">
-            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("Downloads")}</h1>
+            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.downloads")}</h1>
             <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-              {t("Klicke auf Nexus Mods bei einer Datei auf")} <strong className="text-text">{t("„Mod Manager Download“")}</strong>{" "}
-              {t(
-                "– S2MM lädt sie herunter und installiert sie automatisch. Updates ersetzen die vorhandene Mod und behalten Reihenfolge und Optionen bei.",
-              )}
+              {t("downloads.intro.before")} <strong className="text-text">{t("downloads.intro.strong")}</strong>{" "}
+              {t("downloads.intro.after")}
             </p>
           </div>
           <Button icon={<ExternalLink size={15} />} onClick={() => run(() => api.openUrl(`${NEXUS_GAME_URL}/mods/`))}>
-            {t("Nexus öffnen")}
+            {t("downloads.openNexus")}
           </Button>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-3">
           <Status
             ok={connected}
-            label={t("Nexus-Konto")}
+            label={t("downloads.status.account")}
             detail={
               state.nexusUser
                 ? `${state.nexusUser.name}${state.nexusUser.isPremium ? " · Premium" : ""}`
                 : connected
-                  ? t("Schlüssel hinterlegt")
-                  : t("Nicht verbunden")
+                  ? t("downloads.status.keySaved")
+                  : t("downloads.status.notConnected")
             }
           />
           <Status
             ok={nxmActive}
-            label={t("nxm-Links")}
+            label={t("settings.nexus.nxmToggle")}
             detail={
               nxmActive
-                ? t("S2MM öffnet „Mod Manager Download“")
+                ? t("downloads.status.nxmActive")
                 : state.nexusEnabled
-                  ? t("Nicht als Handler registriert")
-                  : t("In dieser Version deaktiviert")
+                  ? t("downloads.status.nxmInactive")
+                  : t("downloads.status.nxmDisabled")
             }
           />
         </div>
         {state.nexusEnabled && (!connected || !state.settings.nxmHandler) && (
           <Button className="mt-3" size="sm" onClick={() => setPage("settings")}>
-            {t("In den Einstellungen einrichten")}
+            {t("downloads.setup")}
           </Button>
         )}
 
@@ -122,7 +120,7 @@ export function DownloadsPage() {
             <Input
               value={link}
               onChange={(e) => setLink(e.target.value)}
-              placeholder={t("nxm://stalker2heartofchornobyl/mods/…  (Link manuell einfügen)")}
+              placeholder={t("downloads.linkPlaceholder")}
               className="pl-9 font-mono text-xs"
             />
           </div>
@@ -133,14 +131,14 @@ export function DownloadsPage() {
               setLink("");
             }}
           >
-            {t("Herunterladen")}
+            {t("downloads.download")}
           </Button>
         </div>
 
         <div className="mt-6">
           {downloads.length === 0 ? (
-            <Empty icon={<DownloadIcon size={40} />} title={t("Keine Downloads")}>
-              {t("Heruntergeladene Mods erscheinen hier.")}
+            <Empty icon={<DownloadIcon size={40} />} title={t("downloads.empty.title")}>
+              {t("downloads.empty.body")}
             </Empty>
           ) : (
             <ul className="space-y-2">
@@ -161,35 +159,32 @@ export function DownloadsPage() {
                         <span className="text-dim"> · {formatBytes(speeds.get(d.id)?.speed ?? 0)}/s</span>
                       </span>
                     )}
-                    {d.state === "done" && <Badge tone="accent">{t("Heruntergeladen")}</Badge>}
+                    {d.state === "done" && <Badge tone="accent">{t("downloads.state.downloaded")}</Badge>}
                     {d.state === "installed" && (
                       <Badge tone="ok">
-                        <CheckCircle2 size={11} /> {t("Installiert")}
+                        <CheckCircle2 size={11} /> {t("downloads.state.installed")}
                       </Badge>
                     )}
                     {d.state === "failed" && (
                       <Badge tone="danger">
-                        <XCircle size={11} /> {t("Fehler")}
+                        <XCircle size={11} /> {t("common.state.error")}
                       </Badge>
                     )}
                     {(d.state === "done" || d.state === "failed") && d.received > 0 && (
                       <Button
                         size="sm"
                         variant={d.state === "done" ? "primary" : "secondary"}
-                        onClick={() => run(() => api.installDownload(d.id), { busy: t("Installiere …") })}
+                        onClick={() => run(() => api.installDownload(d.id), { busy: t("downloads.busy.installing") })}
                       >
-                        {t("Installieren")}
+                        {t("downloads.install")}
                       </Button>
                     )}
                     {d.state !== "running" && (
                       <>
-                        <IconButton label={t("Download-Ordner öffnen")} onClick={() => run(() => api.openLocation("downloads"))}>
+                        <IconButton label={t("downloads.openFolder")} onClick={() => run(() => api.openLocation("downloads"))}>
                           <FolderOpen size={15} />
                         </IconButton>
-                        <IconButton
-                          label={t("Aus Liste entfernen und Datei löschen")}
-                          onClick={() => run(() => api.removeDownload(d.id, true))}
-                        >
+                        <IconButton label={t("downloads.remove")} onClick={() => run(() => api.removeDownload(d.id, true))}>
                           <Trash2 size={15} />
                         </IconButton>
                       </>
