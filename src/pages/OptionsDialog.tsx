@@ -5,9 +5,9 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Modal } from "../components/ui";
 import type { GroupKind, ModOption, ModView, OptionGroup } from "../types";
-import { t } from "../i18n";
+import { t, type MessageKey } from "../i18n";
 
-const kindHint: Record<GroupKind, string> = {
+const kindHint: Record<GroupKind, MessageKey> = {
   exactlyOne: "options.group.exactlyOne",
   atMostOne: "options.group.atMostOne",
   atLeastOne: "options.group.atLeastOne",
@@ -75,9 +75,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
   };
   const hasImages = mod.layout.groups.some((g) => g.options.some((o) => o.image));
   const preview =
-    focus ??
-    mod.layout.groups.flatMap((g) => g.options.filter((o) => (sel[g.id] ?? []).includes(o.id))).find((o) => o.image) ??
-    null;
+    focus ?? mod.layout.groups.flatMap((g) => g.options.filter((o) => (sel[g.id] ?? []).includes(o.id))).find((o) => o.image) ?? null;
 
   const save = async () => {
     const s = await run(() => api.setSelection(mod.id, sel));
@@ -89,24 +87,29 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
 
   return (
     <Modal
-      title={<>{t("options.title")} <span className="text-accent">{mod.name}</span></>}
+      title={
+        <>
+          {t("options.title")} <span className="text-accent">{mod.name}</span>
+        </>
+      }
       onClose={onClose}
       width={hasImages ? "max-w-5xl" : "max-w-2xl"}
       footer={
         <>
           {errors.length > 0 && <span className="mr-auto self-center text-xs text-danger">{errors[0]}</span>}
-          <Button variant="ghost" onClick={onClose}>{t("common.action.cancel")}</Button>
-          <Button variant="primary" onClick={save} disabled={errors.length > 0}>{t("common.action.accept")}</Button>
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.action.cancel")}
+          </Button>
+          <Button variant="primary" onClick={save} disabled={errors.length > 0}>
+            {t("common.action.accept")}
+          </Button>
         </>
       }
     >
       <div className={hasImages ? "grid grid-cols-[1fr_340px] gap-6" : ""}>
         <div className="space-y-6">
           <p className="text-[13px] leading-relaxed text-muted">
-            {mod.layout.fomod
-              ? t("options.hint.fomod")
-              : t("options.hint.variants")}{" "}
-            {t("options.hint.selection")}
+            {mod.layout.fomod ? t("options.hint.fomod") : t("options.hint.variants")} {t("options.hint.selection")}
           </p>
           {steps.map(([step, groups]) => (
             <div key={step} className="space-y-4">
@@ -116,7 +119,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                 return (
                   <fieldset key={g.id} className="rounded-lg border border-line bg-bg/40 p-3">
                     <legend className="px-1.5">
-                      <span className="text-sm font-medium">{t(g.name)}</span>
+                      <span className="text-sm font-medium">{g.name}</span>
                       <span className="ml-2 text-xs text-dim">{t(kindHint[g.kind])}</span>
                     </legend>
                     <div className="space-y-1">
@@ -143,7 +146,9 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                             />
                             <span className="min-w-0">
                               <span className="block text-sm">{o.name}</span>
-                              {o.description && <span className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">{o.description}</span>}
+                              {o.description && (
+                                <span className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">{o.description}</span>
+                              )}
                             </span>
                           </label>
                         );
