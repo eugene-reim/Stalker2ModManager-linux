@@ -15,3 +15,4 @@
 //! - A missing/empty baseline disables Overwrite capture instead of guessing.
 
 pub(crate) mod manifest;
+pub(crate) mod snapshot;
