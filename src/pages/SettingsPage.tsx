@@ -8,7 +8,7 @@ import { VanillaDialog } from "../components/VanillaDialog";
 import { AboutSection } from "../components/About";
 import { Ue4ssSignatureWarning, installCustomUe4ss } from "../components/Ue4ssSignatureWarning";
 import type { DetectedInstall, LutrisDiscovery, LutrisGame, Settings } from "../types";
-import { LANGUAGES, t } from "../i18n";
+import { LANGUAGES, t, tp } from "../i18n";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -68,7 +68,10 @@ export function SettingsPage() {
   }, [state?.isLinux, state?.settings.launchMethod]);
 
   useEffect(() => {
-    api.detectGames().then(setDetected).catch(() => {});
+    api
+      .detectGames()
+      .then(setDetected)
+      .catch(() => {});
   }, []);
 
   if (!state) return null;
@@ -83,9 +86,9 @@ export function SettingsPage() {
   };
 
   const browseGame = async () => {
-    const dir = await open({ directory: true, title: t("Stalker-2-Spielordner wählen") });
+    const dir = await open({ directory: true, title: t("setup.choose.folderTitle") });
     if (typeof dir === "string") {
-      const next = await run(() => api.setGamePath(dir), { success: t("Spielordner geändert.") });
+      const next = await run(() => api.setGamePath(dir), { success: t("settings.toast.gamePathChanged") });
       if (next) setState(next);
     }
   };
@@ -96,26 +99,26 @@ export function SettingsPage() {
     const matched = matchedId != null ? discovery.games.find((g) => g.id === matchedId) : undefined;
     if (matched) {
       const next = await save({ lutrisId: matched.id });
-      if (next) toast("success", t("Lutris-Spiel „{name}“ ausgewählt.", { name: matched.name }));
+      if (next) toast("success", t("settings.launch.lutrisSelected", { name: matched.name }));
     } else {
-      toast("error", t("Kein Lutris-Eintrag für dieses Spiel gefunden. Wähle das passende Spiel aus der Liste."));
+      toast("error", t("settings.launch.noLutrisEntry"));
     }
   };
 
   const changeLibrary = async () => {
-    const dir = await open({ directory: true, title: t("Mod-Bibliothek wählen") });
+    const dir = await open({ directory: true, title: t("settings.data.chooseLibrary") });
     if (typeof dir !== "string") return;
     const next = await run(() => api.setModLibrary(dir), {
-      busy: t("Bibliothek wird verschoben …"),
-      success: t("Bibliothek verschoben."),
+      busy: t("settings.data.movingLibrary"),
+      success: t("settings.data.libraryMoved"),
     });
     if (next) setState(next);
   };
 
   const resetLibrary = async () => {
     const next = await run(() => api.setModLibrary(null), {
-      busy: t("Bibliothek wird verschoben …"),
-      success: t("Bibliothek verschoben."),
+      busy: t("settings.data.movingLibrary"),
+      success: t("settings.data.libraryMoved"),
     });
     if (next) setState(next);
   };
@@ -123,30 +126,44 @@ export function SettingsPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-8 py-7 pb-16">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("Einstellungen")}</h1>
+        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("settings.title")}</h1>
 
-        <Section title={t("Sprache")}>
-          <Row label={t("Sprache der Oberfläche")} desc={t("„Automatisch“ folgt der Systemsprache.")}>
-            <select className={selectCls} value={s.language} onChange={(e) => save({ language: e.target.value })} aria-label={t("Sprache")}>
-              <option value="auto">{t("Automatisch")}</option>
+        <Section title={t("settings.section.language")}>
+          <Row label={t("settings.language.label")} desc={t("settings.language.hint")}>
+            <select
+              className={selectCls}
+              value={s.language}
+              onChange={(e) => save({ language: e.target.value })}
+              aria-label={t("settings.section.language")}
+            >
+              <option value="auto">{t("common.label.auto")}</option>
               {LANGUAGES.map((l) => (
-                <option key={l.id} value={l.id}>{l.label}</option>
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
               ))}
             </select>
           </Row>
         </Section>
 
-        <Section title={t("Spiel")}>
-          <Field label={t("Spielordner")}>
+        <Section title={t("settings.section.game")}>
+          <Field label={t("settings.game.folder")}>
             <div className="flex gap-2">
               <Input readOnly value={game?.path ?? ""} className="font-mono text-xs" />
-              <Button icon={<FolderSearch size={15} />} onClick={browseGame}>{t("Ändern")}</Button>
-              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("game"))} aria-label={t("Spielordner öffnen")} />
+              <Button icon={<FolderSearch size={15} />} onClick={browseGame}>
+                {t("common.action.change")}
+              </Button>
+              <Button
+                variant="ghost"
+                icon={<FolderOpen size={15} />}
+                onClick={() => run(() => api.openLocation("game"))}
+                aria-label={t("shell.topbar.openGameFolder")}
+              />
             </div>
           </Field>
           {detected.filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase()).length > 0 && (
             <div className="text-xs text-muted">
-              {t("Weitere Installationen:")}{" "}
+              {t("settings.game.otherInstalls")}{" "}
               {detected
                 .filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase())
                 .map((d) => (
@@ -163,63 +180,71 @@ export function SettingsPage() {
                 ))}
             </div>
           )}
-          <Row label={t("Plattform")} desc={t("Bestimmt Startmethode und Konfigurationsordner.")}>
+          <Row label={t("settings.game.platform")} desc={t("settings.game.platformHint")}>
             <select className={selectCls} value={s.platform} onChange={(e) => save({ platform: e.target.value as Settings["platform"] })}>
               {Object.entries(platformLabel).map(([k, v]) => (
-                <option key={k} value={k}>{k === "unknown" ? t("Automatisch") : t(v)}</option>
+                <option key={k} value={k}>
+                  {k === "unknown" ? t("common.label.auto") : t(v)}
+                </option>
               ))}
             </select>
           </Row>
           {game && (
             <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-xs">
-              <dt className="text-dim">{t("Mods-Ordner")}</dt>
+              <dt className="text-dim">{t("settings.game.modsFolder")}</dt>
               <dd className="font-mono text-muted">{game.modsDir}</dd>
               <dt className="text-dim">UE4SS</dt>
-              <dd className="text-muted">{game.ue4ssInstalled ? t("installiert ({dir})", { dir: game.ue4ssModsDir }) : t("nicht installiert – Lua-Mods benötigen UE4SS")}</dd>
+              <dd className="text-muted">
+                {game.ue4ssInstalled ? t("settings.game.ue4ssInstalled", { dir: game.ue4ssModsDir }) : t("settings.game.ue4ssMissing")}
+              </dd>
               {game.build && (
                 <>
-                  <dt className="text-dim">{t("Steam-Build")}</dt>
+                  <dt className="text-dim">{t("settings.game.steamBuild")}</dt>
                   <dd className="font-mono text-muted">{game.build}</dd>
                 </>
               )}
             </dl>
           )}
-          <Field label={t("Konfigurationsordner (Engine.ini)")} hint={t("Leer lassen für automatisch: {dir}", { dir: game?.configDir ?? "–" })}>
+          <Field label={t("settings.game.configDir")} hint={t("settings.game.configDirHint", { dir: game?.configDir ?? "–" })}>
             <div className="flex gap-2">
-              <Input value={configDir} onChange={(e) => setConfigDir(e.target.value)} placeholder={t("Automatisch")} className="font-mono text-xs" />
-              <Button disabled={configDir === (s.configDir ?? "")} onClick={() => save({ configDir: configDir.trim() || null })}>{t("Übernehmen")}</Button>
+              <Input
+                value={configDir}
+                onChange={(e) => setConfigDir(e.target.value)}
+                placeholder={t("common.label.auto")}
+                className="font-mono text-xs"
+              />
+              <Button disabled={configDir === (s.configDir ?? "")} onClick={() => save({ configDir: configDir.trim() || null })}>
+                {t("common.action.accept")}
+              </Button>
             </div>
           </Field>
         </Section>
 
-        <Section title={t("Spielstart")}>
-          <Row label={t("Startmethode")} desc={t("„Automatisch“ startet Steam-Versionen über Steam, andere direkt über die EXE.")}>
+        <Section title={t("settings.section.launch")}>
+          <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
             <select
               className={selectCls}
               value={s.launchMethod}
               onChange={(e) => save({ launchMethod: e.target.value as Settings["launchMethod"] })}
             >
-              <option value="auto">{t("Automatisch")}</option>
-              <option value="steam">{t("Über Steam")}</option>
-              <option value="direct">{t("Direkt (EXE)")}</option>
-              {state.isLinux && <option value="lutris">{t("Über Lutris")}</option>}
+              <option value="auto">{t("common.label.auto")}</option>
+              <option value="steam">{t("settings.launch.steam")}</option>
+              <option value="direct">{t("settings.launch.direct")}</option>
+              {state.isLinux && <option value="lutris">{t("settings.launch.lutris")}</option>}
             </select>
           </Row>
           {s.launchMethod === "lutris" && state.isLinux && (
             <>
-              <Row
-                label={t("Lutris-Spiel")}
-                desc={t("Lutris startet das Spiel mit seiner eigenen Wine- und DXVK-Konfiguration.")}
-              >
+              <Row label={t("settings.launch.lutrisGame")} desc={t("settings.launch.lutrisHint")}>
                 <div className="flex items-center gap-2">
                   <select
                     className={selectCls}
                     value={s.lutrisId ?? ""}
                     onChange={(e) => save({ lutrisId: e.target.value ? Number(e.target.value) : null })}
                   >
-                    <option value="">{t("Spiel auswählen …")}</option>
+                    <option value="">{t("settings.launch.chooseGame")}</option>
                     {s.lutrisId != null && !lutrisGames.some((g) => g.id === s.lutrisId) && (
-                      <option value={s.lutrisId}>{t("Gespeicherte ID: {id}", { id: s.lutrisId })}</option>
+                      <option value={s.lutrisId}>{t("settings.launch.savedId", { id: s.lutrisId })}</option>
                     )}
                     {lutrisGames.map((g) => (
                       <option key={g.id} value={g.id}>
@@ -229,20 +254,12 @@ export function SettingsPage() {
                     ))}
                   </select>
                   <Button size="sm" disabled={lutrisLoading} onClick={detectLutris}>
-                    {lutrisLoading ? t("Suche …") : t("Automatisch ermitteln")}
+                    {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.detect")}
                   </Button>
                 </div>
               </Row>
               {!lutrisLoading && lutrisGames.length === 0 && (
-                <Field
-                  label={t("Lutris-ID (manuell)")}
-                  hint={
-                    lutrisError ??
-                    t(
-                      "Lutris wurde nicht gefunden oder hat keine installierten Spiele. Installiere Lutris bzw. füge das Spiel dort hinzu.",
-                    )
-                  }
-                >
+                <Field label={t("settings.launch.manualId")} hint={lutrisError ?? t("settings.launch.lutrisNotFound")}>
                   <div className="flex gap-2">
                     <Input
                       value={manualLutrisId}
@@ -254,7 +271,7 @@ export function SettingsPage() {
                       disabled={!manualLutrisId || Number(manualLutrisId) === s.lutrisId}
                       onClick={() => save({ lutrisId: manualLutrisId ? Number(manualLutrisId) : null })}
                     >
-                      {t("Übernehmen")}
+                      {t("common.action.accept")}
                     </Button>
                   </div>
                 </Field>
@@ -262,24 +279,17 @@ export function SettingsPage() {
             </>
           )}
           {s.launchMethod === "lutris" && state.isLinux && (
-            <Row
-              label={t("Lutris-DLL-Overrides verwalten")}
-              desc={t("Trägt für von S2MM eingesetzte DLLs „n,b“ in die Wine-DLL-Overrides des gewählten Lutris-Spiels ein. Vor der ersten Änderung wird die Lutris-Konfiguration gesichert; bestehende abweichende Werte bleiben unangetastet.")}
-            >
+            <Row label={t("settings.launch.manageOverrides")} desc={t("settings.launch.manageOverridesHint")}>
               <Toggle
-                label={t("Lutris-DLL-Overrides verwalten")}
+                label={t("settings.launch.manageOverrides")}
                 checked={s.manageLutrisOverrides}
                 onChange={(v) => save({ manageLutrisOverrides: v })}
               />
             </Row>
           )}
           <Field
-            label={t("Startparameter")}
-            hint={
-              s.launchMethod === "lutris"
-                ? t("Lutris ignoriert Startparameter von S2MM. Trage sie stattdessen in den Spieloptionen von Lutris ein.")
-                : t("Zum Beispiel -dx12 oder -nosplash.")
-            }
+            label={t("settings.launch.args")}
+            hint={s.launchMethod === "lutris" ? t("settings.launch.argsLutrisHint") : t("settings.launch.argsHint")}
           >
             <div className="flex gap-2">
               <Input
@@ -288,50 +298,43 @@ export function SettingsPage() {
                 disabled={s.launchMethod === "lutris"}
                 className="font-mono text-xs"
               />
-              <Button
-                disabled={s.launchMethod === "lutris" || args === s.launchArgs}
-                onClick={() => save({ launchArgs: args })}
-              >
-                {t("Übernehmen")}
+              <Button disabled={s.launchMethod === "lutris" || args === s.launchArgs} onClick={() => save({ launchArgs: args })}>
+                {t("common.action.accept")}
               </Button>
             </div>
           </Field>
         </Section>
 
-        <Section title={t("Installation")}>
-          <Row
-            label={t("Harte Links verwenden")}
-            desc={t("Mods werden ohne Kopie in den Spielordner verlinkt (spart Platz und Zeit). Funktioniert nur auf demselben Laufwerk, sonst wird kopiert.")}
-          >
-            <Toggle label={t("Harte Links verwenden")} checked={s.useHardlinks} onChange={(v) => save({ useHardlinks: v })} />
+        <Section title={t("settings.section.installation")}>
+          <Row label={t("settings.install.hardlinks")} desc={t("settings.install.hardlinksHint")}>
+            <Toggle label={t("settings.install.hardlinks")} checked={s.useHardlinks} onChange={(v) => save({ useHardlinks: v })} />
           </Row>
-          <Row
-            label={t("Archivstruktur beibehalten (MO2-Stil)")}
-            desc={t("Dateien behalten ihre Namen und Unterordner aus dem Archiv. Pak-Dateien werden nicht mehr umbenannt; die Reihenfolge ergibt sich aus den Originalnamen und der Mod-Priorität.")}
-          >
+          <Row label={t("settings.install.preserve")} desc={t("settings.install.preserveHint")}>
             <Toggle
-              label={t("Archivstruktur beibehalten")}
+              label={t("settings.install.preserveToggle")}
               checked={s.preserveStructure}
               onChange={(v) => save({ preserveStructure: v })}
             />
           </Row>
           {!s.preserveStructure && (
-            <Row label={t("„_P“-Suffix für Paks erzwingen")} desc={t("Pak-Dateien ohne _P im Namen werden sonst eventuell von den Spieldateien überschrieben.")}>
-              <Toggle label={t("_P-Suffix erzwingen")} checked={s.addPSuffix} onChange={(v) => save({ addPSuffix: v })} />
+            <Row label={t("settings.install.pSuffix")} desc={t("settings.install.pSuffixHint")}>
+              <Toggle label={t("settings.install.pSuffixToggle")} checked={s.addPSuffix} onChange={(v) => save({ addPSuffix: v })} />
             </Row>
           )}
         </Section>
 
-        <Section title={t("UE4SS & Werkzeuge")}>
+        <Section title={t("settings.section.ue4ss")}>
           <Ue4ssSignatureWarning />
           <Row
-            label={t("UE4SS")}
+            label={t("settings.ue4ss.title")}
             desc={
               state.tools.ue4ss.modId
-                ? t("Von S2MM verwaltet{v}. Ausschalten entfernt UE4SS beim nächsten „Anwenden“ wieder aus dem Spiel.", { v: state.tools.ue4ss.version ? ` · ${state.tools.ue4ss.version}` : "" })
+                ? t("settings.ue4ss.managed", {
+                    v: state.tools.ue4ss.version ? ` · ${state.tools.ue4ss.version}` : "",
+                  })
                 : state.tools.ue4ssInGame
-                  ? t("Manuell installiertes UE4SS gefunden. Über „Installieren“ übernimmt S2MM die Verwaltung (die manuelle Version wird gesichert).")
-                  : t("Lua-Scripting-Framework für Mods wie die Live-Karte. Wird bei Bedarf von GitHub geladen (inkl. Stalker-2-Konfiguration) – oder installiere ein eigenes UE4SS-Paket, z. B. von Nexus Mods.")
+                  ? t("settings.ue4ss.manualFound")
+                  : t("settings.ue4ss.description")
             }
           >
             <div className="flex items-center gap-3">
@@ -339,26 +342,29 @@ export function SettingsPage() {
                 size="sm"
                 icon={<Download size={14} />}
                 onClick={async () => {
-                  const next = await run(() => api.ue4ssInstall(), { busy: t("UE4SS wird heruntergeladen …"), success: t("UE4SS installiert – zum Aktivieren „Anwenden“ klicken.") });
+                  const next = await run(() => api.ue4ssInstall(), {
+                    busy: t("common.state.downloadingUe4ss"),
+                    success: t("settings.ue4ss.installedToast"),
+                  });
                   if (next) setState(next);
                 }}
               >
-                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("Installieren")}
+                {state.tools.ue4ss.modId ? t("common.action.refresh") : t("settings.ue4ss.install")}
               </Button>
               <Button
                 size="sm"
                 icon={<FileArchive size={14} />}
-                title={t("Z. B. eine an Stalker 2 angepasste UE4SS-Version von Nexus Mods (zip/7z/rar).")}
+                title={t("settings.ue4ss.customTooltip")}
                 onClick={async () => {
                   const next = await installCustomUe4ss(run);
                   if (next) setState(next);
                 }}
               >
-                {t("Eigene Datei …")}
+                {t("settings.ue4ss.customFile")}
               </Button>
               {state.tools.ue4ss.modId && (
                 <Toggle
-                  label={t("UE4SS aktiv")}
+                  label={t("settings.ue4ss.enabled")}
                   checked={state.tools.ue4ss.enabled}
                   onChange={async (v) => {
                     const next = await run(() => api.setToolEnabled("ue4ss", v));
@@ -368,30 +374,41 @@ export function SettingsPage() {
               )}
             </div>
           </Row>
-          <Field label={t("Port der Live-Karte")} hint={t("Der Server lauscht nur auf 127.0.0.1 (nicht im Netzwerk erreichbar).")}>
+          <Field label={t("settings.ue4ss.portLabel")} hint={t("settings.ue4ss.portHint")}>
             <div className="flex gap-2">
-              <Input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} inputMode="numeric" className="w-32 font-mono text-xs" />
+              <Input
+                value={port}
+                onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))}
+                inputMode="numeric"
+                className="w-32 font-mono text-xs"
+              />
               <Button
                 disabled={!port || Number(port) === s.mapPort || Number(port) < 1024 || Number(port) > 65535}
                 onClick={() => save({ mapPort: Number(port) })}
               >
-                {t("Übernehmen")}
+                {t("common.action.accept")}
               </Button>
             </div>
           </Field>
         </Section>
 
-        <Section title={t("Nexus Mods")}>
+        <Section title={t("settings.section.nexus")}>
           {!state.nexusEnabled ? (
-            <p className="text-[13px] leading-relaxed text-muted">
-              {t("Die direkte Nexus-Anbindung (Login, „Mod Manager Download“, Update-Prüfung) ist in dieser Version noch deaktiviert, bis S2MM bei Nexus Mods als App registriert ist. Lade Mods im Browser herunter und ziehe die Archive einfach in S2MM – Nexus-IDs werden aus dem Dateinamen erkannt.")}
-            </p>
+            <p className="text-[13px] leading-relaxed text-muted">{t("settings.nexus.disabled")}</p>
           ) : (
             <>
               {state.nexusUser || s.nexusApiKey ? (
                 <Row
-                  label={state.nexusUser ? t("Verbunden als {name}", { name: state.nexusUser.name }) : t("API-Schlüssel hinterlegt")}
-                  desc={state.nexusUser ? (state.nexusUser.isPremium ? t("Premium: Updates können direkt heruntergeladen werden.") : t("Kostenloses Konto: Downloads über „Mod Manager Download“ auf der Website.")) : t("Wird beim nächsten Zugriff geprüft.")}
+                  label={
+                    state.nexusUser ? t("settings.nexus.connectedAs", { name: state.nexusUser.name }) : t("settings.nexus.apiKeySaved")
+                  }
+                  desc={
+                    state.nexusUser
+                      ? state.nexusUser.isPremium
+                        ? t("settings.nexus.premium")
+                        : t("settings.nexus.free")
+                      : t("settings.nexus.keyPending")
+                  }
                 >
                   <Button
                     variant="ghost"
@@ -401,97 +418,116 @@ export function SettingsPage() {
                       if (next) setState(next);
                     }}
                   >
-                    {t("Abmelden")}
+                    {t("common.action.signOut")}
                   </Button>
                 </Row>
               ) : (
                 <Field
-                  label={t("Persönlicher API-Schlüssel")}
+                  label={t("settings.nexus.apiKeyLabel")}
                   hint={
                     <>
-                      <button className="text-accent hover:underline" onClick={() => run(() => api.openUrl("https://www.nexusmods.com/users/myaccount?tab=api%20access"))}>
-                        {t("Nexus → Konto → API-Zugriff")} <ExternalLink size={11} className="inline" />
+                      <button
+                        className="text-accent hover:underline"
+                        onClick={() => run(() => api.openUrl("https://www.nexusmods.com/users/myaccount?tab=api%20access"))}
+                      >
+                        {t("settings.nexus.apiKeyLink")} <ExternalLink size={11} className="inline" />
                       </button>{" "}
-                      {t("– dort ganz unten den persönlichen API-Schlüssel kopieren. Er wird nur lokal gespeichert.")}
+                      {t("settings.nexus.apiKeyHint")}
                     </>
                   }
                 >
                   <div className="flex gap-2">
-                    <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t("API-Schlüssel einfügen")} className="font-mono text-xs" />
+                    <Input
+                      type="password"
+                      value={key}
+                      onChange={(e) => setKey(e.target.value)}
+                      placeholder={t("settings.nexus.apiKeyPlaceholder")}
+                      className="font-mono text-xs"
+                    />
                     <Button
                       variant="primary"
                       icon={<KeyRound size={15} />}
                       disabled={key.trim().length < 10}
                       onClick={async () => {
-                        const next = await run(() => api.nexusLogin(key), { busy: t("Prüfe Schlüssel …") });
+                        const next = await run(() => api.nexusLogin(key), { busy: t("settings.nexus.checkingKey") });
                         if (next) {
                           setState(next);
                           setKey("");
-                          toast("success", t("Verbunden als {name}.", { name: next.nexusUser?.name ?? "" }));
+                          toast("success", t("settings.nexus.connectedToast", { name: next.nexusUser?.name ?? "" }));
                         }
                       }}
                     >
-                      {t("Verbinden")}
+                      {t("settings.nexus.connect")}
                     </Button>
                   </div>
                 </Field>
               )}
-              <Row
-                label={t("„Mod Manager Download“-Links öffnen")}
-                desc={t("Registriert S2MM für nxm://-Links. Beim Ausschalten wird ein zuvor registrierter Manager (z. B. Vortex) wiederhergestellt.")}
-              >
-                <Toggle label={t("nxm-Links")} checked={s.nxmHandler} onChange={(v) => save({ nxmHandler: v })} />
+              <Row label={t("settings.nexus.nxmLabel")} desc={t("settings.nexus.nxmHint")}>
+                <Toggle label={t("settings.nexus.nxmToggle")} checked={s.nxmHandler} onChange={(v) => save({ nxmHandler: v })} />
               </Row>
-              <Row label={t("Downloads automatisch installieren")}>
-                <Toggle label={t("Automatisch installieren")} checked={s.autoInstallDownloads} onChange={(v) => save({ autoInstallDownloads: v })} />
+              <Row label={t("settings.nexus.autoInstall")}>
+                <Toggle
+                  label={t("settings.nexus.autoInstallToggle")}
+                  checked={s.autoInstallDownloads}
+                  onChange={(v) => save({ autoInstallDownloads: v })}
+                />
               </Row>
-              <Row label={t("Beim Start nach Updates suchen")}>
-                <Toggle label={t("Updates beim Start")} checked={s.checkUpdatesOnStart} onChange={(v) => save({ checkUpdatesOnStart: v })} />
+              <Row label={t("settings.nexus.checkOnStart")}>
+                <Toggle
+                  label={t("settings.nexus.checkOnStartToggle")}
+                  checked={s.checkUpdatesOnStart}
+                  onChange={(v) => save({ checkUpdatesOnStart: v })}
+                />
               </Row>
             </>
           )}
         </Section>
 
-        <Section title={t("Daten")}>
-          <Row label={t("Datenordner")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
-            <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>{t("common.action.open")}</Button>
+        <Section title={t("settings.section.data")}>
+          <Row label={t("settings.data.folder")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
+            <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>
+              {t("common.action.open")}
+            </Button>
           </Row>
           <Row
-            label={t("Mod-Speicher")}
+            label={t("settings.data.library")}
             desc={
               <span className="font-mono break-all">
                 {state.libraryDir}
-                {!customLibrary && <span className="text-dim"> · {t("Standard")}</span>}
+                {!customLibrary && <span className="text-dim"> · {t("common.label.default")}</span>}
               </span>
             }
           >
             <div className="flex items-center gap-2">
-              <Button icon={<FolderSearch size={15} />} onClick={changeLibrary}>{t("Ändern")}</Button>
-              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>{t("common.action.open")}</Button>
-              {customLibrary && <Button variant="ghost" onClick={resetLibrary}>{t("Standard")}</Button>}
+              <Button icon={<FolderSearch size={15} />} onClick={changeLibrary}>
+                {t("common.action.change")}
+              </Button>
+              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>
+                {t("common.action.open")}
+              </Button>
+              {customLibrary && (
+                <Button variant="ghost" onClick={resetLibrary}>
+                  {t("common.label.default")}
+                </Button>
+              )}
             </div>
           </Row>
+          <p className="text-xs leading-relaxed text-dim">{t("settings.data.libraryHint")}</p>
           <p className="text-xs leading-relaxed text-dim">
-            {t("Hier speichert S2MM die entpackten Mods, bevor sie ins Spiel übernommen werden. state.json, Downloads und Sicherungen bleiben im Datenordner.")}
-          </p>
-          <p className="text-xs leading-relaxed text-dim">
-            {t("Portabler Modus: Lege eine leere Datei")} <code className="font-mono">portable.txt</code> {t("neben das S2MM-Programm (bzw. die AppImage) – dann werden alle Daten im Unterordner „S2MM-Data“ gespeichert. Die Portable-Version bringt diese Datei schon mit.")}
+            {t("settings.data.portableBefore")} <code className="font-mono">portable.txt</code> {t("settings.data.portableAfter")}
           </p>
         </Section>
 
-        <Section title={t("Zurücksetzen")}>
-          <Row
-            label={t("Vanilla wiederherstellen")}
-            desc={t("Entfernt alle {n} von S2MM platzierten Dateien, auf Wunsch auch UE4SS, Engine.ini-Tweaks und fremde Mods, und aktiviert das Profil „Vanilla“. Fremde Dateien werden gesichert, nicht gelöscht; deine Mod-Bibliothek bleibt erhalten.", { n: state.deployedFiles })}
-          >
+        <Section title={t("common.action.reset")}>
+          <Row label={t("setup.vanilla.restore")} desc={tp("settings.reset.vanillaHint", state.deployedFiles)}>
             <Button variant="danger" icon={<ShieldAlert size={15} />} onClick={() => setVanilla(true)}>
-              {t("Vanilla herstellen")}
+              {t("setup.vanilla.title")}
             </Button>
           </Row>
           {vanilla && <VanillaDialog onClose={() => setVanilla(false)} />}
         </Section>
 
-        <Section title={t("Über S2MM")}>
+        <Section title={t("settings.section.about")}>
           <AboutSection />
         </Section>
       </div>

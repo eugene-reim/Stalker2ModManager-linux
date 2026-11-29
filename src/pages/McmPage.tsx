@@ -5,12 +5,12 @@ import { useStore } from "../store";
 import { KeyCapture, KeyChip } from "../components/KeyCapture";
 import { Button, Empty, IconButton, Toggle, confirmDialog, formatDate } from "../components/ui";
 import type { SaveFileInfo, SaveLeaf, SaveView } from "../types";
-import { t } from "../i18n";
+import { t, tp } from "../i18n";
 
 type Draft = Record<string, boolean | number | string>;
 
 function groupKey(l: SaveLeaf) {
-  return l.path.filter((p) => p !== "").join(" › ") || "Allgemein";
+  return l.path.filter((p) => p !== "").join(" › ") || "mcm.group.general";
 }
 
 export function McmPage() {
@@ -74,7 +74,9 @@ export function McmPage() {
   const save = async () => {
     if (!current) return;
     const edits = Object.entries(draft).map(([pointer, v]) => ({ pointer, value: v }));
-    const v = await run(() => api.writeSave(current, edits), { success: t("Einstellungen gespeichert – wirken beim nächsten Spielstart.") });
+    const v = await run(() => api.writeSave(current, edits), {
+      success: t("mcm.savedToast"),
+    });
     if (v) {
       setView(v);
       setDraft({});
@@ -84,27 +86,27 @@ export function McmPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-8 py-7">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("Mod-Einstellungen")}</h1>
+        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.modSettings")}</h1>
         <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-          {t("Einstellungen aus dem")} <strong className="text-text">Mod Configuration Menu (MCM)</strong> {t("und anderen Mods, die ihre Werte als SaveGame speichern – bearbeitbar ohne das Spiel zu starten. Vor der ersten Änderung wird eine Sicherung angelegt.")}
+          {t("mcm.intro.before")} <strong className="text-text">Mod Configuration Menu (MCM)</strong> {t("mcm.intro.after")}
         </p>
 
         <div className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel px-4 py-3">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium">{t("Mod Configuration Menu")}</div>
+            <div className="text-sm font-medium">Mod Configuration Menu</div>
             <div className="text-xs text-muted">
-              {mcm.modId ? (mcm.enabled ? t("Installiert und aktiv – Menü im Spiel mit B öffnen.") : t("Installiert, aber deaktiviert.")) : t("Nicht in S2MM installiert.")}
+              {mcm.modId ? (mcm.enabled ? t("mcm.status.enabled") : t("mcm.status.disabled")) : t("mcm.status.missing")}
             </div>
           </div>
           {mcm.modId ? (
             <Toggle
-              label={t("MCM aktiv")}
+              label={t("mcm.toggle")}
               checked={mcm.enabled}
               onChange={async (v) => {
                 const s = await run(() => api.setToolEnabled("mcm", v));
                 if (s) {
                   setState(s);
-                  toast("info", t("Zum Übernehmen ins Spiel „Anwenden“ klicken."));
+                  toast("info", t("mcm.toast.applyHint"));
                 }
               }}
             />
@@ -114,16 +116,16 @@ export function McmPage() {
               icon={<ExternalLink size={14} />}
               onClick={() => run(() => api.openUrl(`${NEXUS_GAME_URL}/search/?gsearch=Mod%20Configuration%20Menu`))}
             >
-              {t("Auf Nexus suchen")}
+              {t("mcm.searchNexus")}
             </Button>
           )}
         </div>
 
         {files === null ? (
-          <p className="mt-8 text-sm text-muted">{t("Lade …")}</p>
+          <p className="mt-8 text-sm text-muted">{t("common.state.loading")}</p>
         ) : files.length === 0 ? (
-          <Empty icon={<ListChecks size={44} />} title={t("Noch keine Mod-Einstellungen")}>
-            {t("Mods legen ihre bearbeitbaren Einstellungen als SaveGame im SaveGames-Ordner ab, sobald du sie im Spiel einmal änderst.")}
+          <Empty icon={<ListChecks size={44} />} title={t("mcm.empty.title")}>
+            {t("mcm.empty.body")}
             <br />
             <span className="font-mono text-[11px] text-dim">{dir}</span>
           </Empty>
@@ -133,7 +135,7 @@ export function McmPage() {
               <select
                 value={current ?? ""}
                 onChange={(e) => setCurrent(e.target.value)}
-                aria-label={t("Einstellungsdatei")}
+                aria-label={t("mcm.settingsFile")}
                 className="h-9 rounded-md border border-line-strong bg-bg pl-2.5 pr-8 text-sm text-text focus:border-accent focus:outline-none"
               >
                 {files.map((f) => (
@@ -142,7 +144,7 @@ export function McmPage() {
                   </option>
                 ))}
               </select>
-              <IconButton label={t("Neu laden")} onClick={readCurrent}>
+              <IconButton label={t("mcm.reload")} onClick={readCurrent}>
                 <RefreshCw size={15} />
               </IconButton>
               <div className="relative ml-auto w-64">
@@ -150,14 +152,19 @@ export function McmPage() {
                 <input
                   value={mcmFilter}
                   onChange={(e) => setMcmFilter(e.target.value)}
-                  placeholder={t("Mod oder Einstellung")}
-                  aria-label={t("Einstellungen filtern")}
+                  placeholder={t("mcm.filterPlaceholder")}
+                  aria-label={t("mcm.filterLabel")}
                   className="h-9 w-full rounded-md border border-line-strong bg-bg pl-9 pr-3 text-sm placeholder:text-dim focus:border-accent focus:outline-none"
                 />
               </div>
               <label className="flex items-center gap-2 text-xs text-muted">
-                <input type="checkbox" checked={showText} onChange={(e) => setShowText(e.target.checked)} className="accent-[var(--color-accent)]" />
-                {t("Textfelder zeigen")}
+                <input
+                  type="checkbox"
+                  checked={showText}
+                  onChange={(e) => setShowText(e.target.checked)}
+                  className="accent-[var(--color-accent)]"
+                />
+                {t("mcm.showText")}
               </label>
             </div>
 
@@ -167,27 +174,27 @@ export function McmPage() {
                   {dir}
                 </span>
                 <Button size="sm" variant="ghost" icon={<FolderOpen size={14} />} onClick={() => run(() => api.openFolder(dir))}>
-                  {t("Ordner öffnen")}
+                  {t("common.action.openFolder")}
                 </Button>
-                <span className="text-dim">
-                  {t("Nur bearbeitbare Unreal-SaveGames aus diesem Ordner werden angezeigt. Kampagnen-Speicherstände (z. B. unter GOG/SaveGames oder NULL/SaveGames) und Sicherungen bleiben unberührt.")}
-                </span>
+                <span className="text-dim">{t("mcm.folderHint")}</span>
               </div>
             )}
 
             {loadError ? (
-              <Empty icon={<FileWarning size={40} />} title={t("SaveGame nicht lesbar")}>
-                {t("Diese Datei ist kein bearbeitbares Unreal-SaveGame. Wähle eine andere Datei aus der Liste.")}
+              <Empty icon={<FileWarning size={40} />} title={t("mcm.error.title")}>
+                {t("mcm.error.body")}
               </Empty>
             ) : !view ? (
-              <p className="mt-6 text-sm text-muted">{t("Lese SaveGame …")}</p>
+              <p className="mt-6 text-sm text-muted">{t("mcm.reading")}</p>
             ) : visible.length === 0 ? (
-              <Empty icon={<FileWarning size={40} />} title={t("Keine passenden Einträge")} />
+              <Empty icon={<FileWarning size={40} />} title={t("mcm.noMatches")} />
             ) : (
               <div className="mt-5 space-y-5">
                 {visible.map(([group, leaves]) => (
                   <section key={group}>
-                    <h2 className="mb-2 truncate text-sm font-medium text-accent" title={t(group)}>{t(group)}</h2>
+                    <h2 className="mb-2 truncate text-sm font-medium text-accent" title={t(group)}>
+                      {t(group)}
+                    </h2>
                     <div className="divide-y divide-line rounded-lg border border-line bg-panel">
                       {leaves.map((l) => {
                         const v = value(l);
@@ -196,10 +203,14 @@ export function McmPage() {
                           <div key={l.pointer} className="flex items-center gap-4 px-4 py-2.5">
                             <div className="min-w-0 flex-1 text-sm">
                               {l.label}
-                              {changed && <span className="ml-2 text-xs text-accent">{t("geändert")}</span>}
+                              {changed && <span className="ml-2 text-xs text-accent">{t("mcm.changed")}</span>}
                             </div>
                             {l.kind === "bool" && (
-                              <Toggle label={l.label} checked={Boolean(v)} onChange={(nv) => setDraft((d) => ({ ...d, [l.pointer]: nv }))} />
+                              <Toggle
+                                label={l.label}
+                                checked={Boolean(v)}
+                                onChange={(nv) => setDraft((d) => ({ ...d, [l.pointer]: nv }))}
+                              />
                             )}
                             {(l.kind === "int" || l.kind === "float") && (
                               <input
@@ -207,7 +218,9 @@ export function McmPage() {
                                 step={l.kind === "int" ? 1 : "any"}
                                 value={String(v)}
                                 aria-label={l.label}
-                                onChange={(e) => setDraft((d) => ({ ...d, [l.pointer]: e.target.value === "" ? 0 : Number(e.target.value) }))}
+                                onChange={(e) =>
+                                  setDraft((d) => ({ ...d, [l.pointer]: e.target.value === "" ? 0 : Number(e.target.value) }))
+                                }
                                 className="h-8 w-32 rounded-md border border-line-strong bg-bg px-2 text-right font-mono text-xs focus:border-accent focus:outline-none"
                               />
                             )}
@@ -222,7 +235,7 @@ export function McmPage() {
                             {l.kind === "key" && (
                               <>
                                 <KeyChip k={String(v)} />
-                                <IconButton label={t("Taste ändern")} onClick={() => setKeyLeaf(l)}>
+                                <IconButton label={t("mcm.changeKey")} onClick={() => setKeyLeaf(l)}>
                                   <Pencil size={14} />
                                 </IconButton>
                               </>
@@ -237,24 +250,24 @@ export function McmPage() {
             )}
 
             <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-line bg-bg/95 py-4 backdrop-blur">
-              <span className="text-xs text-muted">{dirty ? t("{n} Änderung(en) nicht gespeichert", { n: dirty }) : t("Alles gespeichert")}</span>
+              <span className="text-xs text-muted">{dirty ? tp("mcm.unsaved", dirty) : t("mcm.allSaved")}</span>
               <Button
                 variant="ghost"
                 size="sm"
                 icon={<History size={14} />}
                 onClick={async () => {
-                  if (!current || !(await confirmDialog(t("Die Einstellungsdatei auf den Stand vor der ersten Änderung durch S2MM zurücksetzen?"), t("Zurücksetzen")))) return;
-                  const v = await run(() => api.restoreSave(current), { success: t("Original wiederhergestellt.") });
+                  if (!current || !(await confirmDialog(t("mcm.resetConfirm"), t("common.action.reset")))) return;
+                  const v = await run(() => api.restoreSave(current), { success: t("mcm.restored") });
                   if (v) {
                     setView(v);
                     setDraft({});
                   }
                 }}
               >
-                {t("Original wiederherstellen")}
+                {t("mcm.restore")}
               </Button>
               <Button variant="ghost" className="ml-auto" disabled={!dirty} onClick={() => setDraft({})}>
-                {t("Verwerfen")}
+                {t("common.action.discard")}
               </Button>
               <Button variant="primary" icon={<Save size={16} />} disabled={!dirty} onClick={save}>
                 {t("common.action.save")}
@@ -263,8 +276,11 @@ export function McmPage() {
           </>
         )}
         <p className="mt-4 text-xs text-dim">
-          {t("Tipp: Tasten aus MCM erscheinen auch unter")}{" "}
-          <button className="text-accent hover:underline" onClick={() => setPage("keybinds")}>{t("Tastenbelegung")}</button>.
+          {t("mcm.tip.before")}{" "}
+          <button className="text-accent hover:underline" onClick={() => setPage("keybinds")}>
+            {t("shell.nav.keybinds")}
+          </button>
+          .
         </p>
       </div>
       {keyLeaf && (
