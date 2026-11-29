@@ -35,13 +35,15 @@ Mods with FOMOD installers or multiple variants get an options dialog. You can r
 <details>
 <summary>Installation formats and destinations</summary>
 
-| Mod type | Destination inside the game folder |
-| --- | --- |
-| Classic pak mods | `Stalker2/Content/Paks/~mods`, keeping the archive's folders and file names (a bare pak stays at the root) |
-| Zone Kit mods | `Stalker2/Mods/<Name>/Content/Paks/Windows` when the archive uses the official path; Vortex-style wrapper folders keep their structure under `~mods` |
-| UE4SS Lua mods | The installation's UE4SS `Mods` directory |
-| DLL / ASI plugins and UE4SS | The installation's binaries directory |
-| Loose game files | Their matching path inside `Stalker2/` |
+| Mod type                                            | Destination inside the game folder                                                                                                                   |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Classic pak mods                                    | `Stalker2/Content/Paks/~mods`, keeping the archive's folders and file names (a bare pak stays at the root)                                           |
+| Zone Kit mods                                       | `Stalker2/Mods/<Name>/Content/Paks/Windows` when the archive uses the official path; Vortex-style wrapper folders keep their structure under `~mods` |
+| UE4SS Lua mods                                      | The installation's UE4SS `Mods` directory                                                                                                            |
+| DLL / ASI plugins (including UE4SS framework files) | The installation's binaries directory                                                                                                                |
+| Loose game files                                    | Their matching path inside `Stalker2/`                                                                                                               |
+
+UE4SS must be installed manually. S2MM still deploys Lua mods into its `Mods` folder, but it does not download, update or check UE4SS.
 
 By default S2MM no longer renames pak files or flattens their folders: archives are deployed with the same names and structure they have, like a manual install and like Mod Organizer 2. The old flat behaviour (numbered names plus `_P`) is still available in Settings if a mod needs it. A mod whose every file is overwritten by a higher-priority mod is marked as fully overwritten.
 
@@ -95,26 +97,16 @@ Change selected graphics and engine settings, add your own CVars, and import or 
 
 ![Game tweaks](docs/media/06-game-tweaks.png)
 
-### Live map
-
-Open [joric's interactive map](https://github.com/joric/stalker) in your browser and display your in-game position and viewing direction, with follow mode and layer filters.
-
-**Position tracking requires working UE4SS and the included S2MM Live-Map mod.** UE4SS is a separate project that S2MM can download and install on request. Game updates can break it; when UE4SS cannot start, Lua mods and live position tracking cannot work.
-
-The map server runs on your own PC. The Lua mod writes position data to `%LOCALAPPDATA%\S2MM-Live\live.json`.
-
-![Live map demonstration](docs/media/live-map.gif)
-
-*Interface screenshots use example mod data.*
+_Interface screenshots use example mod data._
 
 ## Download and get started
 
 Get the available packages from [GitHub Releases](https://github.com/eugene-reim/Stalker2ModManager-linux/releases).
 
-| Package | File |
-| --- | --- |
+| Package             | File                            |
+| ------------------- | ------------------------------- |
 | AppImage (portable) | `S2MM_<version>_amd64.AppImage` |
-| Debian / Ubuntu | `S2MM_<version>_amd64.deb` |
+| Debian / Ubuntu     | `S2MM_<version>_amd64.deb`      |
 
 Releases include an AppImage and a Debian package for x86_64 Linux.
 
@@ -161,7 +153,6 @@ From the repository root, `npm run release` builds `S2MM_<version>_amd64.deb` an
 
 ## Credits
 
-- [joric](https://github.com/joric/stalker) — interactive S.T.A.L.K.E.R. 2 map (Unlicense)
 - [UE4SS / RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) — Lua scripting framework and game configuration (MIT)
 - **Mod Configuration Menu authors** — MCM support; S2MM edits the settings files created by their mod
 - [uesave](https://github.com/trumank/uesave-rs) — Unreal SaveGame handling (MIT)
@@ -171,7 +162,7 @@ From the repository root, `npm run release` builds `S2MM_<version>_amd64.deb` an
 
 Created with AI assistance using **Claude by Anthropic** and **Codex by OpenAI**. The app is completely vibe-coded.
 
-*If you have any concerns about how your work is used or credited in this project, please reach out.*
+_If you have any concerns about how your work is used or credited in this project, please reach out._
 
 ## License
 
