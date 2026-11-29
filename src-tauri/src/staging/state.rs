@@ -2,14 +2,14 @@
 
 use super::manifest::Manifest;
 use super::recovery::{recovery_plan_with_known_baseline, RecoveryAction, RecoveryPlan};
-use super::snapshot::{snapshot, Snapshot, SnapshotOptions};
+use super::snapshot::{snapshot, Snapshot, SnapshotEntry, SnapshotOptions};
 use crate::model::Deployment;
-use crate::plan::Plan;
+use crate::plan::{Plan, OVERWRITE_MOD_ID};
 use crate::tr;
-use crate::util::{join_rel, move_path, now, read_json, rel_path, write_json};
+use crate::util::{file_meta, join_rel, move_path, now, read_json, rel_path, write_json};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -197,6 +197,9 @@ pub struct RecoveryOutcome {
     pub moved_to_overwrite: usize,
     pub left_alone: usize,
     pub removed_dirs: usize,
+    /// Runtime config files copied into Overwrite before recovery.
+    #[serde(default)]
+    pub captured: usize,
     pub overwrite: Vec<OverwriteMove>,
 }
 
@@ -380,6 +383,16 @@ impl Staging {
         }
         let mut manifest = Manifest::from_plan_and_deployment(plan, deployment);
         manifest.game_path = game_path.to_string_lossy().into_owned();
+        // The deploy step may copy instead of hardlink, so plan metadata can differ
+        // from the file actually on disk. Record the on-disk values to avoid
+        // treating every copied config as a runtime change.
+        for file in &mut manifest.files {
+            let (size, mtime) = file_meta(&join_rel(game_path, &file.target));
+            if size > 0 {
+                file.size = size;
+                file.mtime = mtime;
+            }
+        }
         manifest.save(&self.paths.manifest)?;
         state.fingerprint = plan.fingerprint.clone();
         state.manifest_files = manifest.files.len();
@@ -540,9 +553,11 @@ impl Staging {
         let manifest = Manifest::load(&self.paths.manifest)?;
         let baseline: Snapshot = read_json(&self.paths.baseline)?;
         let current = snapshot(game_path, &self.snapshot_options())?;
+        let captured = capture_runtime_configs(&manifest, &current, game_path, &self.overwrite);
         let plan = recovery_plan_with_known_baseline(&manifest, &baseline, &current);
         let mut outcome = execute_plan(&plan, game_path, &self.overwrite)?;
         outcome.game_path = game_path.to_string_lossy().into_owned();
+        outcome.captured = captured;
         outcome.removed_dirs = cleanup_empty_dirs(game_path, &state.created_dirs, &manifest);
         self.clear_run_state()?;
         Ok(outcome)
@@ -648,6 +663,55 @@ fn created_dirs(game_path: &Path, plan: &Plan, deployment: &Deployment) -> Vec<S
         }
     }
     dirs.into_iter().collect()
+}
+
+const CONFIG_EXTS: [&str; 6] = ["ini", "cfg", "json", "yaml", "yml", "xml"];
+
+/// Copies runtime changes to mod configs and Overwrite-owned files back into the
+/// Overwrite layer before recovery removes/restores the deployed game files.
+fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &Path, overwrite: &Path) -> usize {
+    let current_by_key: BTreeMap<String, &SnapshotEntry> =
+        current.files.iter().map(|entry| (entry.path.to_lowercase(), entry)).collect();
+    let mut captured = 0;
+    for file in &manifest.files {
+        let Some(now) = current_by_key.get(&file.target.to_lowercase()) else { continue };
+        if now.size == file.size && now.mtime == file.mtime {
+            continue;
+        }
+        let ext = crate::util::ext_lower(&file.target);
+        if ext == "log" {
+            continue;
+        }
+        if file.mod_id != OVERWRITE_MOD_ID && !CONFIG_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let Ok(source) = safe_game_path(game_path, &now.path) else { continue };
+        let destination = crate::util::join_rel(overwrite, &file.target);
+        match copy_with_retry(&source, &destination) {
+            Ok(()) => captured += 1,
+            Err(error) => eprintln!("staging: could not capture {} to Overwrite: {error}", file.target),
+        }
+    }
+    captured
+}
+
+fn copy_with_retry(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut last = None;
+    for attempt in 0..3 {
+        match std::fs::copy(source, destination) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("copy failed")))
 }
 
 fn execute_plan(plan: &RecoveryPlan, game_path: &Path, overwrite: &Path) -> Result<RecoveryOutcome> {
@@ -1202,6 +1266,54 @@ mod tests {
         assert!(f.game.join("Stalker2/Mods").is_dir());
         assert!(f.game.join("Stalker2/Binaries/Win64/ue4ss/Mods").is_dir());
         assert!(kept.join("user.txt").is_file());
+    }
+
+    #[test]
+    fn finish_captures_modified_mod_config_before_removing_it() {
+        let f = fixture("capture-config");
+        let src = write(&f.root, "mods/m/files/S2AE.cfg", b"mod");
+        let plan = plan("Stalker2/Config/S2AE.cfg", &src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &plan, &deployment).unwrap();
+        write(&f.game, "Stalker2/Config/S2AE.cfg", b"changed");
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.captured, 1);
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/S2AE.cfg")).unwrap(), b"changed");
+        assert!(!f.game.join("Stalker2/Config/S2AE.cfg").exists());
+    }
+
+    #[test]
+    fn captures_only_changed_configs_and_overwrite_owned_files() {
+        let f = fixture("capture-rules");
+        let config = "Stalker2/Config/unchanged.cfg";
+        let log = "Stalker2/Logs/run.log";
+        let preset = "Stalker2/Config/presets/view.s2preset";
+        write(&f.game, config, b"same");
+        write(&f.game, log, b"changed-log");
+        write(&f.game, preset, b"new");
+        let manifest = Manifest {
+            files: vec![
+                ManifestEntry { target: config.into(), mod_id: "m".into(), size: 4, mtime: 10, hash: None, backup: None },
+                ManifestEntry { target: log.into(), mod_id: "m".into(), size: 4, mtime: 10, hash: None, backup: None },
+                ManifestEntry { target: preset.into(), mod_id: OVERWRITE_MOD_ID.into(), size: 1, mtime: 1, hash: None, backup: None },
+            ],
+            ..Manifest::default()
+        };
+        let current = Snapshot {
+            root: f.game.to_string_lossy().into_owned(),
+            taken_at: 1,
+            files: vec![
+                SnapshotEntry { path: config.into(), size: 4, mtime: 10 },
+                SnapshotEntry { path: log.into(), size: 11, mtime: 11 },
+                SnapshotEntry { path: preset.into(), size: 3, mtime: 12 },
+            ],
+        };
+        let captured = capture_runtime_configs(&manifest, &current, &f.game, &f.overwrite);
+        assert_eq!(captured, 1);
+        assert!(!f.overwrite.join(config).exists());
+        assert!(!f.overwrite.join(log).exists());
+        assert_eq!(std::fs::read(f.overwrite.join(preset)).unwrap(), b"new");
     }
 
     #[test]
