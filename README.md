@@ -35,15 +35,15 @@ Mods with FOMOD installers or multiple variants get an options dialog. You can r
 <details>
 <summary>Installation formats and destinations</summary>
 
-| Mod type | Destination inside the game folder |
-| --- | --- |
-| Classic pak mods | `Stalker2/Content/Paks/~mods`, keeping the archive's folders and file names (a bare pak stays at the root) |
-| Pak/NewContent/OverrideContent wrapper | `Stalker2/Content/Paks/~mods/<Mod>/Windows/...`, keeping the full folder structure |
-| Zone Kit game feature | `<game>/Stalker2/Mods/<Name>/...`, plus optional `~mods/<Name>_P.pak` and `Binaries/Win64/<Name>.addon64` |
-| UE4SS Lua mods | The installation's UE4SS `Mods` directory |
-| DLL plugins and UE4SS framework files | The installation's `Binaries/Win64` directory |
-| ASI plugins | `Binaries/Win64`; they require an ASI loader such as `dsound.dll` or `version.dll` |
-| Loose game files | Their matching path inside `Stalker2/` |
+| Mod type                               | Destination inside the game folder                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Classic pak mods                       | `Stalker2/Content/Paks/~mods`, keeping the archive's folders and file names (a bare pak stays at the root) |
+| Pak/NewContent/OverrideContent wrapper | `Stalker2/Content/Paks/~mods/<Mod>/Windows/...`, keeping the full folder structure                         |
+| Zone Kit game feature                  | `<game>/Stalker2/Mods/<Name>/...`, plus optional `~mods/<Name>_P.pak` and `Binaries/Win64/<Name>.addon64`  |
+| UE4SS Lua mods                         | The installation's UE4SS `Mods` directory                                                                  |
+| DLL plugins and UE4SS framework files  | The installation's `Binaries/Win64` directory                                                              |
+| ASI plugins                            | `Binaries/Win64`; they require an ASI loader such as `dsound.dll` or `version.dll`                         |
+| Loose game files                       | Their matching path inside `Stalker2/`                                                                     |
 
 UE4SS must be installed manually. S2MM still deploys Lua mods into its `Mods` folder, but it does not download, update or check UE4SS.
 
@@ -77,6 +77,10 @@ Keep separate mod profiles, including a built-in Vanilla profile. Mods live in a
 Restore Vanilla can also move manually installed mods into a dated backup folder. Review its options before applying it.
 
 S2MM keeps a recovery copy of its state and metadata alongside staged mods. If library entries need to be recovered, they are added disabled so you can review them before applying anything.
+
+### Overwrite
+
+Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite is applied on every Run and wins over mods. Runtime changes to mod configs (for example `S2AE.cfg`, `UE4SS-settings.ini` or `SOTZ.ini`) are saved back into Overwrite so they survive the next Run. Logs stay in the game folder and are not captured. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
 
 ### Mod settings and key bindings
 

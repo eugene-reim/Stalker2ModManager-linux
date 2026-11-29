@@ -676,5 +676,6 @@
   "kinds.asi.label": "ASI",
   "kinds.asi.title": "ASI-плагин (требуется ASI-загрузчик)",
   "mods.banner.asiLoader": "Найдены ASI-плагины, но Ultimate ASI Loader не обнаружен. Включите мод с dsound.dll/version.dll или установите Ultimate ASI Loader x64.",
-  "mods.action.getAsiLoader": "Скачать ASI Loader"
+  "mods.action.getAsiLoader": "Скачать ASI Loader",
+  "overwrite.page.precedence": "Файлы в Overwrite имеют приоритет над модами при следующем запуске. Изменения конфигураций модов во время игры попадают сюда; логи остаются в папке игры."
 }

@@ -50,6 +50,7 @@ export function OverwritePage() {
           <p className="mt-1 max-w-3xl text-sm text-muted">
             {t("overwrite.page.description")}
           </p>
+          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</p>
         </div>
         <span className="font-mono text-sm text-dim">{files.length}</span>
       </div>
