@@ -4,11 +4,15 @@
 
 # S2MM — Stalker 2 Mod Manager
 
-Windows · English, German & Russian · Setup & Portable
+Linux · English, German & Russian · AppImage & source
 
-[Nexus Mods](https://www.nexusmods.com/stalker2heartofchornobyl/mods/3099) · [Downloads](https://github.com/LizenzFracht/Stalker2ModManager/releases) · [Report an issue](https://github.com/LizenzFracht/Stalker2ModManager/issues) · [MIT License](LICENSE)
+[Repository](https://github.com/eugene-reim/Stalker2ModManager-linux) · [Releases](https://github.com/eugene-reim/Stalker2ModManager-linux/releases) · [Report an issue](https://github.com/eugene-reim/Stalker2ModManager-linux/issues) · [MIT License](LICENSE)
 
 </div>
+
+> **Linux fork.** This is a separate Linux build maintained at
+> `eugene-reim/Stalker2ModManager-linux`. It is not a pull-request branch for
+> the upstream Windows project, and upstream compatibility is not a goal.
 
 ## A personal project. Please read this first.
 
