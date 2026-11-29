@@ -16,3 +16,11 @@ release/*.deb
 release/*.rpm
 release/*.dmg
 release/*.msi
+
+# AI / development support (kept locally, not in git)
+AGENTS.md
+.opencode/
+opencode.json
+docs/architecture/
+docs/WORKLOG.md
+scripts/s2mm-cli.sh
