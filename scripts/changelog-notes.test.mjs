@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -67,6 +67,72 @@ test("writes notes to a file and exits non-zero when the section is missing", ()
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /no section for 9\.9\.9/);
     assert.equal(existsSync(missingOutput), false);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("--check succeeds without writing a file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "s2mm-notes-check-test-"));
+  const script = join(import.meta.dirname, "changelog-notes.mjs");
+  try {
+    const changelog = join(dir, "CHANGELOG.md");
+    writeFileSync(changelog, fixture);
+
+    const result = spawnSync(process.execPath, [script, "--check", "0.2.0", "--changelog", changelog], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /release notes for 0\.2\.0 are present/);
+    assert.deepEqual(readdirSync(dir), ["CHANGELOG.md"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("--check exits 1 for a missing section without writing a file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "s2mm-notes-check-missing-test-"));
+  const script = join(import.meta.dirname, "changelog-notes.mjs");
+  try {
+    const changelog = join(dir, "CHANGELOG.md");
+    writeFileSync(changelog, fixture);
+
+    const result = spawnSync(process.execPath, [script, "--check", "9.9.9", "--changelog", changelog], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no section for 9\.9\.9/);
+    assert.deepEqual(readdirSync(dir), ["CHANGELOG.md"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("--check exits 1 for a duplicate section", () => {
+  const dir = mkdtempSync(join(tmpdir(), "s2mm-notes-check-duplicate-test-"));
+  const script = join(import.meta.dirname, "changelog-notes.mjs");
+  try {
+    const changelog = join(dir, "CHANGELOG.md");
+    writeFileSync(
+      changelog,
+      `# Changelog
+
+## [0.2.0] — 2026-11-29
+
+- First copy.
+
+## [0.2.0] — 2026-11-30
+
+- Second copy.
+`,
+    );
+
+    const result = spawnSync(process.execPath, [script, "--check", "0.2.0", "--changelog", changelog], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /2 sections for 0\.2\.0/);
+    assert.deepEqual(readdirSync(dir), ["CHANGELOG.md"]);
   } finally {
     rmSync(dir, { recursive: true });
   }

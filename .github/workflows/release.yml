@@ -27,6 +27,12 @@ jobs:
           node-version: 20
           cache: npm
 
+      - name: Validate CHANGELOG notes for the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: node scripts/changelog-notes.mjs --check "${VERSION#v}"
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
