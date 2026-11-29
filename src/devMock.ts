@@ -6,6 +6,9 @@ import type { AppState, Binding, ConflictReport, ModDetails, ModView, SaveView, 
 
 const params = new URLSearchParams(location.search);
 let protectEngineIni = true;
+// Settings saved through the dev preview are session-local and override the
+// values derived from URL parameters.
+let settingsOverride: Partial<AppState["settings"]> = {};
 const ue4ssLog =
   params.get("ue4ss") === "failed"
     ? {
@@ -241,6 +244,7 @@ const state = (): AppState => ({
     mapPort: 27420,
     firstRunDone: params.get("welcome") !== "1",
     language: params.get("lang") ?? "auto",
+    ...settingsOverride,
     protectEngineIni,
   },
   game: {
@@ -542,6 +546,9 @@ export function install() {
         return tweaks;
       case "get_downloads":
         return [];
+      case "save_settings":
+        settingsOverride = { ...settingsOverride, ...(a.settings as Partial<AppState["settings"]>) };
+        return state();
       case "get_keybinds":
         return keybinds;
       case "save_tool": {
