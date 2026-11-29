@@ -796,38 +796,38 @@ mod tests {
     #[test]
     fn user_files_are_preserved_in_overwrite_and_unchanged_files_stay() {
         let f = fixture("users");
-        write(&f.game, "Stalker2/Saved/user.sav", b"save");
+        write(&f.game, "Stalker2/Config/user.ini", b"save");
         write(&f.game, "Stalker2/Config/keep.ini", b"keep");
         let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
         f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
 
-        write(&f.game, "Stalker2/Saved/user.sav", b"save-updated");
-        write(&f.game, "Stalker2/Saved/new.sav", b"new-save");
+        write(&f.game, "Stalker2/Config/user.ini", b"save-updated");
+        write(&f.game, "Stalker2/Config/new.ini", b"new-save");
         let outcome = f.staging.finish_run(&f.game).unwrap();
 
         assert_eq!(outcome.removed, 0);
         assert_eq!(outcome.moved_to_overwrite, 2);
-        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/user.sav")).unwrap(), b"save-updated");
-        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new.sav")).unwrap(), b"new-save");
-        assert!(!f.game.join("Stalker2/Saved/user.sav").exists());
-        assert!(!f.game.join("Stalker2/Saved/new.sav").exists());
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/user.ini")).unwrap(), b"save-updated");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/new.ini")).unwrap(), b"new-save");
+        assert!(!f.game.join("Stalker2/Config/user.ini").exists());
+        assert!(!f.game.join("Stalker2/Config/new.ini").exists());
         assert_eq!(std::fs::read(f.game.join("Stalker2/Config/keep.ini")).unwrap(), b"keep");
     }
 
     #[test]
     fn overwrite_move_preserves_paths_and_never_overwrites() {
         let f = fixture("overwrite");
-        write(&f.overwrite, "Stalker2/Saved/new/config.ini", b"existing");
+        write(&f.overwrite, "Stalker2/Config/new/config.ini", b"existing");
         let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
         f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
-        write(&f.game, "Stalker2/Saved/new/config.ini", b"captured");
+        write(&f.game, "Stalker2/Config/new/config.ini", b"captured");
 
         let outcome = f.staging.finish_run(&f.game).unwrap();
         assert_eq!(outcome.moved_to_overwrite, 1);
         assert!(outcome.overwrite[0].renamed);
-        assert_eq!(outcome.overwrite[0].target, "Stalker2/Saved/new/config.1.ini");
-        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new/config.ini")).unwrap(), b"existing");
-        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Saved/new/config.1.ini")).unwrap(), b"captured");
+        assert_eq!(outcome.overwrite[0].target, "Stalker2/Config/new/config.1.ini");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/new/config.ini")).unwrap(), b"existing");
+        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/new/config.1.ini")).unwrap(), b"captured");
     }
 
     #[test]
@@ -911,6 +911,39 @@ mod tests {
         assert_eq!(outcome.restored, 1);
         assert_eq!(std::fs::read(f.game.join(target)).unwrap(), b"vanilla");
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn ignored_runtime_files_stay_in_game_while_paks_and_dlls_are_captured() {
+        let f = fixture("ignore-runtime");
+        write(&f.game, "Stalker2/Saved/user.sav", b"before");
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &empty_plan(), &deployment).unwrap();
+
+        write(&f.game, "Stalker2/Saved/user.sav", b"after");
+        write(&f.game, "Stalker2/Saved/new.sav", b"new");
+        write(&f.game, "Stalker2/Logs/game.log", b"log");
+        write(&f.game, "Stalker2/Crashes/crash.dmp", b"dump");
+        write(&f.game, "foo.log", b"log");
+        write(&f.game, "bar.dmp", b"dump");
+        write(&f.game, "Stalker2/Content/Paks/~mods/tool.pak", b"pak");
+        write(&f.game, "Stalker2/Binaries/Win64/tool.dll", b"dll");
+
+        let outcome = f.staging.finish_run(&f.game).unwrap();
+        assert_eq!(outcome.moved_to_overwrite, 2);
+        assert!(f.overwrite.join("Stalker2/Content/Paks/~mods/tool.pak").is_file());
+        assert!(f.overwrite.join("Stalker2/Binaries/Win64/tool.dll").is_file());
+        assert!(!f.overwrite.join("Stalker2/Saved").exists());
+        assert!(!f.overwrite.join("Stalker2/Logs").exists());
+        assert!(!f.overwrite.join("foo.log").exists());
+        assert!(!f.overwrite.join("bar.dmp").exists());
+
+        assert_eq!(std::fs::read(f.game.join("Stalker2/Saved/user.sav")).unwrap(), b"after");
+        assert!(f.game.join("Stalker2/Saved/new.sav").is_file());
+        assert!(f.game.join("Stalker2/Logs/game.log").is_file());
+        assert!(f.game.join("Stalker2/Crashes/crash.dmp").is_file());
+        assert!(f.game.join("foo.log").is_file());
+        assert!(f.game.join("bar.dmp").is_file());
     }
 
     #[test]

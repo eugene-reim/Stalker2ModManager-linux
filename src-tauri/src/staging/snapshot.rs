@@ -27,14 +27,16 @@ pub struct Snapshot {
     pub files: Vec<SnapshotEntry>,
 }
 
-/// Which subtrees a snapshot must not enter.
+/// Which subtrees and file names a snapshot must not enter.
 #[derive(Clone, Debug, Default)]
 pub struct SnapshotOptions {
     /// Absolute directories ignored together with all children (data, staging,
     /// overwrite). Useful when those live inside the game root.
     pub ignored_dirs: Vec<PathBuf>,
-    /// Root-relative prefixes ignored case-insensitively (`overwrite`, `mods`, …).
+    /// Root-relative directory prefixes ignored case-insensitively (`overwrite`, `mods`, …).
     pub ignored_prefixes: Vec<String>,
+    /// File suffixes ignored case-insensitively (`.log`, `.dmp`, …).
+    pub ignored_suffixes: Vec<String>,
 }
 
 impl SnapshotOptions {
@@ -42,11 +44,26 @@ impl SnapshotOptions {
         Self::default()
     }
 
-    /// Ignores the S2MM data directory, the staging library and the Overwrite layer.
+    /// Ignores the S2MM data directory, the staging library, the Overwrite layer
+    /// and runtime output that must never be captured as a mod.
+    ///
+    /// The defaults are deliberately conservative: saves, logs, crash dumps and
+    /// temporary/cache files stay in the game folder. Mod locations (`~mods`,
+    /// `Stalker2/Mods`, `Binaries/Win64`) are not ignored, so unmanaged paks and
+    /// DLLs still reach Overwrite.
     pub fn for_s2mm(data: &Path, staging: &Path, overwrite: &Path) -> Self {
         SnapshotOptions {
             ignored_dirs: vec![data.to_path_buf(), staging.to_path_buf(), overwrite.to_path_buf()],
-            ignored_prefixes: Vec::new(),
+            ignored_prefixes: [
+                "Stalker2/Saved",
+                "Stalker2/Logs",
+                "Stalker2/Crashes",
+                "Stalker2/Binaries/Win64/ue4ss/Logs",
+            ]
+            .into_iter()
+            .map(normalize_prefix)
+            .collect(),
+            ignored_suffixes: [".log", ".dmp", ".tmp", ".cache"].into_iter().map(normalize_suffix).collect(),
         }
     }
 
@@ -57,25 +74,50 @@ impl SnapshotOptions {
 
     pub fn ignore_relative(mut self, prefix: impl AsRef<str>) -> Self {
         let prefix = normalize_prefix(prefix.as_ref());
-        if !prefix.is_empty() {
+        if !prefix.is_empty() && !self.ignored_prefixes.contains(&prefix) {
             self.ignored_prefixes.push(prefix);
         }
         self
     }
 
-    fn is_ignored(&self, abs: &Path, rel: &str) -> bool {
+    pub fn ignore_suffix(mut self, suffix: impl AsRef<str>) -> Self {
+        let suffix = normalize_suffix(suffix.as_ref());
+        if !suffix.is_empty() && !self.ignored_suffixes.contains(&suffix) {
+            self.ignored_suffixes.push(suffix);
+        }
+        self
+    }
+
+    fn is_ignored(&self, abs: &Path, rel: &str, is_dir: bool) -> bool {
         if self.ignored_dirs.iter().any(|dir| abs.starts_with(dir)) {
             return true;
         }
         let key = normalize_prefix(rel);
-        self.ignored_prefixes
+        let under_prefix = self
+            .ignored_prefixes
             .iter()
-            .any(|prefix| key == *prefix || key.starts_with(&format!("{prefix}/")))
+            .any(|prefix| key == *prefix || key.starts_with(&format!("{prefix}/")));
+        if under_prefix {
+            return true;
+        }
+        !is_dir && self.ignored_suffixes.iter().any(|suffix| key.ends_with(suffix))
     }
 }
 
 fn normalize_prefix(value: &str) -> String {
     value.replace('\\', "/").trim_matches('/').to_lowercase()
+}
+
+fn normalize_suffix(value: &str) -> String {
+    let value = value.trim().to_lowercase();
+    if value.is_empty() {
+        return value;
+    }
+    if value.starts_with('.') {
+        value
+    } else {
+        format!(".{value}")
+    }
 }
 
 /// Stats every file below `root`, skipping ignored directories and prefixes.
@@ -94,7 +136,7 @@ pub fn snapshot(root: &Path, options: &SnapshotOptions) -> Result<Snapshot> {
             return true;
         }
         let rel = rel_path(root, entry.path());
-        !options.is_ignored(entry.path(), &rel)
+        !options.is_ignored(entry.path(), &rel, entry.file_type().is_dir())
     });
     for entry in walker {
         let entry = entry.with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", root.display()))?;
@@ -281,6 +323,58 @@ mod tests {
         let paths: Vec<&str> = snap.files.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, vec!["Stalker2/Content/Paks/game.pak", "Stalker2/Content/Paks/~mods/mod.pak"]);
         assert!(snap.files.iter().all(|entry| entry.size > 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_ignores_runtime_output_but_keeps_mod_locations() {
+        let root = temp_root("runtime-ignore");
+        // Runtime output that must never become a mod.
+        write(&root, "Stalker2/Saved/user.sav", b"save");
+        write(&root, "Stalker2/Saved/Config/engine.ini", b"config");
+        write(&root, "Stalker2/Logs/game.log", b"log");
+        write(&root, "Stalker2/Crashes/crash.dmp", b"dump");
+        write(&root, "Stalker2/Binaries/Win64/ue4ss/Logs/ue4ss.log", b"log");
+        write(&root, "foo.log", b"log");
+        write(&root, "UPPER.LOG", b"log");
+        write(&root, "bar.dmp", b"dump");
+        write(&root, "nested/temp.tmp", b"tmp");
+        write(&root, "nested/data.cache", b"cache");
+
+        // Actual mod locations and normal game files must still be captured.
+        write(&root, "Stalker2/Content/Paks/game.pak", b"game");
+        write(&root, "Stalker2/Content/Paks/~mods/new.pak", b"mod");
+        write(&root, "Stalker2/Mods/zone/Content/Paks/Windows/zone.pak", b"zone");
+        write(&root, "Stalker2/Binaries/Win64/tool.dll", b"dll");
+        write(&root, "Stalker2/Binaries/Win64/ue4ss/Mods/tool.lua", b"lua");
+        write(&root, "Stalker2/Config/game.ini", b"ini");
+
+        let options = SnapshotOptions::for_s2mm(&root.join("data"), &root.join("mods"), &root.join("overwrite"));
+        let snap = snapshot(&root, &options).unwrap();
+        let paths: Vec<&str> = snap.files.iter().map(|entry| entry.path.as_str()).collect();
+        let mut expected = vec![
+            "Stalker2/Binaries/Win64/tool.dll",
+            "Stalker2/Binaries/Win64/ue4ss/Mods/tool.lua",
+            "Stalker2/Config/game.ini",
+            "Stalker2/Content/Paks/game.pak",
+            "Stalker2/Content/Paks/~mods/new.pak",
+            "Stalker2/Mods/zone/Content/Paks/Windows/zone.pak",
+        ];
+        expected.sort_by_key(|path| path.to_lowercase());
+        assert_eq!(paths, expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn suffix_ignore_is_case_insensitive_and_builder_is_optional() {
+        let root = temp_root("suffix");
+        write(&root, "A.LOG", b"log");
+        write(&root, "b.Dmp", b"dump");
+        write(&root, "keep.txt", b"text");
+        let options = SnapshotOptions::new().ignore_suffix("LOG").ignore_suffix(".DMP").ignore_suffix(".cache");
+        let snap = snapshot(&root, &options).unwrap();
+        let paths: Vec<&str> = snap.files.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, vec!["keep.txt"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
