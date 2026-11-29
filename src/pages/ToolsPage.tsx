@@ -16,10 +16,10 @@ export function ToolsPage() {
   if (!state) return null;
   const tools = state.externalTools;
 
-  const launch = (tool: Tool) => run(() => api.launchTool(tool.id), { success: t("Tool gestartet: {name}", { name: tool.name }) });
+  const launch = (tool: Tool) => run(() => api.launchTool(tool.id), { success: t("tools.toast.started", { name: tool.name }) });
 
   const remove = async (tool: Tool) => {
-    if (!(await confirmDialog(t("„{name}“ entfernen?", { name: tool.name }), t("common.action.remove")))) return;
+    if (!(await confirmDialog(t("tools.confirm.remove", { name: tool.name }), t("common.action.remove")))) return;
     const s = await run(() => api.removeTool(tool.id));
     if (s) setState(s);
   };
@@ -35,7 +35,7 @@ export function ToolsPage() {
           args: draft.args,
           workDir: draft.workDir?.trim() || null,
         }),
-      { success: t("Tool gespeichert.") },
+      { success: t("tools.toast.saved") },
     );
     if (s) {
       setState(s);
@@ -46,7 +46,7 @@ export function ToolsPage() {
   const chooseFile = async () => {
     const path = await openDialog({
       multiple: false,
-      filters: [{ name: t("Programme"), extensions: ["exe", "bat", "cmd", "sh"] }],
+      filters: [{ name: t("tools.filter.programs"), extensions: ["exe", "bat", "cmd", "sh"] }],
     });
     if (typeof path === "string" && draft) setDraft({ ...draft, path });
   };
@@ -61,27 +61,23 @@ export function ToolsPage() {
       <div className="mx-auto max-w-4xl px-8 py-7">
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
-            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("Externe Tools")}</h1>
-            <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-              {t("Füge .exe-, .bat-, .cmd- oder .sh-Programme hinzu und starte sie im selben Wine-Präfix wie das Spiel.")}
-            </p>
-            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">
-              {t("S2MM führt die Datei aus, ohne ihren Inhalt zu prüfen. Füge nur vertrauenswürdige Programme hinzu.")}
-            </p>
+            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.externalTools")}</h1>
+            <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">{t("tools.description")}</p>
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">{t("tools.warning")}</p>
           </div>
           <Button variant="primary" icon={<Plus size={16} />} onClick={() => setDraft({ ...EMPTY })}>
-            {t("Tool hinzufügen")}
+            {t("tools.add")}
           </Button>
         </div>
 
         <div className="mt-4 flex items-start gap-2 rounded-md border border-line bg-panel px-4 py-3 text-xs leading-relaxed text-muted">
           <Info size={15} className="mt-0.5 shrink-0 text-dim" />
-          {t("Aktuell werden Windows und Lutris unterstützt; Steam Proton folgt später.")}
+          {t("tools.supportHint")}
         </div>
 
         {tools.length === 0 ? (
-          <Empty icon={<Wrench size={44} />} title={t("Noch keine Tools")}>
-            {t("Füge ein Programm hinzu, um es direkt aus S2MM im Spiel-Präfix zu starten.")}
+          <Empty icon={<Wrench size={44} />} title={t("tools.empty.title")}>
+            {t("tools.empty.body")}
           </Empty>
         ) : (
           <div className="mt-6 divide-y divide-line rounded-lg border border-line bg-panel">
@@ -96,7 +92,7 @@ export function ToolsPage() {
                   {tool.args && <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{tool.args}</div>}
                 </div>
                 <Button size="sm" icon={<Play size={14} />} onClick={() => launch(tool)}>
-                  {t("Ausführen")}
+                  {t("tools.run")}
                 </Button>
                 <IconButton label={t("common.action.edit")} onClick={() => setDraft(tool)}>
                   <Pencil size={15} />
@@ -111,7 +107,7 @@ export function ToolsPage() {
 
         {draft && (
           <Modal
-            title={draft.id ? t("Tool bearbeiten") : t("Tool hinzufügen")}
+            title={draft.id ? t("tools.edit") : t("tools.add")}
             onClose={() => setDraft(null)}
             width="max-w-xl"
             footer={
@@ -126,36 +122,36 @@ export function ToolsPage() {
             }
           >
             <div className="space-y-4">
-              <Field label={t("Name")} hint={t("Optional; leer lassen, dann übernimmt S2MM den Dateinamen.")}>
+              <Field label={t("common.label.name")} hint={t("tools.field.nameHint")}>
                 <Input
                   autoFocus
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  placeholder={t("Name")}
+                  placeholder={t("common.label.name")}
                 />
               </Field>
-              <Field label={t("Programmdatei")}>
+              <Field label={t("tools.field.program")}>
                 <div className="flex gap-2">
                   <Input
                     className="font-mono"
                     value={draft.path}
                     onChange={(e) => setDraft({ ...draft, path: e.target.value })}
-                    placeholder={t("Pfad zur .exe, .bat, .cmd oder .sh")}
+                    placeholder={t("tools.field.programPlaceholder")}
                   />
                   <Button icon={<FolderOpen size={15} />} onClick={chooseFile}>
-                    {t("Datei wählen")}
+                    {t("common.action.chooseFile")}
                   </Button>
                 </div>
               </Field>
-              <Field label={t("Argumente")}>
+              <Field label={t("tools.field.args")}>
                 <Input
                   className="font-mono"
                   value={draft.args}
                   onChange={(e) => setDraft({ ...draft, args: e.target.value })}
-                  placeholder={t('Optional, z. B. -foo "bar baz"')}
+                  placeholder={t("tools.field.argsPlaceholder")}
                 />
               </Field>
-              <Field label={t("Arbeitsordner")} hint={t("Optional; standardmäßig der Ordner der Programmdatei.")}>
+              <Field label={t("tools.field.workDir")} hint={t("tools.field.workDirHint")}>
                 <div className="flex gap-2">
                   <Input
                     className="font-mono"
@@ -163,7 +159,7 @@ export function ToolsPage() {
                     onChange={(e) => setDraft({ ...draft, workDir: e.target.value })}
                   />
                   <Button icon={<FolderOpen size={15} />} onClick={chooseWorkDir}>
-                    {t("Ordner wählen")}
+                    {t("common.action.chooseFolder")}
                   </Button>
                 </div>
               </Field>
