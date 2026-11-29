@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { t } from "../i18n";
 import { Button, Modal } from "./ui";
 
-export const REPO_URL = "https://github.com/LizenzFracht/Stalker2ModManager";
+export const REPO_URL = "https://github.com/eugene-reim/Stalker2ModManager-linux";
 
 /** People and projects S2MM builds on. Names are not translated. */
 const CREDITS: { name: string; url: string; what: string }[] = [

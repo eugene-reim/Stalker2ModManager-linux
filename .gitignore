@@ -8,7 +8,7 @@ src-tauri/gen/
 .playwright-mcp/
 docs/media/nexus/*.zip
 
-# release artifacts (rebuild from tags; keep checksums only)
+# release artifacts (rebuild from tags; checksums are generated)
 release/*.AppImage
 release/*.exe
 release/*.zip
@@ -16,6 +16,7 @@ release/*.deb
 release/*.rpm
 release/*.dmg
 release/*.msi
+release/SHA256SUMS.txt
 
 # AI / development support (kept locally, not in git)
 AGENTS.md

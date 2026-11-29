@@ -2,21 +2,25 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
+    name: check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: Linux system libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -35,6 +39,9 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run build
+      - run: npm run i18n:check
+      - run: npm test
+      - run: npm run check:version
 
       - name: Rust tests
         working-directory: src-tauri
@@ -44,7 +51,7 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --features nexus
 
-  linux-bundles:
+  bundles:
     name: Linux bundles
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -83,4 +90,3 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
-
