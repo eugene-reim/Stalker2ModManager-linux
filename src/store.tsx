@@ -5,17 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getLang, resolveLang, setLang, type Lang } from "./i18n";
 import type { AppState, Download } from "./types";
 
-export type Page =
-  | "mods"
-  | "conflicts"
-  | "overwrite"
-  | "tweaks"
-  | "keybinds"
-  | "mcm"
-  | "livemap"
-  | "tools"
-  | "downloads"
-  | "settings";
+export type Page = "mods" | "conflicts" | "overwrite" | "tweaks" | "keybinds" | "mcm" | "livemap" | "tools" | "downloads" | "settings";
 export type ModTab = "overview" | "files" | "config";
 export type ToastKind = "info" | "success" | "error";
 
@@ -98,8 +88,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Every state update passes through here so a language change applies at once.
   const applyState = useCallback((s: AppState) => {
     const l = resolveLang(s.settings.language);
-    if (l !== getLang() || !document.documentElement.lang) {
-      setLang(l);
+    const changed = l !== getLang();
+    // Always mirror the resolved language into <html lang>, including the
+    // default English value inherited from index.html.
+    setLang(l);
+    if (changed) {
       setLangState(l);
       invoke("set_language", { lang: l }).catch(() => {});
     }
