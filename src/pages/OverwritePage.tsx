@@ -35,7 +35,7 @@ export function OverwritePage() {
   };
 
   const clear = async () => {
-    if (!(await confirmDialog(t("overwrite.clear.confirm"), t("Leeren")))) return;
+    if (!(await confirmDialog(t("overwrite.clear.confirm"), t("common.action.clear")))) return;
     const s = await run(() => api.overwriteClear(), { busy: t("overwrite.busy.clearing") });
     if (!s) return;
     setState(s);
