@@ -18,6 +18,10 @@ pub struct ManifestEntry {
     pub target: String,
     /// Library mod that provided the file.
     pub mod_id: String,
+    /// Absolute path of the deployed source file (library file or Overwrite
+    /// file). Used to write runtime config changes back to the owning mod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub size: u64,
     pub mtime: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +69,7 @@ impl Manifest {
             .map(|f| ManifestEntry {
                 target: f.target.clone(),
                 mod_id: f.mod_id.clone(),
+                source: Some(f.src.to_string_lossy().into_owned()),
                 size: f.size,
                 mtime: f.mtime,
                 hash: None,
@@ -89,6 +94,7 @@ impl Manifest {
             .map(|f| ManifestEntry {
                 target: f.target.clone(),
                 mod_id: f.mod_id.clone(),
+                source: Some(f.source.clone()),
                 size: f.size,
                 mtime: f.mtime,
                 hash: None,
@@ -152,6 +158,7 @@ mod tests {
         ManifestEntry {
             target: target.into(),
             mod_id: "mod".into(),
+            source: None,
             size: 10,
             mtime: 100,
             hash: Some("abc".into()),
@@ -171,6 +178,7 @@ mod tests {
                 ManifestEntry {
                     target: "Stalker2/Binaries/Win64/dwmapi.dll".into(),
                     mod_id: "ue4ss".into(),
+                    source: None,
                     size: 42,
                     mtime: 99,
                     hash: None,
