@@ -135,8 +135,10 @@ export function ContextMenu({
       aria-activedescendant={active === null ? undefined : `${id}-${items[active].key}`}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      style={position}
-      className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[264px] max-w-[380px] overflow-y-auto rounded-md border border-line-strong bg-panel py-1 text-[13px] shadow-2xl outline-none"
+      // Inline because the global `:focus-visible` rule in styles.css is
+      // unlayered and therefore outranks Tailwind's outline utilities.
+      style={{ ...position, outline: "none" }}
+      className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[264px] max-w-[380px] overflow-y-auto rounded-md border border-line-strong bg-panel py-1 text-[13px] shadow-2xl"
     >
       {heading && (
         <div className="truncate px-3.5 pb-1.5 pt-1.5 font-display text-[11px] uppercase tracking-[0.08em] text-dim" title={heading}>
