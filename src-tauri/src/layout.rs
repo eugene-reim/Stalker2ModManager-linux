@@ -20,7 +20,7 @@ const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
 const ASI_SIDECAR_EXTS: [&str; 3] = ["ini", "json", "cfg"];
 const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
 
-fn is_checksum_metadata(path: &str) -> bool {
+pub(crate) fn is_checksum_metadata(path: &str) -> bool {
     CHECKSUM_EXTS.contains(&ext_lower(path).as_str())
 }
 
