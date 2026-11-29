@@ -345,6 +345,9 @@ pub fn find_asi_loader(game: &GameInfo, plan: &Plan) -> Option<String> {
     None
 }
 
+/// Plan without the Overwrite layer. Used by tests and callers that do not have
+/// a writable Overwrite context.
+#[allow(dead_code)]
 pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
     build_with_overwrite(db, game, mods_root, None)
 }

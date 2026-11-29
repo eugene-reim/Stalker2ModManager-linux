@@ -2316,7 +2316,7 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
                     .collect()
             })
             .unwrap_or_default();
-        for f in plan::build(&c.db, &g, &library).files {
+        for f in plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite)).files {
             if let Some(rest) = f.target.strip_prefix(&prefix) {
                 if !rest.contains('/') && rest.to_lowercase().ends_with(".dll") {
                     occupied.insert(rest.to_lowercase());
