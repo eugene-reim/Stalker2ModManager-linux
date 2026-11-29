@@ -15,9 +15,11 @@
 Drag & drop ZIP, 7z or RAR archives, loose .pak/.utoc/.ucas files, DLL/ASI plugins or folders. S2MM figures out where everything belongs:
 [list]
 [*]classic pak mods → [i]~mods[/i] (with load-order prefix and [i]_P[/i] suffix)
-[*]official Zone Kit mods → [i]Stalker2\Mods\<Name>[/i] (e.g. the Mod Configuration Menu)
+[*]pak/NewContent/OverrideContent wrappers → [i]~mods\<Mod>\Windows\...[/i] with their full structure
+[*]Zone Kit game features → [i]Stalker2\Mods\<Name>\...[/i], plus optional [i]~mods\<Name>_P.pak[/i] and [i]Binaries\Win64\<Name>.addon64[/i]
 [*]UE4SS Lua mods → [i]Binaries\Win64\ue4ss\Mods[/i]
-[*]DLL/ASI plugins and UE4SS framework files → [i]Binaries\Win64[/i]
+[*]DLL plugins and UE4SS framework files → [i]Binaries\Win64[/i]
+[*]ASI plugins → [i]Binaries\Win64[/i] (requires an ASI loader such as [i]dsound.dll[/i] or [i]version.dll[/i])
 [/list]
 Mods with a [b]FOMOD installer[/b] or several [b]variant folders[/b] get an options dialog – and you can change your choice later without reinstalling.
 
