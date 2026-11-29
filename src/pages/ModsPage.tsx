@@ -295,8 +295,6 @@ export function ModsPage() {
   }, [selecting]);
 
   const mods = state?.mods ?? [];
-  const s2mmMod = mods.find((m) => m.enabled && m.name.startsWith("S2MM (Stalker 2 Mod Menu)"));
-  const mcmMod = mods.find((m) => m.enabled && m.name === "Mod Configuration Menu");
   const duplicatePair = useMemo(() => {
     const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
     const enabled = mods.filter((m) => m.enabled && !m.generatedFrom);
@@ -809,18 +807,6 @@ export function ModsPage() {
           </Banner>
         )}
         {state.gameUpdated && <Banner tone="info">{t("mods.banner.gameUpdated")}</Banner>}
-        {s2mmMod && mcmMod && (
-          <Banner
-            tone="accent"
-            action={
-              <Button size="sm" onClick={() => toggleMods([mcmMod.id], false)}>
-                {t("mods.action.disableMcm")}
-              </Button>
-            }
-          >
-            {t("mods.banner.mcm")}
-          </Banner>
-        )}
         {duplicatePair && (
           <Banner
             tone="accent"
