@@ -665,8 +665,6 @@ fn created_dirs(game_path: &Path, plan: &Plan, deployment: &Deployment) -> Vec<S
     dirs.into_iter().collect()
 }
 
-const CONFIG_EXTS: [&str; 7] = ["ini", "cfg", "json", "yaml", "yml", "xml", "txt"];
-
 /// Persists runtime changes to mod-owned configs back into the mod library
 /// (MO2 behaviour) and keeps non-mod runtime files in Overwrite. Recovery then
 /// removes/restores the deployed game files.
@@ -687,13 +685,13 @@ fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &
 
         let mut saved_to_mod = false;
         if file.mod_id != OVERWRITE_MOD_ID {
-            if !CONFIG_EXTS.contains(&ext.as_str()) {
+            if !crate::util::CONFIG_EXTS.contains(&ext.as_str()) {
                 continue;
             }
             if let Some(source) = file.source.as_deref() {
                 let source = Path::new(source);
                 if !source.starts_with(game_path) {
-                    match copy_to_mod_source(source, &current_path) {
+                    match crate::util::copy_atomic(&current_path, source) {
                         Ok(()) => {
                             captured += 1;
                             saved_to_mod = true;
@@ -716,24 +714,6 @@ fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &
         }
     }
     captured
-}
-
-/// Atomic replace of a library config with the version written during the run.
-fn copy_to_mod_source(source: &Path, current: &Path) -> Result<()> {
-    let parent = source
-        .parent()
-        .ok_or_else(|| anyhow!("config source has no parent: {}", source.display()))?;
-    std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".s2mm-config-{}.tmp", uuid::Uuid::new_v4()));
-    if let Err(error) = std::fs::copy(current, &temp) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
-    }
-    if let Err(error) = std::fs::rename(&temp, source) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 fn copy_with_retry(source: &Path, destination: &Path) -> std::io::Result<()> {

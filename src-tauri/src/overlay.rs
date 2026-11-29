@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 pub mod ns;
+pub mod session;
 
 /// One mod's contribution to the overlay, in ascending load order.
 #[derive(Debug, Clone)]
