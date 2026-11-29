@@ -35,14 +35,14 @@ import { ModFileTree, UnmappedTree } from "../components/ModFileTree";
 import type { ConflictReport, ModDetails, ModView } from "../types";
 import { ModThumb, useToggleMods } from "./ModsPage";
 import { useStore, type ModTab } from "../store";
-import { t } from "../i18n";
+import { t, tp } from "../i18n";
 
 export function ModDetail({ mod }: { mod: ModView }) {
   const { setSelectedMod, modTab, setModTab } = useStore();
   const tabs: { id: ModTab; label: string }[] = [
-    { id: "overview", label: t("Übersicht") },
-    { id: "files", label: t("Dateien") },
-    { id: "config", label: t("Konfiguration") },
+    { id: "overview", label: t("mods.tabs.overview") },
+    { id: "files", label: t("common.label.files") },
+    { id: "config", label: t("mods.tabs.config") },
   ];
   return (
     <aside className="flex w-[440px] shrink-0 flex-col border-l border-line bg-panel">
@@ -56,7 +56,7 @@ export function ModDetail({ mod }: { mod: ModView }) {
             {mod.author}
           </div>
         </div>
-        <IconButton label={t("Details schließen")} onClick={() => setSelectedMod(null)}>
+        <IconButton label={t("mods.detail.close")} onClick={() => setSelectedMod(null)}>
           <X size={17} />
         </IconButton>
       </div>
@@ -103,16 +103,7 @@ function Overview({ mod }: { mod: ModView }) {
   const pairs = report?.pairs.filter((p) => p.winner === mod.id || p.loser === mod.id) ?? [];
 
   const remove = async () => {
-    if (
-      !(await confirmDialog(
-        t(
-          "„{name}“ aus S2MM entfernen? Die Dateien der Mod werden gelöscht. Klicke danach auf „Anwenden“, um sie auch aus dem Spiel zu entfernen.",
-          { name: mod.name },
-        ),
-        t("common.action.remove"),
-      ))
-    )
-      return;
+    if (!(await confirmDialog(t("mods.confirm.remove", { name: mod.name }), t("common.action.remove")))) return;
     const s = await run(() => api.removeMod(mod.id));
     if (s) {
       setState(s);
@@ -122,21 +113,21 @@ function Overview({ mod }: { mod: ModView }) {
 
   const reinstall = async () => {
     const file = await open({
-      title: t("Neue Version von „{name}“ wählen", { name: mod.name }),
-      filters: [{ name: "Mods", extensions: ["zip", "7z", "rar", "pak", "utoc", "ucas", "dll", "asi"] }],
+      title: t("mods.detail.reinstallTitle", { name: mod.name }),
+      filters: [{ name: t("mods.fileFilter"), extensions: ["zip", "7z", "rar", "pak", "utoc", "ucas", "dll", "asi"] }],
     });
     if (typeof file !== "string") return;
     const s = await run(() => api.reinstallMod(mod.id, file), {
-      busy: t("Mod wird ersetzt …"),
-      success: t("Mod ersetzt – Optionen und Reihenfolge wurden beibehalten."),
+      busy: t("mods.busy.replacing"),
+      success: t("mods.toast.replaced"),
     });
     if (s) setState(s);
   };
 
   const reinstallFromDownload = async () => {
     const s = await run(() => api.reinstallFromDownload(mod.id), {
-      busy: t("Mod wird aus dem Archiv neu installiert …"),
-      success: t("Mod aus dem Archiv neu installiert."),
+      busy: t("mods.busy.reinstalling"),
+      success: t("mods.toast.reinstalled"),
     });
     if (s) setState(s);
   };
@@ -151,8 +142,8 @@ function Overview({ mod }: { mod: ModView }) {
     <div className="space-y-5 px-5 py-4">
       <div className="flex items-center gap-2">
         <label className="mr-1 flex shrink-0 items-center gap-2 text-sm">
-          <Toggle checked={mod.enabled} label={t("Aktiv")} onChange={(v) => toggleMods([mod.id], v)} />
-          {mod.enabled ? t("Aktiv") : t("Inaktiv")}
+          <Toggle checked={mod.enabled} label={t("common.state.enabled")} onChange={(v) => toggleMods([mod.id], v)} />
+          {mod.enabled ? t("common.state.enabled") : t("common.state.disabled")}
         </label>
         {mod.layout.groups.length > 0 && (
           <Button
@@ -161,11 +152,11 @@ function Overview({ mod }: { mod: ModView }) {
             icon={<Settings2 size={14} />}
             onClick={() => setOptionsFor(mod.id)}
           >
-            {t("Optionen")}
+            {t("mods.badge.options")}
           </Button>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <IconButton label={t("Ordner")} onClick={() => run(() => api.openLocation(`mod:${mod.id}`))}>
+          <IconButton label={t("common.label.folder")} onClick={() => run(() => api.openLocation(`mod:${mod.id}`))}>
             <FolderOpen size={15} />
           </IconButton>
           {mod.nexus && (
@@ -183,7 +174,7 @@ function Overview({ mod }: { mod: ModView }) {
         <div className="flex items-center gap-3 rounded-md border border-info/30 bg-info-soft px-3.5 py-3">
           <Sparkles size={17} className="text-info" />
           <div className="flex-1 text-[13px]">
-            {t("Update verfügbar")}
+            {t("mods.detail.updateAvailable")}
             {mod.update.latestVersion && <span className="font-mono"> · v{mod.update.latestVersion}</span>}
           </div>
           <Button
@@ -191,10 +182,7 @@ function Overview({ mod }: { mod: ModView }) {
             onClick={async () => {
               const premium = state?.nexusUser?.isPremium && mod.update?.latestFileId;
               await run(() => api.nexusUpdateMod(mod.id));
-              toast(
-                "info",
-                premium ? t("Update wird heruntergeladen …") : t("Nexus geöffnet – nutze dort „Mod Manager Download“ für die neue Datei."),
-              );
+              toast("info", premium ? t("mods.detail.updateDownloading") : t("mods.detail.nexusOpened"));
             }}
           >
             {t("common.action.refresh")}
@@ -205,7 +193,7 @@ function Overview({ mod }: { mod: ModView }) {
       {mod.summary && <p className="text-[13px] leading-relaxed text-muted">{mod.summary}</p>}
 
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-[13px]">
-        <dt className="text-dim">{t("Typ")}</dt>
+        <dt className="text-dim">{t("mods.detail.type")}</dt>
         <dd className="flex flex-wrap gap-1">
           {mod.plan.kinds.length ? (
             mod.plan.kinds.map((k) => (
@@ -214,47 +202,45 @@ function Overview({ mod }: { mod: ModView }) {
               </Badge>
             ))
           ) : (
-            <span className="text-danger">{t("Nichts Installierbares gefunden")}</span>
+            <span className="text-danger">{t("mods.detail.nothingInstallable")}</span>
           )}
         </dd>
-        <dt className="text-dim">{t("Priorität")}</dt>
+        <dt className="text-dim">{t("mods.detail.priority")}</dt>
         <dd className="font-mono">{mod.priority}</dd>
-        <dt className="text-dim">{t("Dateien")}</dt>
+        <dt className="text-dim">{t("common.label.files")}</dt>
         <dd>
           {mod.plan.files}
-          {mod.plan.unmapped.length > 0 && (
-            <span className="text-dim"> · {t("{n} nicht installiert", { n: mod.plan.unmapped.length })}</span>
-          )}
+          {mod.plan.unmapped.length > 0 && <span className="text-dim"> · {tp("mods.detail.notInstalled", mod.plan.unmapped.length)}</span>}
         </dd>
         {mod.category && (
           <>
-            <dt className="text-dim">{t("Kategorie")}</dt>
+            <dt className="text-dim">{t("mods.detail.category")}</dt>
             <dd>{mod.category}</dd>
           </>
         )}
         {mod.layout.fomod && (
           <>
-            <dt className="text-dim">{t("Installationsprogramm")}</dt>
+            <dt className="text-dim">{t("mods.detail.installer")}</dt>
             <dd>
               FOMOD
               <span className="text-dim">
                 {" · "}
-                {mod.layout.groups.length > 0 ? t("{n} Optionsgruppen", { n: mod.layout.groups.length }) : t("ohne Optionen")}
+                {mod.layout.groups.length > 0 ? tp("mods.detail.optionGroups", mod.layout.groups.length) : t("mods.detail.withoutOptions")}
               </span>
             </dd>
           </>
         )}
-        <dt className="text-dim">{t("Installiert")}</dt>
+        <dt className="text-dim">{t("mods.detail.installed")}</dt>
         <dd>{formatDate(mod.installedAt)}</dd>
         {mod.updatedAt !== mod.installedAt && (
           <>
-            <dt className="text-dim">{t("Aktualisiert")}</dt>
+            <dt className="text-dim">{t("mods.detail.updated")}</dt>
             <dd>{formatDate(mod.updatedAt)}</dd>
           </>
         )}
         {mod.archiveName && (
           <>
-            <dt className="text-dim">{t("Quelle")}</dt>
+            <dt className="text-dim">{t("mods.detail.source")}</dt>
             <dd className="truncate font-mono text-xs" title={mod.archiveName}>
               {mod.archiveName}
             </dd>
@@ -262,10 +248,10 @@ function Overview({ mod }: { mod: ModView }) {
         )}
         {mod.nexus && (
           <>
-            <dt className="text-dim">{t("Nexus-ID")}</dt>
+            <dt className="text-dim">{t("mods.detail.nexusId")}</dt>
             <dd className="font-mono text-xs">
               {mod.nexus.modId}
-              {mod.nexus.fileId && <span className="text-dim"> / {t("Datei {id}", { id: mod.nexus.fileId })}</span>}
+              {mod.nexus.fileId && <span className="text-dim"> / {t("mods.detail.nexusFile", { id: mod.nexus.fileId })}</span>}
             </dd>
           </>
         )}
@@ -273,12 +259,12 @@ function Overview({ mod }: { mod: ModView }) {
 
       {selectedOptions.length > 0 && (
         <div>
-          <h3 className="label-caps mb-2 text-xs text-dim">{t("Gewählte Optionen")}</h3>
+          <h3 className="label-caps mb-2 text-xs text-dim">{t("mods.detail.selectedOptions")}</h3>
           <ul className="space-y-1.5 text-[13px]">
             {selectedOptions.map((o, i) => (
               <li key={i} className="flex gap-2">
                 <span className="text-dim">{t(o.group)}:</span>
-                <span>{o.names.length ? o.names.join(", ") : <em className="text-dim">{t("keine")}</em>}</span>
+                <span>{o.names.length ? o.names.join(", ") : <em className="text-dim">{t("mods.detail.none")}</em>}</span>
               </li>
             ))}
           </ul>
@@ -287,7 +273,7 @@ function Overview({ mod }: { mod: ModView }) {
 
       {pairs.length > 0 && (
         <div>
-          <h3 className="label-caps mb-2 text-xs text-dim">{t("Konflikte")}</h3>
+          <h3 className="label-caps mb-2 text-xs text-dim">{t("conflicts.title")}</h3>
           <ul className="space-y-1.5 text-[13px]">
             {pairs.map((p) => {
               const wins = p.winner === mod.id;
@@ -299,7 +285,7 @@ function Overview({ mod }: { mod: ModView }) {
                     <ArrowDownCircle size={14} className="shrink-0 text-danger" />
                   )}
                   <span className="min-w-0 truncate">
-                    {wins ? t("Überschreibt") : t("Überschrieben von")}{" "}
+                    {wins ? t("mods.detail.overrides") : t("mods.detail.overriddenBy")}{" "}
                     <strong className="font-medium">{nameOf(wins ? p.loser : p.winner)}</strong>
                   </span>
                   <span className="ml-auto shrink-0 font-mono text-xs text-dim">{p.count}</span>
@@ -311,7 +297,7 @@ function Overview({ mod }: { mod: ModView }) {
       )}
 
       <div>
-        <h3 className="label-caps mb-2 text-xs text-dim">{t("Notizen")}</h3>
+        <h3 className="label-caps mb-2 text-xs text-dim">{t("mods.detail.notes")}</h3>
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
@@ -321,18 +307,18 @@ function Overview({ mod }: { mod: ModView }) {
             if (s) setState(s);
           }}
           rows={3}
-          placeholder={t("Eigene Notizen zu dieser Mod …")}
+          placeholder={t("mods.detail.notesPlaceholder")}
           className="w-full resize-y rounded-md border border-line-strong bg-bg px-3 py-2 text-[13px] placeholder:text-dim focus:border-accent focus:outline-none"
         />
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
         <Button size="sm" icon={<RefreshCcw size={14} />} onClick={reinstall}>
-          {t("Neue Version einspielen")}
+          {t("mods.detail.newVersion")}
         </Button>
         {mod.archiveName && (
           <Button size="sm" icon={<ArchiveRestore size={14} />} onClick={reinstallFromDownload}>
-            {t("Aus Download neu installieren")}
+            {t("mods.detail.reinstallFromDownload")}
           </Button>
         )}
         <Button size="sm" variant="danger" icon={<Trash2 size={14} />} onClick={remove} className="ml-auto shrink-0">
@@ -368,7 +354,7 @@ function EditDialog({ mod, onClose }: { mod: ModView; onClose: () => void }) {
   };
   return (
     <Modal
-      title={t("Mod bearbeiten")}
+      title={t("mods.detail.editTitle")}
       onClose={onClose}
       width="max-w-lg"
       footer={
@@ -383,18 +369,18 @@ function EditDialog({ mod, onClose }: { mod: ModView; onClose: () => void }) {
       }
     >
       <div className="space-y-4">
-        <Field label={t("Name")}>
+        <Field label={t("common.label.name")}>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t("Version")}>
+          <Field label={t("common.label.version")}>
             <Input value={version} onChange={(e) => setVersion(e.target.value)} />
           </Field>
-          <Field label={t("Kategorie")}>
-            <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder={t("z. B. Waffen")} />
+          <Field label={t("mods.detail.category")}>
+            <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder={t("mods.detail.categoryPlaceholder")} />
           </Field>
         </div>
-        <Field label={t("Nexus-Mod-ID")} hint={t("Die Zahl aus der Nexus-Adresse (…/mods/1234). Damit kann S2MM nach Updates suchen.")}>
+        <Field label={t("mods.detail.nexusModId")} hint={t("mods.detail.nexusIdHint")}>
           <Input value={nexusId} onChange={(e) => setNexusId(e.target.value.replace(/\D/g, ""))} inputMode="numeric" />
         </Field>
       </div>
@@ -436,7 +422,7 @@ function Files({ mod }: { mod: ModView }) {
     setOpenPak(null);
     setShowPaks(false);
   }, [mod.id]);
-  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("Lade …")}</p>;
+  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("common.state.loading")}</p>;
   const excludedCount = details.files.filter((file) => file.excluded).length;
   const kinds = [...new Set(details.files.map((file) => file.kind))];
   const setExcludedMany = async (logicals: string[], excluded: boolean) => {
@@ -445,7 +431,7 @@ function Files({ mod }: { mod: ModView }) {
       else excludedRef.current.delete(logical);
     }
     const state = await run(() => api.updateMod(mod.id, { excludedFiles: [...excludedRef.current] }), {
-      success: t("Dateiauswahl gespeichert – zum Übernehmen „Anwenden“ klicken."),
+      success: t("mods.files.savedSelection"),
     });
     if (state) setState(state);
     else excludedRef.current = new Set(mod.excludedFiles ?? []);
@@ -454,7 +440,7 @@ function Files({ mod }: { mod: ModView }) {
   const resetExclusions = async () => {
     excludedRef.current.clear();
     const state = await run(() => api.updateMod(mod.id, { excludedFiles: [] }), {
-      success: t("Ausschlüsse zurückgesetzt – zum Übernehmen „Anwenden“ klicken."),
+      success: t("mods.files.exclusionsReset"),
     });
     if (state) setState(state);
     else excludedRef.current = new Set(mod.excludedFiles ?? []);
@@ -462,14 +448,11 @@ function Files({ mod }: { mod: ModView }) {
   const setInjection = async (logical: string, original: string, name: string) => {
     if (name) {
       const ok = await confirmDialog(
-        t(
-          "„{file}“ als „{name}“ einbinden? Das funktioniert nur, wenn die DLL als Proxy für genau diesen Namen gebaut wurde. S2MM kann das nicht prüfen.",
-          {
-            file: original,
-            name,
-          },
-        ),
-        t("Trotzdem umbenennen"),
+        t("mods.files.injectionConfirm", {
+          file: original,
+          name,
+        }),
+        t("mods.files.renameAnyway"),
       );
       if (!ok) return;
     }
@@ -477,7 +460,7 @@ function Files({ mod }: { mod: ModView }) {
     if (name) next[logical] = name;
     else delete next[logical];
     const state = await run(() => api.updateMod(mod.id, { dllTargets: next }), {
-      success: t("DLL-Ziel gespeichert – zum Übernehmen „Anwenden“ klicken."),
+      success: t("mods.files.dllTargetSaved"),
     });
     if (state) setState(state);
   };
@@ -489,7 +472,7 @@ function Files({ mod }: { mod: ModView }) {
           forcedFiles: Object.fromEntries(forcedFilesRef.current),
           forcedDirs: Object.fromEntries(forcedDirsRef.current),
         }),
-      { success: t("Zielpfad gespeichert – zum Übernehmen „Anwenden“ klicken.") },
+      { success: t("mods.files.targetSaved") },
     );
     if (state) {
       setState(state);
@@ -527,12 +510,12 @@ function Files({ mod }: { mod: ModView }) {
     const rootCmp = appState.isLinux ? root : root.toLowerCase();
     const dirCmp = appState.isLinux ? dir : dir.toLowerCase();
     if (dirCmp !== rootCmp && !dirCmp.startsWith(`${rootCmp}/`)) {
-      toast("error", t("Wähle einen Ordner innerhalb des Spielordners."));
+      toast("error", t("mods.files.outsideGameFolder"));
       return;
     }
     const relative = dirCmp === rootCmp ? "" : dir.slice(root.length + 1);
     if (!relative) {
-      toast("error", t("Wähle einen Ordner innerhalb des Spielordners."));
+      toast("error", t("mods.files.outsideGameFolder"));
       return;
     }
     // The picker chooses the parent folder; append the logical folder or file
@@ -542,29 +525,26 @@ function Files({ mod }: { mod: ModView }) {
   };
   return (
     <div className="space-y-5 px-5 py-4">
-      <p className="text-xs text-dim">{t("Größe im Mod-Speicher: {size}", { size: formatBytes(details.size) })}</p>
+      <p className="text-xs text-dim">{t("mods.files.storageSize", { size: formatBytes(details.size) })}</p>
       <div>
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <h3 className="label-caps text-xs text-dim">
-            {t("Dateien")} ({details.files.length})
+            {t("common.label.files")} ({details.files.length})
           </h3>
           {kinds.map((kind) => (
             <Badge key={kind}>{t(kindLabel[kind].label)}</Badge>
           ))}
           {excludedCount > 0 && (
             <>
-              <Badge tone="danger">{t("{n} ausgeschlossen", { n: excludedCount })}</Badge>
+              <Badge tone="danger">{tp("mods.files.excluded", excludedCount)}</Badge>
               <Button size="sm" variant="ghost" className="ml-auto" onClick={resetExclusions}>
-                {t("Ausschlüsse zurücksetzen")}
+                {t("mods.files.resetExclusions")}
               </Button>
             </>
           )}
         </div>
-        <p
-          className="mb-2 text-xs leading-relaxed text-muted"
-          title={t("Abgewählte Dateien werden nicht ins Spiel übernommen. Die Mod-Dateien bleiben in der Bibliothek.")}
-        >
-          {t("Abgewählte Dateien werden nicht ins Spiel übernommen.")}
+        <p className="mb-2 text-xs leading-relaxed text-muted" title={t("mods.files.excludedHint")}>
+          {t("mods.files.excludedHintShort")}
         </p>
         <div className="rounded-lg border border-line bg-bg p-1.5">
           <ModFileTree
@@ -574,22 +554,22 @@ function Files({ mod }: { mod: ModView }) {
             renderFileExtra={(f) =>
               f.rootDll && !f.excluded ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="shrink-0 text-[11px] text-muted">{t("Einbinden als")}</span>
+                  <span className="shrink-0 text-[11px] text-muted">{t("mods.files.injectAs")}</span>
                   <select
                     value={f.injectionName ?? ""}
                     onChange={(e) => setInjection(f.logical, f.logical.split("/").pop() ?? f.logical, e.target.value)}
-                    aria-label={t("DLL-Injektionsname")}
-                    title={t("Nur ändern, wenn die DLL als Proxy für diesen Namen gebaut wurde.")}
+                    aria-label={t("mods.files.injectionLabel")}
+                    title={t("mods.files.injectionTitle")}
                     className="h-7 max-w-[220px] rounded-md border border-line-strong bg-bg pl-2 pr-7 font-mono text-[11px] text-text focus:border-accent focus:outline-none"
                   >
-                    <option value="">{t("Original ({name})", { name: f.logical.split("/").pop() ?? f.logical })}</option>
+                    <option value="">{t("mods.files.original", { name: f.logical.split("/").pop() ?? f.logical })}</option>
                     {f.injectionOptions.map((name) => (
                       <option key={name} value={name}>
                         {name}
                       </option>
                     ))}
                   </select>
-                  {f.injectionName && <Badge tone="accent">{t("Umbenannt")}</Badge>}
+                  {f.injectionName && <Badge tone="accent">{t("mods.files.renamed")}</Badge>}
                 </div>
               ) : null
             }
@@ -599,17 +579,11 @@ function Files({ mod }: { mod: ModView }) {
       {(details.unmapped.length > 0 || details.unmappedDirs.length > 0) && (
         <div>
           <h3 className="label-caps mb-2 text-xs text-dim">
-            {t("Nicht installiert ({n})", { n: details.unmapped.length + details.unmappedDirs.length })}
+            {t("mods.files.notInstalled", { n: details.unmapped.length + details.unmappedDirs.length })}
           </h3>
-          <p className="mb-2 text-xs leading-relaxed text-muted">
-            {t(
-              "Dokumentation, Bilder oder Dateien, deren Ziel S2MM nicht erkennen konnte. Lose .cfg-Dateien funktionieren in Stalker 2 nur in einer .pak.",
-            )}
-          </p>
-          <p className="mb-2 text-xs leading-relaxed text-muted">{t("Markierte Dateien werden an den angegebenen Pfad kopiert.")}</p>
-          <p className="mb-2 text-xs leading-relaxed text-dim">
-            {t("Ordnerziele gelten auch dann, wenn keine Dateien darin ausgewählt sind.")}
-          </p>
+          <p className="mb-2 text-xs leading-relaxed text-muted">{t("mods.files.unmappedHint")}</p>
+          <p className="mb-2 text-xs leading-relaxed text-muted">{t("mods.files.forcedHint")}</p>
+          <p className="mb-2 text-xs leading-relaxed text-dim">{t("mods.files.dirTargetHint")}</p>
           <div className="rounded-lg border border-line/70 bg-bg/50 p-1.5">
             <UnmappedTree
               files={details.unmapped}
@@ -624,7 +598,7 @@ function Files({ mod }: { mod: ModView }) {
       )}
       {targetEditor && (
         <Modal
-          title={targetEditor.kind === "dir" ? t("Zielordner ändern") : t("Zielpfad ändern")}
+          title={targetEditor.kind === "dir" ? t("common.action.changeTarget") : t("mods.files.changeTargetPath")}
           onClose={() => setTargetEditor(null)}
           width="max-w-lg"
           footer={
@@ -652,12 +626,8 @@ function Files({ mod }: { mod: ModView }) {
           <div className="space-y-4">
             <p className="break-all font-mono text-xs text-muted">{targetEditor.logical}</p>
             <Field
-              label={targetEditor.kind === "dir" ? t("Zielordner") : t("Zielpfad")}
-              hint={
-                targetEditor.kind === "dir"
-                  ? t("Vollständiger Ordnerpfad im Spiel. Beim Auswählen im Dateimanager wird der Ordnername angehängt.")
-                  : t("Relativ zum Spielordner. Standard: Stalker2/<Pfad>.")
-              }
+              label={targetEditor.kind === "dir" ? t("mods.files.targetDir") : t("mods.files.targetPath")}
+              hint={targetEditor.kind === "dir" ? t("mods.files.targetDirHint") : t("mods.files.targetPathHint")}
             >
               <div className="flex gap-2">
                 <Input
@@ -666,13 +636,11 @@ function Files({ mod }: { mod: ModView }) {
                   autoFocus
                 />
                 <Button icon={<FolderOpen size={15} />} onClick={chooseTargetFolder} disabled={!appState?.game?.path}>
-                  {t("Ordner wählen")}
+                  {t("mods.files.chooseFolder")}
                 </Button>
               </div>
             </Field>
-            {targetEditor.kind === "file" && (
-              <p className="text-xs leading-relaxed text-info">{t("Lose .cfg/.ini-Dateien funktionieren oft nur in einer .pak.")}</p>
-            )}
+            {targetEditor.kind === "file" && <p className="text-xs leading-relaxed text-info">{t("mods.files.looseCfgHint")}</p>}
           </div>
         </Modal>
       )}
@@ -686,7 +654,7 @@ function Files({ mod }: { mod: ModView }) {
           >
             <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${showPaks ? "rotate-90" : ""}`} />
             <span className="label-caps text-xs text-dim">
-              {t("Pak-Inhalt")} ({details.paks.length})
+              {t("mods.files.pakContent")} ({details.paks.length})
             </span>
           </button>
           {showPaks &&
@@ -699,7 +667,9 @@ function Files({ mod }: { mod: ModView }) {
                 >
                   <ChevronRight size={14} className={`text-dim transition-transform ${openPak === p.file ? "rotate-90" : ""}`} />
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{p.file}</span>
-                  <span className="font-mono text-[11px] text-dim">{p.error ? t("Fehler") : t("{n} Assets", { n: p.assets.length })}</span>
+                  <span className="font-mono text-[11px] text-dim">
+                    {p.error ? t("common.state.error") : tp("mods.files.assets", p.assets.length)}
+                  </span>
                 </button>
                 {openPak === p.file && (
                   <div className="max-h-72 overflow-y-auto border-t border-line px-3 py-2">
@@ -739,7 +709,7 @@ function Config({ mod }: { mod: ModView }) {
   const mcmLink = (
     <div className="mb-4 flex items-center gap-3 rounded-md border border-line bg-bg px-3 py-2.5 text-[13px]">
       <ListChecks size={16} className="shrink-0 text-accent" />
-      <span className="flex-1 text-muted">{t("Nutzt die Mod das Mod Configuration Menu? Ihre Werte lassen sich hier bearbeiten.")}</span>
+      <span className="flex-1 text-muted">{t("mods.config.mcmHint")}</span>
       <Button
         size="sm"
         onClick={() => {
@@ -747,20 +717,18 @@ function Config({ mod }: { mod: ModView }) {
           setPage("mcm");
         }}
       >
-        {t("MCM-Einstellungen")}
+        {t("mods.config.mcmSettings")}
       </Button>
     </div>
   );
-  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("Lade …")}</p>;
+  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("common.state.loading")}</p>;
   if (details.configFiles.length === 0) {
     return (
       <div className="px-5 py-4">
         {mcmLink}
         <div className="text-[13px] leading-relaxed text-muted">
           <FileCode2 size={28} className="mb-3 text-dim" />
-          {t(
-            "Diese Mod enthält keine bearbeitbaren Konfigurationsdateien (z. B. .ini, .lua, .json). Pak-Mods werden über ihre Optionen oder durch eine andere Variante angepasst.",
-          )}
+          {t("mods.config.none")}
         </div>
       </div>
     );
@@ -772,10 +740,10 @@ function Config({ mod }: { mod: ModView }) {
       <select
         value={file ?? ""}
         onChange={(e) => setFile(e.target.value || null)}
-        aria-label={t("Konfigurationsdatei")}
+        aria-label={t("mods.config.fileLabel")}
         className="h-9 w-full rounded-md border border-line-strong bg-bg pl-2 pr-8 font-mono text-xs text-text focus:border-accent focus:outline-none"
       >
-        <option value="">{t("Datei wählen …")}</option>
+        <option value="">{t("mods.config.chooseFile")}</option>
         {details.configFiles.map((f) => (
           <option key={f} value={f}>
             {f}
@@ -788,13 +756,13 @@ function Config({ mod }: { mod: ModView }) {
             value={text}
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}
-            aria-label={t("Dateiinhalt")}
+            aria-label={t("mods.config.fileContent")}
             className="mt-3 min-h-80 flex-1 resize-none rounded-md border border-line-strong bg-bg p-3 font-mono text-[12px] leading-5 focus:border-accent focus:outline-none"
           />
           <div className="mt-3 flex items-center gap-2">
-            <span className="text-xs text-dim">{dirty ? t("Ungespeicherte Änderungen") : t("Gespeichert")}</span>
+            <span className="text-xs text-dim">{dirty ? t("mods.config.unsaved") : t("mods.config.saved")}</span>
             <Button size="sm" variant="ghost" className="ml-auto" disabled={!dirty} onClick={() => setText(original)}>
-              {t("Verwerfen")}
+              {t("mods.config.discard")}
             </Button>
             <Button
               size="sm"
@@ -806,7 +774,7 @@ function Config({ mod }: { mod: ModView }) {
                 if (s) {
                   setState(s);
                   setOriginal(text);
-                  toast("success", s.pending ? t("Gespeichert – zum Übernehmen „Anwenden“ klicken.") : t("Gespeichert."));
+                  toast("success", s.pending ? t("mods.config.savedApply") : t("mods.config.savedDone"));
                 }
               }}
             >

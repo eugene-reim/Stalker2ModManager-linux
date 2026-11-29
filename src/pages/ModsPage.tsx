@@ -28,16 +28,16 @@ import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { AutosortDialog } from "./AutosortDialog";
 import { Ue4ssSignatureWarning } from "../components/Ue4ssSignatureWarning";
-import { t } from "../i18n";
+import { t, tp } from "../i18n";
 
 type Filter = "all" | "enabled" | "disabled" | "updates" | "issues";
 
 const filters: { id: Filter; label: string }[] = [
-  { id: "all", label: "Alle" },
-  { id: "enabled", label: "Aktiv" },
-  { id: "disabled", label: "Inaktiv" },
-  { id: "updates", label: "Updates" },
-  { id: "issues", label: "Probleme" },
+  { id: "all", label: "mods.filter.all" },
+  { id: "enabled", label: "mods.filter.enabled" },
+  { id: "disabled", label: "mods.filter.disabled" },
+  { id: "updates", label: "mods.filter.updates" },
+  { id: "issues", label: "mods.filter.issues" },
 ];
 
 export function hasIssue(m: ModView) {
@@ -76,10 +76,7 @@ export function useToggleMods() {
     setState(s);
     if (before === "vanilla" && s.activeProfile !== before) {
       const profile = s.profiles.find((p) => p.id === s.activeProfile);
-      toast(
-        "info",
-        t("Das Vanilla-Profil bleibt ohne Mods – zu Profil „{name}“ gewechselt.", { name: profileName(profile?.id, profile?.name) }),
-      );
+      toast("info", t("mods.toast.profileSwitched", { name: profileName(profile?.id, profile?.name) }));
     }
   };
 }
@@ -122,7 +119,7 @@ function ModRow({
           type="button"
           role="checkbox"
           aria-checked={checked}
-          aria-label={t("Mod auswählen")}
+          aria-label={t("mods.row.select")}
           onClick={(e) => {
             e.stopPropagation();
             onToggle(e.shiftKey);
@@ -137,7 +134,7 @@ function ModRow({
         <button
           {...attributes}
           {...listeners}
-          aria-label={t("{name} verschieben", { name: mod.name })}
+          aria-label={t("mods.row.move", { name: mod.name })}
           disabled={!draggable}
           className="cursor-grab text-dim hover:text-muted active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-20"
           onClick={(e) => e.stopPropagation()}
@@ -146,7 +143,11 @@ function ModRow({
         </button>
       )}
       <span className="w-7 text-right font-mono text-xs text-dim">{String(mod.priority).padStart(2, "0")}</span>
-      <Toggle checked={mod.enabled} label={mod.enabled ? t("common.action.disable") : t("common.action.enable")} onChange={(v) => toggleMods([mod.id], v)} />
+      <Toggle
+        checked={mod.enabled}
+        label={mod.enabled ? t("common.action.disable") : t("common.action.enable")}
+        onChange={(v) => toggleMods([mod.id], v)}
+      />
       <ModThumb mod={mod} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -154,19 +155,13 @@ function ModRow({
           {mod.version && <span className="shrink-0 font-mono text-[11px] text-dim">v{mod.version.replace(/^v/i, "")}</span>}
         </div>
         <div className="truncate text-xs text-dim">
-          {mod.author ? t("von {author}", { author: mod.author }) : (mod.archiveName ?? t("Manuell hinzugefügt"))}
+          {mod.author ? t("mods.row.byAuthor", { author: mod.author }) : (mod.archiveName ?? t("mods.row.manual"))}
           {mod.category && <span> · {mod.category}</span>}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {mod.layout.fomod && (
-          <Badge
-            title={
-              mod.layout.groups.length > 0
-                ? t("FOMOD-Installer: {n} Optionsgruppen", { n: mod.layout.groups.length })
-                : t("FOMOD-Installer: Dateien werden automatisch installiert")
-            }
-          >
+          <Badge title={mod.layout.groups.length > 0 ? tp("mods.row.fomodGroups", mod.layout.groups.length) : t("mods.row.fomodAuto")}>
             FOMOD
           </Badge>
         )}
@@ -177,55 +172,44 @@ function ModRow({
               setOptionsFor(mod.id);
             }}
           >
-            <Badge tone="accent" title={t("Diese Mod hat Optionen, die noch nicht bestätigt wurden")}>
-              <Settings2 size={11} /> {t("Optionen")}
+            <Badge tone="accent" title={t("mods.row.needsSetup")}>
+              <Settings2 size={11} /> {t("mods.badge.options")}
             </Badge>
           </button>
         )}
         {mod.update?.available && (
-          <Badge tone="info" title={t("Neue Version {v} auf Nexus", { v: mod.update.latestVersion ?? "" })}>
-            <Sparkles size={11} /> {t("Update")}
+          <Badge tone="info" title={t("mods.row.newVersion", { v: mod.update.latestVersion ?? "" })}>
+            <Sparkles size={11} /> {t("mods.badge.update")}
           </Badge>
         )}
         {mod.generatedFrom && (
-          <Badge tone="info" title={t("Dieser Eintrag ist ein generierter Patch eines anderen Mods und wird an dessen Stelle geladen.")}>
-            {t("Patch")}
+          <Badge tone="info" title={t("mods.row.generatedPatch")}>
+            {t("mods.badge.patch")}
           </Badge>
         )}
         {steamOnly && (
-          <Badge
-            tone="danger"
-            title={t(
-              "Dieser Mod ist für die Steam-Version gebaut. Auf GOG startet der native Teil nicht; nur die Inhalts-Paks werden geladen.",
-            )}
-          >
-            <AlertTriangle size={11} /> {t("Nur Steam")}
+          <Badge tone="danger" title={t("mods.row.steamOnly")}>
+            <AlertTriangle size={11} /> {t("mods.badge.steamOnly")}
           </Badge>
         )}
         {mod.plan.files === 0 && (
-          <Badge tone="danger" title={t("Keine Dateien gefunden, die installiert werden können")}>
-            <AlertTriangle size={11} /> {t("Leer")}
+          <Badge tone="danger" title={t("mods.row.noFiles")}>
+            <AlertTriangle size={11} /> {t("mods.badge.empty")}
           </Badge>
         )}
         {mod.enabled && mod.plan.fullyOverwritten && (
-          <Badge tone="danger" title={t("Alle Dateien dieser Mod werden von anderen Mods überschrieben.")}>
-            <AlertTriangle size={11} /> {t("Vollständig überschrieben")}
+          <Badge tone="danger" title={t("mods.row.fullyOverwritten")}>
+            <AlertTriangle size={11} /> {t("mods.badge.overwritten")}
           </Badge>
         )}
         {mod.enabled && mod.conflicts.wins > 0 && (
-          <span
-            className="flex items-center gap-0.5 font-mono text-[11px] text-ok"
-            title={t("Überschreibt {n} Dateien anderer Mods", { n: mod.conflicts.wins })}
-          >
+          <span className="flex items-center gap-0.5 font-mono text-[11px] text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
             <ArrowUpCircle size={13} />
             {mod.conflicts.wins}
           </span>
         )}
         {mod.enabled && mod.conflicts.loses > 0 && (
-          <span
-            className="flex items-center gap-0.5 font-mono text-[11px] text-danger"
-            title={t("{n} Dateien werden von anderen Mods überschrieben", { n: mod.conflicts.loses })}
-          >
+          <span className="flex items-center gap-0.5 font-mono text-[11px] text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
             <ArrowDownCircle size={13} />
             {mod.conflicts.loses}
           </span>
@@ -356,17 +340,11 @@ export function ModsPage() {
   const removeChecked = async () => {
     const ids = [...checked];
     if (!ids.length) return;
-    const ok = await confirmDialog(
-      t(
-        "„{n}“ ausgewählte Mods aus S2MM entfernen? Die Dateien der Mods werden gelöscht. Klicke danach auf „Anwenden“, um sie auch aus dem Spiel zu entfernen.",
-        { n: ids.length },
-      ),
-      t("common.action.remove"),
-    );
+    const ok = await confirmDialog(tp("mods.confirm.removeSelected", ids.length), t("common.action.remove"));
     if (!ok) return;
     const next = await run(() => api.removeMods(ids), {
-      busy: t("Mods werden entfernt …"),
-      success: t("{n} Mods entfernt.", { n: ids.length }),
+      busy: t("mods.busy.removing"),
+      success: tp("mods.toast.removed", ids.length),
     });
     if (next) {
       setState(next);
@@ -387,14 +365,14 @@ export function ModsPage() {
   const addFiles = async () => {
     const files = await open({
       multiple: true,
-      title: t("Mods hinzufügen"),
-      filters: [{ name: "Mods", extensions: ["zip", "7z", "rar", "pak", "utoc", "ucas", "dll", "asi"] }],
+      title: t("mods.action.addMany"),
+      filters: [{ name: t("mods.fileFilter"), extensions: ["zip", "7z", "rar", "pak", "utoc", "ucas", "dll", "asi"] }],
     });
     if (files) install(Array.isArray(files) ? files : [files]);
   };
 
   const addFolder = async () => {
-    const dir = await open({ directory: true, title: t("Mod-Ordner hinzufügen") });
+    const dir = await open({ directory: true, title: t("mods.action.addModFolder") });
     if (typeof dir === "string") install([dir]);
   };
 
@@ -403,28 +381,28 @@ export function ModsPage() {
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-2 px-5 pb-3 pt-4">
           <Button variant="primary" icon={<FilePlus2 size={16} />} onClick={addFiles}>
-            {t("Mod hinzufügen")}
+            {t("mods.action.add")}
           </Button>
           <Button icon={<FolderPlus size={16} />} onClick={addFolder}>
-            {t("Ordner")}
+            {t("common.label.folder")}
           </Button>
           {state.nexusEnabled && state.settings.nexusApiKey && (
             <Button
               icon={<RefreshCw size={15} />}
               onClick={async () => {
-                const s = await run(() => api.checkUpdates(), { busy: t("Prüfe Nexus auf Updates …") });
+                const s = await run(() => api.checkUpdates(), { busy: t("mods.busy.checkingUpdates") });
                 if (s) {
                   setState(s);
                   const n = s.mods.filter((m) => m.update?.available).length;
-                  toast(n ? "info" : "success", n ? t("{n} Update(s) verfügbar", { n }) : t("Alle Nexus-Mods sind aktuell."));
+                  toast(n ? "info" : "success", n ? tp("mods.toast.updatesAvailable", n) : t("mods.toast.allUpToDate"));
                 }
               }}
             >
-              {t("Updates prüfen")}
+              {t("mods.action.checkUpdates")}
             </Button>
           )}
           <Button icon={<Wand2 size={15} />} onClick={() => setSorting(true)} disabled={mods.length < 2}>
-            {t("Automatisch sortieren")}
+            {t("autosort.title")}
           </Button>
           <Button
             icon={<ListChecks size={15} />}
@@ -440,15 +418,15 @@ export function ModsPage() {
               }
             }}
           >
-            {selecting ? t("common.action.done") : t("Auswählen")}
+            {selecting ? t("common.action.done") : t("common.action.select")}
           </Button>
           <div className="relative ml-auto w-64">
             <Search size={15} className="pointer-events-none absolute left-3 top-2.5 text-dim" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("Mods durchsuchen")}
-              aria-label={t("Mods durchsuchen")}
+              placeholder={t("mods.search.placeholder")}
+              aria-label={t("mods.search.placeholder")}
               className="h-9 w-full rounded-md border border-line-strong bg-bg pl-9 pr-3 text-sm placeholder:text-dim focus:border-accent focus:outline-none"
             />
           </div>
@@ -470,29 +448,29 @@ export function ModsPage() {
               </button>
             ))}
           <span className="ml-auto text-xs text-dim">
-            {t("{n} von {total} aktiv", { n: active, total: mods.length })}
-            {!draggable && mods.length > 0 && !selecting && " · " + t("Sortieren nur ohne Filter")}
+            {t("mods.summary.active", { n: active, total: mods.length })}
+            {!draggable && mods.length > 0 && !selecting && " · " + t("mods.sort.filterHint")}
           </span>
         </div>
 
         {selecting && (
           <div className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs">
-            <span className="font-medium">{t("Ausgewählt: {n}", { n: checked.size })}</span>
+            <span className="font-medium">{t("mods.selection.count", { n: checked.size })}</span>
             <Button size="sm" variant="ghost" onClick={selectAllVisible}>
-              {t("Alle sichtbaren auswählen")}
+              {t("mods.selection.selectAll")}
             </Button>
             <Button size="sm" variant="ghost" disabled={!checked.size} onClick={clearSelection}>
-              {t("Auswahl aufheben")}
+              {t("mods.selection.clear")}
             </Button>
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <Button size="sm" disabled={!checked.size} onClick={() => bulkToggle(true)}>
-                {t("Ausgewählte aktivieren")}
+                {t("mods.selection.enable")}
               </Button>
               <Button size="sm" disabled={!checked.size} onClick={() => bulkToggle(false)}>
-                {t("Ausgewählte deaktivieren")}
+                {t("mods.selection.disable")}
               </Button>
               <Button size="sm" variant="danger" icon={<Trash2 size={14} />} disabled={!checked.size} onClick={removeChecked}>
-                {t("Ausgewählte entfernen")}
+                {t("mods.selection.remove")}
               </Button>
               <Button size="sm" variant="ghost" onClick={exitSelecting}>
                 {t("common.action.done")}
@@ -513,35 +491,25 @@ export function ModsPage() {
                   if (s) setState(s);
                 }}
               >
-                {t("Zu „{name}“ wechseln", { name: profileName(defaultProfile?.id, defaultProfile?.name) })}
+                {t("mods.action.switchProfile", { name: profileName(defaultProfile?.id, defaultProfile?.name) })}
               </Button>
             }
           >
-            {t(
-              "Profil „Vanilla“ ist aktiv: Das Spiel läuft ohne Mods. Dieses Profil ist schreibgeschützt – wenn du eine Mod aktivierst, wechselt S2MM automatisch in dein Mod-Profil.",
-            )}
+            {t("mods.banner.vanilla")}
           </Banner>
         )}
         <Ue4ssSignatureWarning className="mx-5 mb-3" />
-        {state.gameUpdated && (
-          <Banner tone="info">
-            {t(
-              "Stalker 2 wurde seit dem letzten Anwenden aktualisiert. Prüfe, ob deine Mods noch zur Spielversion passen, und klicke danach auf „Anwenden“.",
-            )}
-          </Banner>
-        )}
+        {state.gameUpdated && <Banner tone="info">{t("mods.banner.gameUpdated")}</Banner>}
         {s2mmMod && mcmMod && (
           <Banner
             tone="accent"
             action={
               <Button size="sm" onClick={() => toggleMods([mcmMod.id], false)}>
-                {t("MCM deaktivieren")}
+                {t("mods.action.disableMcm")}
               </Button>
             }
           >
-            {t(
-              "S2MM 1.2+ ersetzt MCM. Wenn S2MM keine Mod-Einstellungen zeigt, deaktiviere MCM 2.0 – es wird dafür nicht mehr gebraucht. Zone Essentials verliert dann allerdings seinen MCM-Einstellungsbildschirm.",
-            )}
+            {t("mods.banner.mcm")}
           </Banner>
         )}
         {duplicatePair && (
@@ -553,21 +521,18 @@ export function ModsPage() {
                 onClick={async () => {
                   const generated = /(_| )p$/i.test(duplicatePair[0].name) ? duplicatePair[0] : duplicatePair[1];
                   const base = generated.id === duplicatePair[0].id ? duplicatePair[1] : duplicatePair[0];
-                  const s = await run(() => api.attachGenerated(generated.id, base.id), { busy: t("Patch wird verknüpft …") });
+                  const s = await run(() => api.attachGenerated(generated.id, base.id), { busy: t("mods.busy.linkingPatch") });
                   if (s) {
                     setState(s);
-                    toast("success", t("„{name}“ wird jetzt als Patch des Basis-Mods eingesetzt.", { name: generated.name }));
+                    toast("success", t("mods.toast.linkedPatch", { name: generated.name }));
                   }
                 }}
               >
-                {t("Als Patch verknüpfen")}
+                {t("mods.action.linkPatch")}
               </Button>
             }
           >
-            {t(
-              "„{a}“ und „{b}“ enthalten denselben Pak-Namen. Wenn der eine vom Tool aus dem anderen erzeugt wurde, verknüpfe ihn als Patch: Dann wird nur eine Datei in ~mods abgelegt, nicht zwei.",
-              { a: duplicatePair[0].name, b: duplicatePair[1].name },
-            )}
+            {t("mods.banner.duplicate", { a: duplicatePair[0].name, b: duplicatePair[1].name })}
           </Banner>
         )}
         {state.unmanaged.length > 0 && (
@@ -578,36 +543,32 @@ export function ModsPage() {
                 <Button
                   size="sm"
                   onClick={async () => {
-                    const r = await run(() => api.overwriteImport(state.unmanaged), { busy: t("Übernehme Dateien …") });
+                    const r = await run(() => api.overwriteImport(state.unmanaged), { busy: t("mods.busy.adopting") });
                     if (r) {
                       setState(r);
-                      toast("success", t("Dateien in Overwrite verschoben."));
+                      toast("success", t("mods.toast.movedToOverwrite"));
                     }
                   }}
                 >
-                  {t("In Overwrite")}
+                  {t("mods.action.inOverwrite")}
                 </Button>
                 <Button
                   size="sm"
                   onClick={async () => {
-                    const r = await run(() => api.importUnmanaged(state.unmanaged), { busy: t("Übernehme Dateien …") });
+                    const r = await run(() => api.importUnmanaged(state.unmanaged), { busy: t("mods.busy.adopting") });
                     if (r) {
                       setState(r.state);
                       r.errors.forEach((e) => toast("error", e));
-                      if (r.added.length)
-                        toast("success", t("{n} Mod(s) übernommen. Zum Aktivieren „Anwenden“ klicken.", { n: r.added.length }));
+                      if (r.added.length) toast("success", tp("mods.toast.adopted", r.added.length));
                     }
                   }}
                 >
-                  {t("In S2MM übernehmen")}
+                  {t("mods.action.adopt")}
                 </Button>
               </div>
             }
           >
-            {t(
-              "{n} Datei(en) im ~mods-Ordner werden nicht von S2MM verwaltet (z. B. manuell installiert). Übernommene Dateien kannst du hier aktivieren, sortieren und auf Konflikte prüfen.",
-              { n: state.unmanaged.length },
-            )}
+            {tp("mods.banner.unmanaged", state.unmanaged.length)}
           </Banner>
         )}
         {state.conflictErrors > 0 && (
@@ -615,11 +576,11 @@ export function ModsPage() {
             tone="accent"
             action={
               <Button size="sm" onClick={() => setPage("conflicts")}>
-                {t("Details")}
+                {t("mods.action.details")}
               </Button>
             }
           >
-            {t("{n} Pak-Datei(en) konnten nicht auf Konflikte geprüft werden.", { n: state.conflictErrors })}
+            {tp("mods.banner.conflictErrors", state.conflictErrors)}
           </Banner>
         )}
         {state.dllConflicts.length > 0 && (
@@ -627,11 +588,11 @@ export function ModsPage() {
             tone="danger"
             action={
               <Button size="sm" variant="danger" onClick={() => setPage("conflicts")}>
-                {t("Konflikte prüfen")}
+                {t("mods.action.checkConflicts")}
               </Button>
             }
           >
-            {t("DLL-Konflikt: {files}. Beim Anwenden wird nur die DLL des Mods geladen, der in der Ladereihenfolge weiter unten steht.", {
+            {t("mods.banner.dllConflict", {
               files: dllConflictFiles.join(", "),
             })}
           </Banner>
@@ -639,15 +600,11 @@ export function ModsPage() {
 
         <div className="min-h-0 flex-1 overflow-y-auto border-t border-line">
           {mods.length === 0 ? (
-            <Empty icon={<Package size={44} />} title={t("Noch keine Mods")}>
-              {state.nexusEnabled
-                ? t(
-                    "Ziehe Archive (ZIP, 7z, RAR), Pak-Dateien oder Ordner in dieses Fenster, oder nutze „Mod Manager Download“ auf Nexus Mods.",
-                  )
-                : t("Ziehe Archive (ZIP, 7z, RAR), Pak-Dateien oder Ordner in dieses Fenster.")}
+            <Empty icon={<Package size={44} />} title={t("mods.empty.title")}>
+              {state.nexusEnabled ? t("mods.empty.bodyNexus") : t("mods.empty.body")}
             </Empty>
           ) : visible.length === 0 ? (
-            <Empty icon={<Search size={40} />} title={t("Keine Treffer")} />
+            <Empty icon={<Search size={40} />} title={t("mods.empty.noResults")} />
           ) : (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
               <SortableContext items={visible.map((m) => m.id)} strategy={verticalListSortingStrategy}>
@@ -665,13 +622,7 @@ export function ModsPage() {
               </SortableContext>
             </DndContext>
           )}
-          {mods.length > 1 && (
-            <p className="px-5 py-4 text-xs leading-relaxed text-dim">
-              {t(
-                "Ladereihenfolge: Weiter unten stehende Mods werden später geladen und gewinnen bei Konflikten. Pak-Dateien erhalten dafür beim Anwenden ein Nummern-Präfix.",
-              )}
-            </p>
-          )}
+          {mods.length > 1 && <p className="px-5 py-4 text-xs leading-relaxed text-dim">{t("mods.sort.hint")}</p>}
         </div>
       </section>
       {selected && <ModDetail key={selected.id} mod={selected} />}
