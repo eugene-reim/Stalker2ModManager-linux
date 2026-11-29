@@ -184,6 +184,7 @@ try {
   await page.keyboard.press("F10");
   await page.keyboard.up("Shift");
   await page.waitForSelector('[role="menu"]');
+  await page.screenshot({ path: join(out, "mods-context-menu-keyboard.png") });
   await page.keyboard.press("Escape");
   await menuClosed();
   console.log("PASS row actions button and Shift+F10 open the menu");
