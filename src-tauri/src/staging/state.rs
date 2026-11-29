@@ -665,25 +665,16 @@ fn created_dirs(game_path: &Path, plan: &Plan, deployment: &Deployment) -> Vec<S
     dirs.into_iter().collect()
 }
 
-const CONFIG_EXTS: [&str; 6] = ["ini", "cfg", "json", "yaml", "yml", "xml"];
+const CONFIG_EXTS: [&str; 7] = ["ini", "cfg", "json", "yaml", "yml", "xml", "txt"];
 
-/// Copies runtime changes to mod configs and Overwrite-owned files back into the
-/// Overwrite layer before recovery removes/restores the deployed game files.
-fn is_capture_excluded(target: &str) -> bool {
-    let target = target.replace('\\', "/").to_lowercase();
-    target.ends_with("/ue4ss/ue4ss-settings.ini")
-        || target.ends_with("/ue4ss/vtablelayout.ini")
-        || target.ends_with("/ue4ss/mods/mods.txt")
-}
-
+/// Persists runtime changes to mod-owned configs back into the mod library
+/// (MO2 behaviour) and keeps non-mod runtime files in Overwrite. Recovery then
+/// removes/restores the deployed game files.
 fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &Path, overwrite: &Path) -> usize {
     let current_by_key: BTreeMap<String, &SnapshotEntry> =
         current.files.iter().map(|entry| (entry.path.to_lowercase(), entry)).collect();
     let mut captured = 0;
     for file in &manifest.files {
-        if is_capture_excluded(&file.target) {
-            continue;
-        }
         let Some(now) = current_by_key.get(&file.target.to_lowercase()) else { continue };
         if now.size == file.size && now.mtime == file.mtime {
             continue;
@@ -692,17 +683,57 @@ fn capture_runtime_configs(manifest: &Manifest, current: &Snapshot, game_path: &
         if ext == "log" {
             continue;
         }
-        if file.mod_id != OVERWRITE_MOD_ID && !CONFIG_EXTS.contains(&ext.as_str()) {
-            continue;
+        let Ok(current_path) = safe_game_path(game_path, &now.path) else { continue };
+
+        let mut saved_to_mod = false;
+        if file.mod_id != OVERWRITE_MOD_ID {
+            if !CONFIG_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            if let Some(source) = file.source.as_deref() {
+                let source = Path::new(source);
+                if !source.starts_with(game_path) {
+                    match copy_to_mod_source(source, &current_path) {
+                        Ok(()) => {
+                            captured += 1;
+                            saved_to_mod = true;
+                        }
+                        Err(error) => eprintln!(
+                            "staging: could not write config {} back to the mod library: {error:#}",
+                            file.target
+                        ),
+                    }
+                }
+            }
         }
-        let Ok(source) = safe_game_path(game_path, &now.path) else { continue };
-        let destination = crate::util::join_rel(overwrite, &file.target);
-        match copy_with_retry(&source, &destination) {
-            Ok(()) => captured += 1,
-            Err(error) => eprintln!("staging: could not capture {} to Overwrite: {error}", file.target),
+
+        if !saved_to_mod {
+            let destination = crate::util::join_rel(overwrite, &file.target);
+            match copy_with_retry(&current_path, &destination) {
+                Ok(()) => captured += 1,
+                Err(error) => eprintln!("staging: could not capture {} to Overwrite: {error}", file.target),
+            }
         }
     }
     captured
+}
+
+/// Atomic replace of a library config with the version written during the run.
+fn copy_to_mod_source(source: &Path, current: &Path) -> Result<()> {
+    let parent = source
+        .parent()
+        .ok_or_else(|| anyhow!("config source has no parent: {}", source.display()))?;
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".s2mm-config-{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(error) = std::fs::copy(current, &temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    if let Err(error) = std::fs::rename(&temp, source) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn copy_with_retry(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -1253,6 +1284,7 @@ mod tests {
         let entry = |target: &str| ManifestEntry {
             target: target.into(),
             mod_id: "m".into(),
+            source: None,
             size: 0,
             mtime: 0,
             hash: None,
@@ -1289,7 +1321,8 @@ mod tests {
 
         let outcome = f.staging.finish_run(&f.game).unwrap();
         assert_eq!(outcome.captured, 1);
-        assert_eq!(std::fs::read(f.overwrite.join("Stalker2/Config/S2AE.cfg")).unwrap(), b"changed");
+        assert_eq!(std::fs::read(&src).unwrap(), b"changed");
+        assert!(!f.overwrite.join("Stalker2/Config/S2AE.cfg").exists());
         assert!(!f.game.join("Stalker2/Config/S2AE.cfg").exists());
     }
 
@@ -1304,9 +1337,9 @@ mod tests {
         write(&f.game, preset, b"new");
         let manifest = Manifest {
             files: vec![
-                ManifestEntry { target: config.into(), mod_id: "m".into(), size: 4, mtime: 10, hash: None, backup: None },
-                ManifestEntry { target: log.into(), mod_id: "m".into(), size: 4, mtime: 10, hash: None, backup: None },
-                ManifestEntry { target: preset.into(), mod_id: OVERWRITE_MOD_ID.into(), size: 1, mtime: 1, hash: None, backup: None },
+                ManifestEntry { target: config.into(), mod_id: "m".into(), source: None, size: 4, mtime: 10, hash: None, backup: None },
+                ManifestEntry { target: log.into(), mod_id: "m".into(), source: None, size: 4, mtime: 10, hash: None, backup: None },
+                ManifestEntry { target: preset.into(), mod_id: OVERWRITE_MOD_ID.into(), source: None, size: 1, mtime: 1, hash: None, backup: None },
             ],
             ..Manifest::default()
         };
@@ -1327,41 +1360,52 @@ mod tests {
     }
 
     #[test]
-    fn does_not_capture_ue4ss_framework_configs() {
-        let f = fixture("capture-exclusions");
+    fn writes_ue4ss_framework_configs_back_to_mod_library() {
+        let f = fixture("capture-framework");
         let settings = "Stalker2/Binaries/Win64/ue4ss/UE4SS-settings.ini";
         let vtable = "Stalker2/Binaries/Win64/ue4ss/VTableLayout.ini";
         let mods_txt = "Stalker2/Binaries/Win64/ue4ss/Mods/mods.txt";
-        let s2ae = "Stalker2/Binaries/Win64/S2AE.cfg";
-        for target in [settings, vtable, mods_txt, s2ae] {
+        let sources = [
+            write(&f.root, "mods/m/files/UE4SS-settings.ini", b"old"),
+            write(&f.root, "mods/m/files/VTableLayout.ini", b"old"),
+            write(&f.root, "mods/m/files/mods.txt", b"old"),
+        ];
+        for target in [settings, vtable, mods_txt] {
             write(&f.game, target, b"changed");
         }
-        let entry = |target: &str| ManifestEntry {
+        let entry = |target: &str, source: &Path| ManifestEntry {
             target: target.into(),
             mod_id: "m".into(),
+            source: Some(source.to_string_lossy().into_owned()),
             size: 1,
             mtime: 1,
             hash: None,
             backup: None,
         };
         let manifest = Manifest {
-            files: vec![entry(settings), entry(vtable), entry(mods_txt), entry(s2ae)],
+            files: vec![
+                entry(settings, &sources[0]),
+                entry(vtable, &sources[1]),
+                entry(mods_txt, &sources[2]),
+            ],
             ..Manifest::default()
         };
         let current = Snapshot {
             root: f.game.to_string_lossy().into_owned(),
             taken_at: 2,
-            files: [settings, vtable, mods_txt, s2ae]
+            files: [settings, vtable, mods_txt]
                 .iter()
                 .map(|path| SnapshotEntry { path: (*path).into(), size: 7, mtime: 2 })
                 .collect(),
         };
         let captured = capture_runtime_configs(&manifest, &current, &f.game, &f.overwrite);
-        assert_eq!(captured, 1);
+        assert_eq!(captured, 3);
+        for source in &sources {
+            assert_eq!(std::fs::read(source).unwrap(), b"changed");
+        }
         assert!(!f.overwrite.join(settings).exists());
         assert!(!f.overwrite.join(vtable).exists());
         assert!(!f.overwrite.join(mods_txt).exists());
-        assert_eq!(std::fs::read(f.overwrite.join(s2ae)).unwrap(), b"changed");
     }
 
     #[test]

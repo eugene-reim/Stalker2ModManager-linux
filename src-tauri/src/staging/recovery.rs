@@ -137,6 +137,7 @@ mod tests {
         ManifestEntry {
             target: target.into(),
             mod_id: "mod".into(),
+            source: None,
             size: 10,
             mtime: 100,
             hash: Some("abc".into()),
