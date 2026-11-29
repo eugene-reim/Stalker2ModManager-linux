@@ -17,8 +17,7 @@ mod nexus;
 mod pak;
 mod persistence;
 mod plan;
-// Phase 1 foundation: the data types are exercised by tests and wired into the
-// launch/apply path in a later step.
+// Mode C staging: wired into apply/launch; some helpers are exercised by tests.
 #[allow(dead_code)]
 mod staging;
 mod tweaks;
@@ -36,6 +35,7 @@ use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State};
 use util::{now, read_json, write_json};
@@ -119,6 +119,8 @@ pub struct AppCore {
     paths: Arc<Paths>,
     downloads: Arc<Mutex<Vec<Download>>>,
     map_server: Arc<Mutex<Option<livemap::Server>>>,
+    /// One background waiter at a time for a staged game launch.
+    staging_watch: Arc<AtomicBool>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -677,12 +679,123 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
 }
 
 #[tauri::command]
-async fn launch_game(core: State<'_, AppCore>) -> Res<()> {
-    with_core(&core, |c| {
+async fn launch_game(app: AppHandle, core: State<'_, AppCore>) -> Res<()> {
+    let app_core = core.inner().clone();
+    with_core(&core, move |c| {
         let g = c.require_game()?;
-        game::launch(&g, &c.db.settings)
+        let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+        let tracked = staging.status()?.running;
+        if tracked
+            && app_core
+                .staging_watch
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            bail!(tr!(
+                "Ein Staging-Lauf wird bereits überwacht. Bitte warten, bis das Spiel beendet ist.",
+                "A staging run is already being watched. Wait until the game exits.",
+                "Staging-запуск уже отслеживается. Дождитесь выхода из игры."
+            ));
+        }
+        if let Err(error) = game::launch(&g, &c.db.settings) {
+            if tracked {
+                app_core.staging_watch.store(false, Ordering::SeqCst);
+            }
+            return Err(error);
+        }
+        if tracked {
+            spawn_staging_watcher(app, app_core.clone(), PathBuf::from(&g.path), staging);
+        }
+        Ok(())
     })
     .await
+}
+
+struct StagingWatchGuard(Arc<AtomicBool>);
+
+impl Drop for StagingWatchGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Waits off the UI thread and finishes the staging run once the game exits.
+fn spawn_staging_watcher(app: AppHandle, app_core: AppCore, game_path: PathBuf, staging: staging::state::Staging) {
+    std::thread::spawn(move || {
+        let _guard = StagingWatchGuard(app_core.staging_watch.clone());
+        let started = std::time::Instant::now();
+        let outcome = staging::launch::run_until_exit(
+            game::is_running,
+            &staging::launch::WaitTiming::default(),
+            || started.elapsed(),
+            std::thread::sleep,
+        );
+        match outcome {
+            staging::launch::WaitOutcome::Exited => match staging.finish_run(&game_path) {
+                Ok(result) => {
+                    eprintln!(
+                        "staging: game exited; {} removed, {} restored, {} moved to Overwrite, {} folders cleaned",
+                        result.removed, result.restored, result.moved_to_overwrite, result.removed_dirs
+                    );
+                    notice(
+                        &app,
+                        "success",
+                        tr!(
+                            "Staging abgeschlossen: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {dirs} Ordner aufgeräumt.",
+                            "Staging finished: {removed} removed, {restored} restored, {moved} moved to Overwrite, {dirs} folders cleaned.",
+                            "Staging завершён: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, очищено папок {dirs}.",
+                            removed = result.removed,
+                            restored = result.restored,
+                            moved = result.moved_to_overwrite,
+                            dirs = result.removed_dirs
+                        ),
+                    );
+                }
+                Err(error) => {
+                    eprintln!("staging: finish after game exit failed: {error:#}");
+                    notice(
+                        &app,
+                        "error",
+                        tr!(
+                            "Staging nach dem Spielende fehlgeschlagen: {error:#}. Der Lauf bleibt für die Wiederherstellung erhalten.",
+                            "Staging after game exit failed: {error:#}. The run is kept for recovery.",
+                            "Staging после выхода из игры не удался: {error:#}. Запуск сохранён для восстановления.",
+                            error = error
+                        ),
+                    );
+                }
+            },
+            staging::launch::WaitOutcome::NeverAppeared => {
+                eprintln!("staging: game did not appear within the grace period; keeping the run for recovery");
+                notice(
+                    &app,
+                    "error",
+                    tr!(
+                        "Das Spiel wurde nicht gestartet. Der Staging-Lauf bleibt für die Wiederherstellung erhalten.",
+                        "The game did not start. The staging run is kept for recovery.",
+                        "Игра не запустилась. Staging-запуск сохранён для восстановления."
+                    ),
+                );
+            }
+            staging::launch::WaitOutcome::TimedOut => {
+                eprintln!("staging: game is still running after the maximum wait; keeping the run for recovery");
+                notice(
+                    &app,
+                    "error",
+                    tr!(
+                        "Das Spiel läuft noch nach der maximalen Wartezeit. Der Staging-Lauf bleibt für die Wiederherstellung erhalten.",
+                        "The game is still running after the maximum wait. The staging run is kept for recovery.",
+                        "Игра всё ещё работает после максимального времени ожидания. Staging-запуск сохранён для восстановления."
+                    ),
+                );
+            }
+        }
+        // The recovery state is settled (or intentionally kept). Release the
+        // single-watch gate before the final UI event so a later launch can start
+        // a fresh watcher without racing this thread's cleanup.
+        drop(_guard);
+        let _ = app.emit("state-changed", ());
+    });
 }
 
 #[tauri::command]
@@ -1753,8 +1866,23 @@ async fn apply(core: State<'_, AppCore>) -> Res<ApplyOutcome> {
         let mut generated = capture_changed_generated(c, &g, &library)?;
         generated.extend(adopt_unmanaged_generated(c, &g, &library)?);
         let plan = plan::build(&c.db, &g, &library);
-        let result = deploy::apply(&g, &plan, &c.deployment, &c.paths.backups, c.db.settings.use_hardlinks);
-        let r = result?;
+        // Mode C: snapshot before touching the game. If a previous run is still
+        // active (e.g. the game was launched outside S2MM), do not overwrite it.
+        let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+        if let Err(error) = staging.begin_run(Path::new(&g.path), &plan, &c.deployment) {
+            match error {
+                staging::state::BeginRunError::AlreadyRunning { .. } => bail!(tr!(
+                    "Ein Staging-Lauf ist bereits aktiv. Bitte zuerst „staging recover“ ausführen.",
+                    "A staging run is already active. Run `staging recover` first.",
+                    "Staging-запуск уже активен. Сначала выполните «staging recover»."
+                )),
+                other => return Err(anyhow::Error::new(other)),
+            }
+        }
+        let r = deploy::apply(&g, &plan, &c.deployment, &c.paths.backups, c.db.settings.use_hardlinks)?;
+        // deploy::apply may create new backups for replaced game files. Record
+        // them before the deployment is persisted so recovery can restore them.
+        staging.record_deployment(Path::new(&g.path), &plan, &r.deployment)?;
         c.deployment = r.deployment;
         write_json(&c.paths.deployment, &c.deployment)?;
         #[cfg(not(windows))]
@@ -3163,6 +3291,14 @@ pub fn run_cli() -> Result<()> {
         }
         "apply" => {
             let g = core.require_game()?;
+            let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+            if staging.status()?.running {
+                bail!(tr!(
+                    "Ein Staging-Lauf ist bereits aktiv. Bitte zuerst „staging recover“ ausführen.",
+                    "A staging run is already active. Run `staging recover` first.",
+                    "Staging-запуск уже активен. Сначала выполните «staging recover»."
+                ));
+            }
             let library = core.mods_dir();
             let plan = plan::build(&core.db, &g, &library);
             let wanted: BTreeMap<String, &plan::PlannedFile> =
@@ -3562,6 +3698,7 @@ pub fn run() {
                 paths,
                 downloads: Arc::new(Mutex::new(downloads)),
                 map_server: Arc::new(Mutex::new(None)),
+                staging_watch: Arc::new(AtomicBool::new(false)),
             };
             app.manage(app_core.clone());
 
