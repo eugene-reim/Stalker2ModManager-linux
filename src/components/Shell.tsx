@@ -15,6 +15,7 @@ import {
   Plus,
   Settings,
   SlidersHorizontal,
+  Square,
   Swords,
   Pencil,
   Trash2,
@@ -279,45 +280,36 @@ function MenuItem({
 }
 
 export function TopBar() {
-  const { state, run, setState, toast } = useStore();
+  const { state, run, setState, refresh } = useStore();
+  const [runMenu, setRunMenu] = useState(false);
   if (!state) return null;
   const game = state.game;
+  const runState = state.run;
+  const owned = runState.kind === "owned";
+  const external = runState.kind === "external";
 
-  const apply = async () => {
-    if (state.dllConflicts.length > 0) {
-      const files = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
-      const ok = await confirmDialog(
-        t("shell.topbar.dllConflictConfirm", {
-          files: files.join(", "),
-        }),
-        t("shell.topbar.applyAnyway"),
-      );
-      if (!ok) return;
-    }
-    const r = await run(() => api.apply(), { busy: t("common.state.applying") });
-    if (r) {
-      setState(r.state);
-      toast(
-        "success",
-        t("common.toast.applied", {
-          placed: r.placed,
-          removed: r.removed,
-          kept: r.kept,
-        }),
-      );
-      if (r.generated.length) {
-        toast("info", t("common.toast.generatedPatches", { names: r.generated.join(", ") }));
-      }
-    }
-    return r;
+  const confirmConflicts = async () => {
+    if (state.dllConflicts.length === 0) return true;
+    const files = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
+    return confirmDialog(t("shell.topbar.dllConflictConfirm", { files: files.join(", ") }), t("shell.topbar.applyAnyway"));
   };
 
-  const launch = async () => {
-    if (state.pending) {
-      const r = await apply();
-      if (!r) return;
-    }
-    await run(() => api.launchGame(), { success: t("common.state.launchingGame") });
+  const start = async (toolId?: string) => {
+    setRunMenu(false);
+    if (!(await confirmConflicts())) return;
+    const next = await run(() => (toolId ? api.runTool(toolId) : api.runGame()), {
+      busy: toolId ? t("common.state.startingTool") : t("common.state.startingGame"),
+    });
+    if (next) setState(next);
+    else await refresh();
+  };
+
+  const stop = async () => {
+    const label = runState.kind === "owned" ? runState.label : "Stalker 2";
+    if (!(await confirmDialog(t("shell.topbar.stopConfirm", { label }), t("shell.topbar.stop")))) return;
+    const next = await run(() => api.stopRun(), { busy: t("common.state.stopping") });
+    if (next) setState(next);
+    else await refresh();
   };
 
   return (
@@ -336,17 +328,64 @@ export function TopBar() {
       )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {state.pending && (
-          <span className="mr-1 flex items-center gap-2 whitespace-nowrap text-xs text-accent">
+          <span className="mr-2 flex items-center gap-2 whitespace-nowrap text-xs text-accent">
             <span className="pulse-dot h-2 w-2 rounded-full bg-accent" />
             {t("shell.topbar.notApplied")}
           </span>
         )}
-        <Button variant={state.pending ? "primary" : "secondary"} icon={<Upload size={16} />} onClick={apply} disabled={!game?.valid}>
-          {t("common.action.apply")}
-        </Button>
-        <Button variant={state.pending ? "secondary" : "primary"} icon={<Play size={16} />} onClick={launch} disabled={!game?.valid}>
-          {t("shell.topbar.launch")}
-        </Button>
+        {owned ? (
+          <Button variant="danger" icon={<Square size={14} />} onClick={stop}>
+            {t("shell.topbar.stop")}
+          </Button>
+        ) : (
+          <div className="relative flex">
+            <Button
+              variant="primary"
+              className="rounded-r-none"
+              icon={<Play size={16} />}
+              onClick={() => start()}
+              disabled={!game?.valid || external}
+              title={external ? t("shell.topbar.externalGame") : undefined}
+            >
+              {t("shell.topbar.run")}
+            </Button>
+            <button
+              type="button"
+              aria-label={t("shell.topbar.runMenu")}
+              aria-haspopup="menu"
+              aria-expanded={runMenu}
+              disabled={!game?.valid || external}
+              onClick={() => setRunMenu((open) => !open)}
+              className="flex h-9 items-center rounded-r-md border-l border-accent-ink/20 bg-accent px-2 text-accent-ink disabled:pointer-events-none disabled:opacity-40"
+            >
+              <ChevronDown size={15} />
+            </button>
+            {runMenu && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setRunMenu(false)} />
+                <div
+                  role="menu"
+                  className="absolute right-0 top-11 z-30 w-64 rounded-lg border border-line-strong bg-raised p-1.5 shadow-xl"
+                >
+                  <MenuItem icon={<Play size={15} />} onClick={() => start()}>
+                    {t("shell.topbar.runGame")}
+                  </MenuItem>
+                  {state.externalTools.length > 0 && <div className="my-1.5 h-px bg-line" />}
+                  {state.externalTools.map((tool) => (
+                    <MenuItem key={tool.id} icon={<Wrench size={15} />} onClick={() => start(tool.id)}>
+                      {t("shell.topbar.runTool", { name: tool.name })}
+                    </MenuItem>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        {external && (
+          <span className="max-w-56 text-right text-[11px] leading-tight text-dim" title={t("shell.topbar.externalGame")}>
+            {t("shell.topbar.externalShort")}
+          </span>
+        )}
       </div>
     </header>
   );

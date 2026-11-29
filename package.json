@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "release": "node scripts/build-release.mjs",
     "notices": "node scripts/third-party-notices.mjs",
-    "screenshots": "node scripts/screenshots.mjs --map",
+    "screenshots": "node scripts/screenshots.mjs",
     "i18n:check": "node scripts/i18n-check.mjs",
     "test": "node --test scripts/*.test.mjs",
     "check:version": "node scripts/check-version.mjs",

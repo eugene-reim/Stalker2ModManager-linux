@@ -2,13 +2,14 @@
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
 // URL parameters: ?lang=en|de  ?welcome=1 (show the first-start dialog)
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AppState, Binding, ConflictReport, ModDetails, ModView, SaveView, Tool, TweakState } from "./types";
+import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
 const params = new URLSearchParams(location.search);
 let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
 let settingsOverride: Partial<AppState["settings"]> = {};
+let mockRun: RunView = { kind: "none" };
 const NEXUS = "stalker2heartofchornobyl";
 
 let externalTools: Tool[] = [
@@ -273,6 +274,7 @@ const state = (): AppState => ({
     mcm: { modId: "mcm", enabled: true, version: "2.0" },
   },
   externalTools,
+  run: mockRun,
 });
 
 const CFG = "Stalker2/Content/GameLite/GameData";
@@ -548,8 +550,35 @@ export function install() {
       case "remove_tool":
         externalTools = externalTools.filter((entry) => entry.id !== a.id);
         return state();
-      case "launch_tool":
-        return null;
+      case "run_game":
+        mockRun = {
+          kind: "owned",
+          label: "Stalker 2",
+          startedAt: Math.floor(Date.now() / 1000),
+          owned: true,
+          runKind: "game",
+          toolId: null,
+          pid: 4242,
+          alive: true,
+        };
+        return state();
+      case "run_tool": {
+        const tool = externalTools.find((entry) => entry.id === a.id);
+        mockRun = {
+          kind: "owned",
+          label: tool?.name ?? "Tool",
+          startedAt: Math.floor(Date.now() / 1000),
+          owned: true,
+          runKind: "tool",
+          toolId: tool?.id ?? null,
+          pid: 4243,
+          alive: true,
+        };
+        return state();
+      }
+      case "stop_run":
+        mockRun = { kind: "none" };
+        return state();
       case "list_saves":
         return {
           dir: "C:\\Users\\stalker\\AppData\\Local\\Stalker2\\Saved\\SaveGames",

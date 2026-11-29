@@ -241,7 +241,24 @@ export interface AppState {
   conflictErrors: number;
   tools: ToolsView;
   externalTools: Tool[];
+  run: RunView;
 }
+
+export type RunKind = "game" | "tool";
+
+export type RunView =
+  | { kind: "none" }
+  | {
+      kind: "owned";
+      label: string;
+      startedAt: number;
+      owned: boolean;
+      runKind: RunKind;
+      toolId: string | null;
+      pid: number | null;
+      alive: boolean;
+    }
+  | { kind: "external"; label: string };
 
 export interface ConflictPair {
   winner: string;
