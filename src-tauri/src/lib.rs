@@ -1858,6 +1858,24 @@ fn cleanup_lutris_overrides(c: &mut Core) {
     }
 }
 
+/// Recovers a leftover staging run before a flow that rewrites the deployment.
+/// The recovery check refuses while the game is running and changes nothing then.
+fn recover_active_staging_run(c: &Core) -> Result<()> {
+    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    let status = staging.status()?;
+    if !status.running && !status.stale_lock {
+        return Ok(());
+    }
+    staging.recover_pending().with_context(|| {
+        tr!(
+            "Der vorherige Staging-Lauf konnte nicht wiederhergestellt werden; der Vorgang wurde abgebrochen.",
+            "The previous staging run could not be recovered; the operation was aborted.",
+            "Предыдущий staging-запуск не удалось восстановить; операция прервана."
+        )
+    })?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn apply(core: State<'_, AppCore>) -> Res<ApplyOutcome> {
     with_core(&core, |c| {
@@ -1866,11 +1884,18 @@ async fn apply(core: State<'_, AppCore>) -> Res<ApplyOutcome> {
         let mut generated = capture_changed_generated(c, &g, &library)?;
         generated.extend(adopt_unmanaged_generated(c, &g, &library)?);
         let plan = plan::build(&c.db, &g, &library);
-        // Mode C: snapshot before touching the game. If a previous run is still
-        // active (e.g. the game was launched outside S2MM), do not overwrite it.
+        // Mode C: snapshot before touching the game. A run left over from an
+        // earlier apply/launch is recovered first; recovery refuses while the
+        // game is running and never deploys on top of stale state.
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
-        if let Err(error) = staging.begin_run(Path::new(&g.path), &plan, &c.deployment) {
+        if let Err(error) = staging.begin_apply_run(Path::new(&g.path), &plan, &c.deployment) {
             match error {
+                staging::state::BeginRunError::Recovery(error) => bail!(tr!(
+                    "Der vorherige Staging-Lauf konnte nicht wiederhergestellt werden: {error:#}. Bitte zuerst „staging recover“ ausführen.",
+                    "The previous staging run could not be recovered: {error:#}. Run `staging recover` first.",
+                    "Предыдущий staging-запуск не удалось восстановить: {error:#}. Сначала выполните «staging recover».",
+                    error = error
+                )),
                 staging::state::BeginRunError::AlreadyRunning { .. } => bail!(tr!(
                     "Ein Staging-Lauf ist bereits aktiv. Bitte zuerst „staging recover“ ausführen.",
                     "A staging run is already active. Run `staging recover` first.",
@@ -1955,6 +1980,7 @@ async fn overwrite_clear(core: State<'_, AppCore>) -> Res<StateView> {
 async fn purge(core: State<'_, AppCore>) -> Res<StateView> {
     with_core(&core, |c| {
         let g = c.require_game()?;
+        recover_active_staging_run(c)?;
         deploy::purge(&g, &c.deployment)?;
         c.deployment = Deployment::default();
         write_json(&c.paths.deployment, &c.deployment)?;
@@ -1976,6 +2002,7 @@ struct VanillaOutcome {
 async fn restore_vanilla(core: State<'_, AppCore>, options: vanilla::VanillaOptions) -> Res<VanillaOutcome> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
+        recover_active_staging_run(c)?;
         let config = vanilla::config_dirs(config_dir(c).as_deref());
         let report = vanilla::restore(&g, &c.deployment, options, &c.paths.data.join("vanilla-sicherung"), &config)?;
         c.deployment = Deployment::default();
@@ -3291,14 +3318,6 @@ pub fn run_cli() -> Result<()> {
         }
         "apply" => {
             let g = core.require_game()?;
-            let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
-            if staging.status()?.running {
-                bail!(tr!(
-                    "Ein Staging-Lauf ist bereits aktiv. Bitte zuerst „staging recover“ ausführen.",
-                    "A staging run is already active. Run `staging recover` first.",
-                    "Staging-запуск уже активен. Сначала выполните «staging recover»."
-                ));
-            }
             let library = core.mods_dir();
             let plan = plan::build(&core.db, &g, &library);
             let wanted: BTreeMap<String, &plan::PlannedFile> =
@@ -3342,6 +3361,7 @@ pub fn run_cli() -> Result<()> {
                 });
                 return Ok(());
             }
+            recover_active_staging_run(&core)?;
             let mut generated = capture_changed_generated(&mut core, &g, &library)?;
             generated.extend(adopt_unmanaged_generated(&mut core, &g, &library)?);
             let plan = plan::build(&core.db, &g, &library);

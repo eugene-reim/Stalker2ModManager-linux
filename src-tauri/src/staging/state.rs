@@ -84,6 +84,8 @@ struct LockInfo {
 #[derive(Debug)]
 pub enum BeginRunError {
     AlreadyRunning { lock: PathBuf, run: PathBuf },
+    /// An active run existed and could not be recovered before starting a new one.
+    Recovery(anyhow::Error),
     Staging(anyhow::Error),
 }
 
@@ -94,6 +96,7 @@ impl fmt::Display for BeginRunError {
                 f,
                 "a staging run is already active; run `staging recover` first"
             ),
+            BeginRunError::Recovery(error) => write!(f, "the active staging run could not be recovered: {error:#}"),
             BeginRunError::Staging(error) => write!(f, "{error:#}"),
         }
     }
@@ -103,7 +106,7 @@ impl std::error::Error for BeginRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             BeginRunError::AlreadyRunning { .. } => None,
-            BeginRunError::Staging(error) => Some(error.as_ref()),
+            BeginRunError::Recovery(error) | BeginRunError::Staging(error) => Some(error.as_ref()),
         }
     }
 }
@@ -290,9 +293,40 @@ impl Staging {
         Ok(())
     }
 
+    /// Starts a deployment run, recovering leftover state first when necessary.
+    ///
+    /// Manual apply followed quickly by an auto-apply/launch must not fail with a
+    /// hard lock error. A stopped game is recovered and a fresh baseline is taken;
+    /// a running game is refused by `recover_pending` before anything is modified.
+    pub fn begin_apply_run(
+        &self,
+        game_path: &Path,
+        plan: &Plan,
+        deployment: &Deployment,
+    ) -> std::result::Result<StartedRun, BeginRunError> {
+        self.begin_apply_run_with(game_path, plan, deployment, default_game_running)
+    }
+
+    /// Testable variant with an injected "game is running" predicate.
+    pub fn begin_apply_run_with(
+        &self,
+        game_path: &Path,
+        plan: &Plan,
+        deployment: &Deployment,
+        is_game_running: impl Fn() -> bool,
+    ) -> std::result::Result<StartedRun, BeginRunError> {
+        match self.begin_run(game_path, plan, deployment) {
+            Ok(started) => return Ok(started),
+            Err(BeginRunError::AlreadyRunning { .. }) => {}
+            Err(error) => return Err(error),
+        }
+        self.recover_pending_with(is_game_running).map_err(BeginRunError::Recovery)?;
+        self.begin_run(game_path, plan, deployment)
+    }
+
     /// Executes recovery for the current run and clears its state.
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
-        ensure_not_running()?;
+        ensure_game_stopped()?;
         let Some(state) = self.load_run_state()? else {
             bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
         };
@@ -309,7 +343,12 @@ impl Staging {
 
     /// Restores a run left behind by a crash. Safe to call repeatedly.
     pub fn recover_pending(&self) -> Result<RecoveryOutcome> {
-        ensure_not_running()?;
+        self.recover_pending_with(default_game_running)
+    }
+
+    /// Testable recovery with an injected "game is running" predicate.
+    pub fn recover_pending_with(&self, is_game_running: impl Fn() -> bool) -> Result<RecoveryOutcome> {
+        ensure_game_stopped_with(is_game_running())?;
         let Some(state) = self.load_run_state()? else {
             // A crash between taking the lock and writing run.json leaves only a
             // stale lock. No deployment happened yet, so removing it is safe.
@@ -409,8 +448,16 @@ impl Staging {
     }
 }
 
-fn ensure_not_running() -> Result<()> {
-    if !cfg!(test) && crate::game::is_running() {
+fn default_game_running() -> bool {
+    !cfg!(test) && crate::game::is_running()
+}
+
+fn ensure_game_stopped() -> Result<()> {
+    ensure_game_stopped_with(default_game_running())
+}
+
+fn ensure_game_stopped_with(running: bool) -> Result<()> {
+    if running {
         bail!(tr!(
             "Stalker 2 läuft gerade. Bitte das Spiel schließen und erneut versuchen.",
             "Stalker 2 is running. Please close the game and try again.",
@@ -864,5 +911,54 @@ mod tests {
         assert_eq!(outcome.restored, 1);
         assert_eq!(std::fs::read(f.game.join(target)).unwrap(), b"vanilla");
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn apply_recovers_active_run_then_starts_fresh_baseline() {
+        let f = fixture("recover-apply");
+        write(&f.game, "Stalker2/Content/Paks/game.pak", b"game");
+        let first_src = write(&f.root, "mods/m/files/first.pak", b"first");
+        let first_plan = plan("Stalker2/Content/Paks/~mods/first.pak", &first_src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &first_plan, &deployment).unwrap();
+        write(&f.game, "Stalker2/Content/Paks/~mods/first.pak", b"first");
+
+        let second_src = write(&f.root, "mods/m/files/second.pak", b"second");
+        let second_plan = plan("Stalker2/Content/Paks/~mods/second.pak", &second_src);
+        let started = f.staging.begin_apply_run_with(&f.game, &second_plan, &deployment, || false).unwrap();
+
+        assert!(!f.game.join("Stalker2/Content/Paks/~mods/first.pak").exists());
+        assert!(f.game.join("Stalker2/Content/Paks/game.pak").exists());
+        assert_eq!(started.state.baseline_files, 1);
+        let baseline: Snapshot = read_json(&f.staging.paths.baseline).unwrap();
+        assert!(baseline.files.iter().all(|entry| !entry.path.ends_with("first.pak")));
+        let manifest = Manifest::load(&f.staging.paths.manifest).unwrap();
+        assert!(manifest.find("Stalker2/Content/Paks/~mods/second.pak").is_some());
+        assert!(manifest.find("Stalker2/Content/Paks/~mods/first.pak").is_none());
+        assert!(f.staging.paths.run.exists());
+        f.staging.finish_run(&f.game).unwrap();
+    }
+
+    #[test]
+    fn apply_refuses_active_run_when_game_is_running() {
+        let f = fixture("recover-running");
+        let first_src = write(&f.root, "mods/m/files/first.pak", b"first");
+        let first_plan = plan("Stalker2/Content/Paks/~mods/first.pak", &first_src);
+        let deployment = Deployment { game_path: f.game.to_string_lossy().into_owned(), ..Deployment::default() };
+        f.staging.begin_run(&f.game, &first_plan, &deployment).unwrap();
+        let deployed = write(&f.game, "Stalker2/Content/Paks/~mods/first.pak", b"first");
+        let run_before = std::fs::read(&f.staging.paths.run).unwrap();
+
+        let second_src = write(&f.root, "mods/m/files/second.pak", b"second");
+        let second_plan = plan("Stalker2/Content/Paks/~mods/second.pak", &second_src);
+        let error = f.staging.begin_apply_run_with(&f.game, &second_plan, &deployment, || true).unwrap_err();
+        assert!(matches!(error, BeginRunError::Recovery(_)), "unexpected error: {error:?}");
+
+        assert_eq!(std::fs::read(&f.staging.paths.run).unwrap(), run_before);
+        assert_eq!(std::fs::read(&deployed).unwrap(), b"first");
+        assert!(f.staging.paths.lock.exists());
+        let manifest = Manifest::load(&f.staging.paths.manifest).unwrap();
+        assert!(manifest.find("Stalker2/Content/Paks/~mods/first.pak").is_some());
+        assert!(manifest.find("Stalker2/Content/Paks/~mods/second.pak").is_none());
     }
 }
