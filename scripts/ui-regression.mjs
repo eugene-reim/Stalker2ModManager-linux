@@ -145,23 +145,60 @@ try {
   await rowMenu("overhaul");
   await page.waitForSelector('[role="menu"]');
   const items = await menuLabels();
-  for (const label of ["Open", "Check for updates", "Reinstall from download", "Open Nexus page", "Remove"]) {
-    assert.ok(items.includes(label), `context menu is missing “${label}”: ${items.join(", ")}`);
+  for (const label of [
+    "Open",
+    "Disable",
+    "Files and exclusions",
+    "Configs",
+    "Move up",
+    "Move to top",
+    "Move down",
+    "Move to bottom",
+    "Reinstall from archive",
+    "Reinstall from download",
+    "Open folder",
+    "Open Nexus page",
+    "Edit mod",
+    "Remove",
+  ]) {
+    assert.ok(
+      items.some((item) => item.startsWith(label)),
+      `context menu is missing “${label}”: ${items.join(", ")}`,
+    );
   }
-  assert.ok(
-    await page.evaluate(() => document.querySelector('[role="menuitem"][aria-disabled="true"]')?.textContent.includes("Install options")),
-    "a mod without option groups must show disabled install options",
+  for (const label of ["Install options", "Check for updates", "Install new version"]) {
+    assert.ok(!items.some((item) => item.startsWith(label)), `context menu should hide “${label}”: ${items.join(", ")}`);
+  }
+  assert.equal(
+    await page.$$eval('[role="menuitem"][aria-disabled="true"]', (nodes) => nodes.length),
+    0,
+    "inapplicable entries must be hidden instead of shown grayed out",
   );
   const clampedBox = await page.$eval('[role="menu"]', (el) => {
     const b = el.getBoundingClientRect();
     return { left: b.left, top: b.top };
   });
   assert.ok(clampedBox.left >= 0 && clampedBox.top >= 0, "menu escaped the top/left viewport edge");
-  console.log("PASS context menu lists single-mod actions and disables inapplicable ones");
+  console.log("PASS context menu lists applicable actions and hides inapplicable ones");
   await page.screenshot({ path: join(out, "mods-context-menu.png") });
   await page.keyboard.press("Escape");
   await menuClosed();
   console.log("PASS Escape closes the context menu");
+
+  await rowMenu("ue4ss");
+  await page.waitForSelector('[role="menu"]');
+  const firstModItems = await menuLabels();
+  assert.ok(
+    !firstModItems.some((item) => item.startsWith("Move up") || item.startsWith("Move to top")),
+    "the first mod must not offer upward moves",
+  );
+  assert.ok(
+    firstModItems.some((item) => item.startsWith("Move down")),
+    "the first mod should still offer downward moves",
+  );
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  console.log("PASS load-order entries disappear at the list boundary");
 
   await rowMenu("overhaul", 1300, 800);
   await page.waitForSelector('[role="menu"]');
@@ -212,6 +249,20 @@ try {
   await menuClosed();
   await clickButton("Done");
   console.log("PASS multi-selection menu reflects the whole selection");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  assert.equal(await page.$("aside"), null, "no details panel should be open initially");
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  assert.equal(await page.$("aside"), null, "right-click must not open the details panel");
+  await page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === "Open").click());
+  await page.waitForSelector("aside");
+  assert.ok(
+    (await page.$eval("aside", (el) => el.innerText)).includes("Zone Survival Overhaul"),
+    "Open should show the details panel for the clicked mod",
+  );
+  console.log("PASS right-click keeps the details panel closed; Open opens it");
 
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {

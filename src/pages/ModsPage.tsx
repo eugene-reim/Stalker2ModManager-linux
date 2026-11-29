@@ -428,7 +428,8 @@ export function ModsPage() {
       setMenu({ mod, ids: [...ids], x, y });
       return;
     }
-    setSelectedMod(mod.id);
+    // Right-click only targets the mod; the details panel opens on left click
+    // or from the "Open" entry.
     setMenu({ mod, ids: [mod.id], x, y });
   };
 
@@ -476,161 +477,187 @@ export function ModsPage() {
     if (next) setState(next);
   };
 
-  const menuItems = (entry: { mod: ModView; ids: string[] }): MenuItem[] => {
+  const menuGroups = (entry: { mod: ModView; ids: string[] }): MenuItem[][] => {
     const mod = entry.mod;
     if (entry.ids.length > 1) {
       return [
-        { key: "enable", label: t("common.action.enable"), icon: <Check size={14} />, onSelect: () => void toggleMods(entry.ids, true) },
-        { key: "disable", label: t("common.action.disable"), icon: <X size={14} />, onSelect: () => void toggleMods(entry.ids, false) },
-        {
-          key: "remove",
-          label: t("common.action.remove"),
-          icon: <Trash2 size={14} />,
-          danger: true,
-          separated: true,
-          onSelect: () => void removeIds(entry.ids),
-        },
+        [
+          { key: "enable", label: t("common.action.enable"), icon: <Check size={14} />, onSelect: () => void toggleMods(entry.ids, true) },
+          { key: "disable", label: t("common.action.disable"), icon: <X size={14} />, onSelect: () => void toggleMods(entry.ids, false) },
+          {
+            key: "remove",
+            label: t("common.action.remove"),
+            icon: <Trash2 size={14} />,
+            danger: true,
+            onSelect: () => void removeIds(entry.ids),
+          },
+        ],
       ];
     }
 
     const index = mods.findIndex((m) => m.id === mod.id);
     const nexusReady = !!state.nexusEnabled && !!state.settings.nexusApiKey;
     const nexus = mod.nexus;
-    const reorderHint = draggable ? undefined : t("mods.menu.reorderFiltered");
     return [
-      {
-        key: "open",
-        label: t("common.action.open"),
-        icon: <PanelRight size={14} />,
-        onSelect: () => openTab(mod, "overview"),
-      },
-      {
-        key: "toggle",
-        label: mod.enabled ? t("common.action.disable") : t("common.action.enable"),
-        icon: mod.enabled ? <X size={14} /> : <Check size={14} />,
-        onSelect: () => void toggleMods([mod.id], !mod.enabled),
-      },
-      {
-        key: "options",
-        label: t("mods.menu.options"),
-        icon: <Settings2 size={14} />,
-        separated: true,
-        disabled: mod.layout.groups.length === 0,
-        hint: t("mods.menu.noOptions"),
-        onSelect: () => setOptionsFor(mod.id),
-      },
-      {
-        key: "files",
-        label: t("mods.menu.files"),
-        icon: <FolderTree size={14} />,
-        onSelect: () => openTab(mod, "files"),
-      },
-      {
-        key: "config",
-        label: t("mods.menu.config"),
-        icon: <FileCog size={14} />,
-        onSelect: () => openTab(mod, "config"),
-      },
-      {
-        key: "up",
-        label: t("mods.menu.moveUp"),
-        icon: <ChevronUp size={14} />,
-        separated: true,
-        disabled: !draggable || index <= 0,
-        hint: reorderHint,
-        onSelect: () => void moveMod(mod.id, index - 1),
-      },
-      {
-        key: "down",
-        label: t("mods.menu.moveDown"),
-        icon: <ChevronDown size={14} />,
-        disabled: !draggable || index < 0 || index >= mods.length - 1,
-        hint: reorderHint,
-        onSelect: () => void moveMod(mod.id, index + 1),
-      },
-      {
-        key: "top",
-        label: t("mods.menu.moveTop"),
-        icon: <ChevronsUp size={14} />,
-        disabled: !draggable || index <= 0,
-        hint: reorderHint,
-        onSelect: () => void moveMod(mod.id, 0),
-      },
-      {
-        key: "bottom",
-        label: t("mods.menu.moveBottom"),
-        icon: <ChevronsDown size={14} />,
-        disabled: !draggable || index < 0 || index >= mods.length - 1,
-        hint: reorderHint,
-        onSelect: () => void moveMod(mod.id, mods.length - 1),
-      },
-      {
-        key: "check",
-        label: t("mods.action.checkUpdates"),
-        icon: <RefreshCw size={14} />,
-        separated: true,
-        disabled: !nexusReady,
-        hint: t("mods.menu.noNexusKey"),
-        onSelect: () => void checkOneMod(mod),
-      },
-      {
-        key: "update",
-        label: t("mods.detail.newVersion"),
-        icon: <Sparkles size={14} />,
-        disabled: !mod.update?.available || !nexusReady,
-        hint: mod.update?.available ? t("mods.menu.noNexusKey") : t("mods.menu.noUpdate"),
-        onSelect: () => void updateFromNexus(mod),
-      },
-      {
-        key: "reinstall",
-        label: t("mods.menu.reinstallArchive"),
-        icon: <RefreshCcw size={14} />,
-        separated: true,
-        onSelect: () => void reinstallFromArchive(mod),
-      },
-      {
-        key: "download",
-        label: t("mods.detail.reinstallFromDownload"),
-        icon: <ArchiveRestore size={14} />,
-        disabled: !mod.archiveName,
-        hint: t("mods.menu.noDownload"),
-        onSelect: () => void reinstallFromDownload(mod),
-      },
-      {
-        key: "folder",
-        label: t("common.action.openFolder"),
-        icon: <FolderOpen size={14} />,
-        separated: true,
-        onSelect: () => void run(() => api.openLocation(`mod:${mod.id}`)),
-      },
-      {
-        key: "nexus",
-        label: t("mods.menu.openNexus"),
-        icon: <ExternalLink size={14} />,
-        disabled: !nexus,
-        hint: t("mods.menu.noNexus"),
-        onSelect: () => {
-          if (nexus) void run(() => api.openUrl(nexusModUrl(nexus.modId)));
+      [
+        {
+          key: "open",
+          label: t("common.action.open"),
+          icon: <PanelRight size={14} />,
+          onSelect: () => openTab(mod, "overview"),
         },
-      },
-      {
-        key: "edit",
-        label: t("mods.detail.editTitle"),
-        icon: <Pencil size={14} />,
-        separated: true,
-        onSelect: () => {
-          setSelectedMod(mod.id);
-          setEditFor(mod.id);
+        {
+          key: "toggle",
+          label: mod.enabled ? t("common.action.disable") : t("common.action.enable"),
+          icon: mod.enabled ? <X size={14} /> : <Check size={14} />,
+          onSelect: () => void toggleMods([mod.id], !mod.enabled),
         },
-      },
-      {
-        key: "remove",
-        label: t("common.action.remove"),
-        icon: <Trash2 size={14} />,
-        danger: true,
-        onSelect: () => void removeIds([mod.id]),
-      },
+      ],
+      [
+        ...(mod.layout.groups.length > 0
+          ? [
+              {
+                key: "options",
+                label: t("mods.menu.options"),
+                icon: <Settings2 size={14} />,
+                onSelect: () => setOptionsFor(mod.id),
+              },
+            ]
+          : []),
+        {
+          key: "files",
+          label: t("mods.menu.files"),
+          icon: <FolderTree size={14} />,
+          onSelect: () => openTab(mod, "files"),
+        },
+        {
+          key: "config",
+          label: t("mods.menu.config"),
+          icon: <FileCog size={14} />,
+          onSelect: () => openTab(mod, "config"),
+        },
+      ],
+      draggable
+        ? [
+            ...(index > 0
+              ? [
+                  {
+                    key: "up",
+                    label: t("mods.menu.moveUp"),
+                    icon: <ChevronUp size={14} />,
+                    onSelect: () => void moveMod(mod.id, index - 1),
+                  },
+                  {
+                    key: "top",
+                    label: t("mods.menu.moveTop"),
+                    icon: <ChevronsUp size={14} />,
+                    onSelect: () => void moveMod(mod.id, 0),
+                  },
+                ]
+              : []),
+            ...(index >= 0 && index < mods.length - 1
+              ? [
+                  {
+                    key: "down",
+                    label: t("mods.menu.moveDown"),
+                    icon: <ChevronDown size={14} />,
+                    onSelect: () => void moveMod(mod.id, index + 1),
+                  },
+                  {
+                    key: "bottom",
+                    label: t("mods.menu.moveBottom"),
+                    icon: <ChevronsDown size={14} />,
+                    onSelect: () => void moveMod(mod.id, mods.length - 1),
+                  },
+                ]
+              : []),
+          ]
+        : [],
+      nexusReady
+        ? [
+            {
+              key: "check",
+              label: t("mods.action.checkUpdates"),
+              icon: <RefreshCw size={14} />,
+              onSelect: () => void checkOneMod(mod),
+            },
+            ...(mod.update?.available
+              ? [
+                  {
+                    key: "update",
+                    label: t("mods.detail.newVersion"),
+                    icon: <Sparkles size={14} />,
+                    onSelect: () => void updateFromNexus(mod),
+                  },
+                ]
+              : []),
+          ]
+        : [],
+      [
+        {
+          key: "reinstall",
+          label: t("mods.menu.reinstallArchive"),
+          icon: <RefreshCcw size={14} />,
+          onSelect: () => void reinstallFromArchive(mod),
+        },
+        ...(mod.archiveName
+          ? [
+              {
+                key: "download",
+                label: t("mods.detail.reinstallFromDownload"),
+                icon: <ArchiveRestore size={14} />,
+                onSelect: () => void reinstallFromDownload(mod),
+              },
+            ]
+          : []),
+      ],
+      [
+        {
+          key: "folder",
+          label: t("common.action.openFolder"),
+          icon: <FolderOpen size={14} />,
+          onSelect: () => void run(() => api.openLocation(`mod:${mod.id}`)),
+        },
+        ...(nexus
+          ? [
+              {
+                key: "nexus",
+                label: t("mods.menu.openNexus"),
+                icon: <ExternalLink size={14} />,
+                onSelect: () => {
+                  if (nexus) void run(() => api.openUrl(nexusModUrl(nexus.modId)));
+                },
+              },
+            ]
+          : []),
+      ],
+      [
+        {
+          key: "edit",
+          label: t("mods.detail.editTitle"),
+          icon: <Pencil size={14} />,
+          onSelect: () => {
+            setSelectedMod(mod.id);
+            setEditFor(mod.id);
+          },
+        },
+        {
+          key: "remove",
+          label: t("common.action.remove"),
+          icon: <Trash2 size={14} />,
+          danger: true,
+          onSelect: () => void removeIds([mod.id]),
+        },
+      ],
     ];
+  };
+
+  // Groups keep separators consistent after inapplicable entries are dropped.
+  const menuItems = (entry: { mod: ModView; ids: string[] }): MenuItem[] => {
+    const groups = menuGroups(entry).filter((group) => group.length > 0);
+    return groups.flatMap((group, groupIndex) =>
+      group.map((item, itemIndex) => (groupIndex > 0 && itemIndex === 0 ? { ...item, separated: true } : item)),
+    );
   };
 
   const addFiles = async () => {
