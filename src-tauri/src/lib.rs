@@ -2788,6 +2788,349 @@ fn forward_nxm(app: &AppHandle, args: &[String]) {
     }
 }
 
+fn portable_data_dir() -> PathBuf {
+    let program = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    if let Some(dir) = program.as_deref().and_then(Path::parent) {
+        if dir.join("portable.txt").exists() {
+            let legacy = dir.join("S2MM-Daten");
+            return if legacy.is_dir() { legacy } else { dir.join("S2MM-Data") };
+        }
+    }
+    if let Some(path) = std::env::var_os("S2MM_DATA") {
+        return PathBuf::from(path);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("de.s2mm.stalker2modmanager");
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("de.s2mm.stalker2modmanager");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".local/share/de.s2mm.stalker2modmanager");
+    }
+    PathBuf::from("S2MM-Daten")
+}
+
+fn load_headless_core() -> Result<Core> {
+    let paths = Arc::new(Paths::new(portable_data_dir()));
+    std::fs::create_dir_all(&paths.data)?;
+    let (mut db, warnings) = persistence::load(&paths.data, &paths.mods)?;
+    db.normalize();
+    if db.settings.language != "auto" {
+        i18n::set(&db.settings.language);
+    }
+    let deployment: Deployment = read_json(&paths.deployment)?;
+    Ok(Core { paths, db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings: warnings })
+}
+
+pub fn is_cli_invocation() -> bool {
+    matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "help" | "--help" | "-h")
+    )
+}
+
+fn cli_usage() {
+    println!(
+        "S2MM headless CLI\n\
+         \n\
+         Usage:\n\
+           s2mm state [--json]\n\
+           s2mm plan [--json] [--mod <id>] [--limit <n>]\n\
+           s2mm apply [--yes] [--json]\n\
+           s2mm verify [--json]\n\
+           s2mm doctor [--json]\n\
+         \n\
+         S2MM_DATA overrides the data directory.\n\
+         Real apply requires --yes and refuses while the game is running.\n"
+    );
+}
+
+fn json_or<F>(json: bool, value: serde_json::Value, text: F)
+where
+    F: FnOnce(),
+{
+    if json {
+        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}")));
+    } else {
+        text();
+    }
+}
+
+pub fn run_cli() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or("help");
+    let json = args.iter().any(|a| a == "--json");
+    match command {
+        "help" | "--help" | "-h" => {
+            cli_usage();
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let mut core = load_headless_core()?;
+    match command {
+        "state" => {
+            let profile = core.db.profile().clone();
+            let enabled = profile.mods.iter().filter(|m| m.enabled).count();
+            let unmanaged = core.game().map(|g| deploy::unmanaged(&g, &core.deployment).len()).unwrap_or(0);
+            let value = serde_json::json!({
+                "dataDir": core.paths.data,
+                "game": core.db.settings.game_path,
+                "platform": core.db.settings.platform,
+                "profile": profile.id,
+                "profileName": profile.name,
+                "mods": core.db.mods.len(),
+                "enabled": enabled,
+                "deployedFiles": core.deployment.files.len(),
+                "unmanaged": unmanaged,
+            });
+            json_or(json, value, || {
+                println!("data:      {}", core.paths.data.display());
+                println!("game:      {}", core.db.settings.game_path.as_deref().unwrap_or("-"));
+                println!("platform:  {:?}", core.db.settings.platform);
+                println!("profile:   {} ({})", profile.name, profile.id);
+                println!("mods:      {} total, {} enabled", core.db.mods.len(), enabled);
+                println!("deployed:  {} files", core.deployment.files.len());
+                println!("unmanaged: {unmanaged}");
+            });
+        }
+        "plan" => {
+            let g = core.require_game()?;
+            let library = core.mods_dir();
+            let plan = plan::build(&core.db, &g, &library);
+            let mod_filter = args.iter().position(|a| a == "--mod").and_then(|i| args.get(i + 1)).cloned();
+            let limit = args
+                .iter()
+                .position(|a| a == "--limit")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|v| v.parse::<usize>().ok());
+            let files: Vec<_> = plan
+                .files
+                .iter()
+                .filter(|f| mod_filter.as_deref().map(|id| f.mod_id == id).unwrap_or(true))
+                .take(limit.unwrap_or(usize::MAX))
+                .collect();
+            let obsolete: Vec<_> = plan
+                .per_mod
+                .iter()
+                .filter(|(_, info)| info.fully_overwritten)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let value = serde_json::json!({
+                "fingerprint": plan.fingerprint,
+                "files": files.iter().map(|f| serde_json::json!({
+                    "target": f.target,
+                    "mod": f.mod_id,
+                    "logical": f.logical,
+                    "kind": format!("{:?}", f.kind),
+                    "size": f.size,
+                })).collect::<Vec<_>>(),
+                "overrides": plan.overrides,
+                "obsolete": obsolete,
+                "perMod": plan.per_mod.iter().map(|(id, info)| (id.clone(), serde_json::json!({
+                    "files": info.files,
+                    "covered": info.covered,
+                    "obsolete": info.fully_overwritten,
+                }))).collect::<BTreeMap<_, _>>(),
+            });
+            json_or(json, value, || {
+                println!("plan {} files, {} file overrides", plan.files.len(), plan.overrides.len());
+                for f in &files {
+                    println!("  {} <- {} [{}]", f.target, f.mod_id, format!("{:?}", f.kind));
+                }
+                if let Some(limit) = limit {
+                    if plan.files.len() > limit {
+                        println!("  ... {} more (use --limit)", plan.files.len() - limit);
+                    }
+                }
+                if !obsolete.is_empty() {
+                    println!("obsolete: {}", obsolete.join(", "));
+                }
+            });
+        }
+        "apply" => {
+            let g = core.require_game()?;
+            let library = core.mods_dir();
+            let plan = plan::build(&core.db, &g, &library);
+            let wanted: BTreeMap<String, &plan::PlannedFile> =
+                plan.files.iter().map(|f| (f.target.to_lowercase(), f)).collect();
+            let old: BTreeMap<String, &model::DeployedFile> =
+                core.deployment.files.iter().map(|f| (f.target.to_lowercase(), f)).collect();
+            let mut add = Vec::new();
+            let mut remove = Vec::new();
+            let mut replace = Vec::new();
+            for (key, f) in &wanted {
+                match old.get(key) {
+                    None => add.push(f.target.clone()),
+                    Some(o) => {
+                        if o.source != f.src.to_string_lossy() || o.size != f.size || o.mtime != f.mtime {
+                            replace.push(f.target.clone());
+                        }
+                    }
+                }
+            }
+            for (key, f) in &old {
+                if !wanted.contains_key(key) {
+                    remove.push(f.target.clone());
+                }
+            }
+            let dry = !args.iter().any(|a| a == "--yes");
+            let value = serde_json::json!({
+                "dryRun": dry,
+                "planned": plan.files.len(),
+                "add": add,
+                "replace": replace,
+                "remove": remove,
+                "kept": plan.files.len().saturating_sub(add.len() + replace.len()),
+            });
+            if dry {
+                json_or(json, value, || {
+                    println!("dry run (add --yes to apply)");
+                    println!("  planned: {}", plan.files.len());
+                    println!("  add:     {}", add.len());
+                    println!("  replace: {}", replace.len());
+                    println!("  remove:  {}", remove.len());
+                });
+                return Ok(());
+            }
+            let mut generated = capture_changed_generated(&mut core, &g, &library)?;
+            generated.extend(adopt_unmanaged_generated(&mut core, &g, &library)?);
+            let plan = plan::build(&core.db, &g, &library);
+            let result = deploy::apply(&g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
+            core.deployment = result.deployment;
+            write_json(&core.paths.deployment, &core.deployment)?;
+            #[cfg(not(windows))]
+            sync_lutris_overrides(&mut core, &g, &plan);
+            println!(
+                "applied: {} placed, {} removed, {} kept{}",
+                result.placed,
+                result.removed,
+                result.kept,
+                if generated.is_empty() { String::new() } else { format!(", generated: {}", generated.join(", ")) }
+            );
+        }
+        "verify" => {
+            let g = core.require_game()?;
+            let library = core.mods_dir();
+            let plan = plan::build(&core.db, &g, &library);
+            let mut missing = Vec::new();
+            let mut changed = Vec::new();
+            let mut runtime_changed = Vec::new();
+            for f in &core.deployment.files {
+                let path = g.abs(&f.target);
+                match std::fs::metadata(&path) {
+                    Err(_) => missing.push(f.target.clone()),
+                    Ok(meta) if meta.len() != f.size => {
+                        let lower = f.target.to_lowercase();
+                        if lower.ends_with(".cfg") || lower.ends_with(".ini") || lower.ends_with(".log") || lower.ends_with(".sav") || lower.ends_with(".txt") {
+                            runtime_changed.push(f.target.clone());
+                        } else {
+                            changed.push(f.target.clone());
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            }
+            let deployed: BTreeSet<String> = core.deployment.files.iter().map(|f| f.target.to_lowercase()).collect();
+            let pending: Vec<_> = plan.files.iter().filter(|f| !deployed.contains(&f.target.to_lowercase())).map(|f| f.target.clone()).collect();
+            let unmanaged = deploy::unmanaged(&g, &core.deployment);
+            let value = serde_json::json!({
+                "missing": missing,
+                "changed": changed,
+                "runtimeChanged": runtime_changed,
+                "pending": pending,
+                "unmanaged": unmanaged,
+            });
+            json_or(json, value, || {
+                println!("missing:   {}", missing.len());
+                println!("changed:   {}", changed.len());
+                println!("runtime:   {}", runtime_changed.len());
+                println!("pending:   {}", pending.len());
+                println!("unmanaged: {}", unmanaged.len());
+                for p in missing.iter().take(20) {
+                    println!("  missing {p}");
+                }
+                for p in changed.iter().take(20) {
+                    println!("  changed {p}");
+                }
+                for p in runtime_changed.iter().take(20) {
+                    println!("  runtime {p}");
+                }
+                for p in pending.iter().take(20) {
+                    println!("  pending {p}");
+                }
+                for p in unmanaged.iter().take(20) {
+                    println!("  unmanaged {p}");
+                }
+            });
+            if !missing.is_empty() || !changed.is_empty() {
+                bail!("deployment is not clean ({} missing, {} changed)", missing.len(), changed.len());
+            }
+        }
+        "doctor" => {
+            let g = core.require_game()?;
+            let library = core.mods_dir();
+            let plan = plan::build(&core.db, &g, &library);
+            let conflicts = plan::conflicts(&plan, &mut core.cache);
+            let unmanaged = deploy::unmanaged(&g, &core.deployment);
+            let obsolete: Vec<_> = plan
+                .per_mod
+                .iter()
+                .filter(|(_, info)| info.fully_overwritten)
+                .map(|(id, _)| core.db.find_mod(id).map(|m| m.name.clone()).unwrap_or_else(|| id.clone()))
+                .collect();
+            let s2mm = core.db.mods.iter().any(|m| m.name.starts_with("S2MM (Stalker 2 Mod Menu)") && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
+            let mcm = core.db.mods.iter().any(|m| m.name == "Mod Configuration Menu" && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
+            let mr_log = g.abs(&format!("{}/ue4ss/Mods/MagazinesRechamberedNative/MagazinesRechambered.log", g.binaries_dir));
+            let mr_problems: Vec<String> = std::fs::read_to_string(&mr_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("PROBLEM") || l.contains("safety switch"))
+                .map(|l| l.to_string())
+                .collect();
+            let value = serde_json::json!({
+                "game": g.path,
+                "pending": plan.fingerprint != core.deployment.fingerprint,
+                "unmanaged": unmanaged,
+                "conflicts": conflicts.pairs.len(),
+                "conflictErrors": conflicts.errors.len(),
+                "obsolete": obsolete,
+                "s2mm": s2mm,
+                "mcm": mcm,
+                "mrProblems": mr_problems,
+            });
+            json_or(json, value, || {
+                println!("game:        {}", g.path);
+                println!("pending:     {}", plan.fingerprint != core.deployment.fingerprint);
+                println!("unmanaged:   {}", unmanaged.len());
+                println!("conflicts:   {} ({} errors)", conflicts.pairs.len(), conflicts.errors.len());
+                if !obsolete.is_empty() {
+                    println!("obsolete:    {}", obsolete.join(", "));
+                }
+                if s2mm && mcm {
+                    println!("warning:     S2MM 1.2 and MCM are both enabled; S2MM does not need MCM");
+                }
+                if s2mm {
+                    println!("S2MM:        enabled");
+                }
+                if mcm {
+                    println!("MCM:         enabled");
+                }
+                if !mr_problems.is_empty() {
+                    println!("Magazines Rechambered log problems:");
+                    for line in mr_problems.iter().take(10) {
+                        println!("  {}", line);
+                    }
+                }
+            });
+        }
+        _ => cli_usage(),
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
