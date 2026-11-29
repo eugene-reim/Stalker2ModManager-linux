@@ -14,6 +14,7 @@
 //!   never deleted.
 //! - A missing/empty baseline disables Overwrite capture instead of guessing.
 
+pub(crate) mod launch;
 pub(crate) mod manifest;
 pub(crate) mod recovery;
 pub(crate) mod snapshot;
