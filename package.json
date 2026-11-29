@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run build && npm run i18n:check && npm test && npm run check:version",
     "tauri": "tauri",
     "release": "node scripts/build-release.mjs",
     "notices": "node scripts/third-party-notices.mjs",
@@ -13,6 +15,7 @@
     "i18n:check": "node scripts/i18n-check.mjs",
     "test": "node --test scripts/*.test.mjs",
     "check:version": "node scripts/check-version.mjs",
+    "notes": "node scripts/changelog-notes.mjs",
     "bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
