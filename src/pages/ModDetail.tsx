@@ -38,7 +38,7 @@ import { useStore, type ModTab } from "../store";
 import { t, tp } from "../i18n";
 
 export function ModDetail({ mod }: { mod: ModView }) {
-  const { setSelectedMod, modTab, setModTab } = useStore();
+  const { setSelectedMod, modTab, setModTab, editFor, setEditFor } = useStore();
   const tabs: { id: ModTab; label: string }[] = [
     { id: "overview", label: t("mods.tabs.overview") },
     { id: "files", label: t("common.label.files") },
@@ -80,14 +80,14 @@ export function ModDetail({ mod }: { mod: ModView }) {
         {modTab === "files" && <Files mod={mod} />}
         {modTab === "config" && <Config mod={mod} />}
       </div>
+      {editFor === mod.id && <EditDialog mod={mod} onClose={() => setEditFor(null)} />}
     </aside>
   );
 }
 
 function Overview({ mod }: { mod: ModView }) {
-  const { state, run, setState, setOptionsFor, setSelectedMod, toast } = useStore();
+  const { state, run, setState, setOptionsFor, setSelectedMod, setEditFor, toast } = useStore();
   const [notes, setNotes] = useState(mod.notes);
-  const [editing, setEditing] = useState(false);
   const toggleMods = useToggleMods();
   const [report, setReport] = useState<ConflictReport | null>(null);
 
@@ -164,7 +164,7 @@ function Overview({ mod }: { mod: ModView }) {
               <ExternalLink size={15} />
             </IconButton>
           )}
-          <IconButton label={t("common.action.edit")} onClick={() => setEditing(true)}>
+          <IconButton label={t("common.action.edit")} onClick={() => setEditFor(mod.id)}>
             <Pencil size={15} />
           </IconButton>
         </div>
@@ -325,8 +325,6 @@ function Overview({ mod }: { mod: ModView }) {
           {t("common.action.remove")}
         </Button>
       </div>
-
-      {editing && <EditDialog mod={mod} onClose={() => setEditing(false)} />}
     </div>
   );
 }

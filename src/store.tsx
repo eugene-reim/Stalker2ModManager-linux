@@ -36,6 +36,9 @@ interface Store {
   setSelectedMod: (id: string | null) => void;
   modTab: ModTab;
   setModTab: (tab: ModTab) => void;
+  /** Mod whose edit dialog is open, so the mod list can open it too. */
+  editFor: string | null;
+  setEditFor: (id: string | null) => void;
   optionsFor: string | null;
   setOptionsFor: (id: string | null) => void;
   mcmFilter: string;
@@ -52,6 +55,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [page, setPage] = useState<Page>("mods");
   const [selectedMod, setSelectedMod] = useState<string | null>(null);
   const [modTab, setModTab] = useState<ModTab>("overview");
+  const [editFor, setEditFor] = useState<string | null>(null);
   const [optionsFor, setOptionsForState] = useState<string | null>(null);
   const [mcmFilter, setMcmFilter] = useState("");
   const nextId = useRef(1);
@@ -159,6 +163,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSelectedMod,
       modTab,
       setModTab,
+      editFor,
+      setEditFor,
       optionsFor,
       setOptionsFor,
       mcmFilter,
@@ -166,7 +172,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }),
     // `lang` re-renders every consumer when the language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, applyState, refresh, run, busy, toasts, toast, dismissToast, downloads, page, selectedMod, modTab, optionsFor, mcmFilter, lang],
+    [
+      state,
+      applyState,
+      refresh,
+      run,
+      busy,
+      toasts,
+      toast,
+      dismissToast,
+      downloads,
+      page,
+      selectedMod,
+      modTab,
+      editFor,
+      optionsFor,
+      mcmFilter,
+      lang,
+    ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

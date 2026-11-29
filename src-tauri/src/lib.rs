@@ -2639,7 +2639,7 @@ fn update_available(
     }
 }
 
-async fn check_updates_inner(core: &AppCore) -> Result<usize> {
+async fn check_updates_inner(core: &AppCore, only: Option<&str>) -> Result<usize> {
     let key = api_key(core)?;
     let client = nexus::Client::new(&key)?;
     if core.lock().nexus_user.is_none() {
@@ -2651,6 +2651,7 @@ async fn check_updates_inner(core: &AppCore) -> Result<usize> {
         .db
         .mods
         .iter()
+        .filter(|m| only.is_none_or(|id| m.id == id))
         .filter_map(|m| m.nexus.clone().map(|n| (m.id.clone(), n, m.version.clone())))
         .collect();
     let mut found = 0;
@@ -2711,9 +2712,9 @@ async fn check_updates_inner(core: &AppCore) -> Result<usize> {
 }
 
 #[tauri::command]
-async fn check_updates(core: State<'_, AppCore>) -> Res<StateView> {
+async fn check_updates(core: State<'_, AppCore>, id: Option<String>) -> Res<StateView> {
     let app = core.inner().clone();
-    check_updates_inner(&app).await.map_err(|e| format!("{e:#}"))?;
+    check_updates_inner(&app, id.as_deref()).await.map_err(|e| format!("{e:#}"))?;
     with_core(&core, |c| Ok(c.state_view())).await
 }
 
@@ -3699,7 +3700,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 forward_nxm(&handle, &args);
                 if check_updates {
-                    match check_updates_inner(&app_core).await {
+                    match check_updates_inner(&app_core, None).await {
                         Ok(n) if n > 0 => notice(&handle, "info", tr!("{n} Mod-Update(s) auf Nexus verfügbar", "{n} mod update(s) available on Nexus", "Доступно обновлений модов на Nexus: {n}", n = n)),
                         Ok(_) => {}
                         Err(e) => notice(&handle, "error", tr!("Update-Prüfung: {e:#}", "Update check: {e:#}", "Проверка обновлений: {e:#}", e = e)),

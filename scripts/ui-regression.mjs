@@ -7,26 +7,44 @@ import { resolve, join } from "node:path";
 import puppeteer from "puppeteer-core";
 
 const root = resolve(import.meta.dirname, "..");
-const chrome = process.env.CHROME_PATH || [
-  "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  "/usr/bin/google-chrome", "/usr/bin/chromium",
-].find(existsSync);
+const chrome =
+  process.env.CHROME_PATH ||
+  [
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+  ].find(existsSync);
 assert.ok(chrome, "Set CHROME_PATH to a Chrome/Chromium executable");
 const port = 1431;
-const server = spawn(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
-  cwd: root, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
-});
+const server = spawn(
+  process.execPath,
+  [join(root, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+  {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  },
+);
 let serverLog = "";
-server.stdout.on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-2000); });
-server.stderr.on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-2000); });
+server.stdout.on("data", (chunk) => {
+  serverLog = (serverLog + chunk).slice(-2000);
+});
+server.stderr.on("data", (chunk) => {
+  serverLog = (serverLog + chunk).slice(-2000);
+});
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 let browser;
 try {
   let ready = false;
   for (let i = 0; i < 80; i++) {
     if (server.exitCode !== null) throw new Error(`Preview server exited: ${server.exitCode}\n${serverLog}`);
-    try { if ((await fetch(`http://127.0.0.1:${port}`)).ok) { ready = true; break; } } catch {}
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}`)).ok) {
+        ready = true;
+        break;
+      }
+    } catch {}
     await delay(200);
   }
   assert.ok(ready, `Preview server did not start\n${serverLog}`);
@@ -40,7 +58,10 @@ try {
     await page.waitForSelector("nav button");
   };
   const clickNav = async (label) => {
-    const button = await page.evaluateHandle((label) => [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim() === label), label);
+    const button = await page.evaluateHandle(
+      (label) => [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim() === label),
+      label,
+    );
     assert.ok(button.asElement(), `Navigation item not found: ${label}`);
     await button.asElement().click();
     await button.dispose();
@@ -55,16 +76,24 @@ try {
     await clickNav(nav);
     const selector = `[role="switch"][aria-label="${label}"]`;
     await page.waitForSelector(selector);
-    const number = await page.$('main input:not([type])');
+    const number = await page.$("main input:not([type])");
     assert.ok(number, "Expected an editable active tweak");
     await number.click({ clickCount: 3 });
     await number.type("1.3");
     assert.equal(await number.evaluate((e) => e.value), "1.3");
     await page.click(selector);
-    await page.waitForFunction((s) => document.querySelector(s)?.getAttribute("aria-checked") === "false" && !document.querySelector(s)?.disabled, {}, selector);
+    await page.waitForFunction(
+      (s) => document.querySelector(s)?.getAttribute("aria-checked") === "false" && !document.querySelector(s)?.disabled,
+      {},
+      selector,
+    );
     assert.equal(await number.evaluate((e) => e.value), "1.3", "Protection change discarded the unsaved draft");
     await page.click(selector);
-    await page.waitForFunction((s) => document.querySelector(s)?.getAttribute("aria-checked") === "true" && !document.querySelector(s)?.disabled, {}, selector);
+    await page.waitForFunction(
+      (s) => document.querySelector(s)?.getAttribute("aria-checked") === "true" && !document.querySelector(s)?.disabled,
+      {},
+      selector,
+    );
     assert.equal(await number.evaluate((e) => e.value), "1.3");
     await page.screenshot({ path: join(out, `tweaks-${lang}.png`) });
     console.log(`PASS ${lang}: protection toggle, settings refresh and draft preservation`);
@@ -75,7 +104,11 @@ try {
   await page.waitForSelector(protection);
   await page.click(protection);
   await page.waitForFunction(() => document.body.innerText.includes("Could not change file permissions"));
-  assert.equal(await page.$eval(protection, (e) => e.getAttribute("aria-checked")), "true", "Failed operation changed the displayed setting");
+  assert.equal(
+    await page.$eval(protection, (e) => e.getAttribute("aria-checked")),
+    "true",
+    "Failed operation changed the displayed setting",
+  );
   console.log("PASS failed permission change leaves the setting unchanged and reports the error");
   await open("lang=en&failProtectionSave=1");
   await clickNav("Game tweaks");
@@ -85,6 +118,100 @@ try {
   await page.waitForFunction((s) => document.querySelector(s)?.getAttribute("aria-checked") === "false", {}, protection);
   assert.ok((await page.$eval("body", (e) => e.innerText)).includes("Could not save state"));
   console.log("PASS partial save failure refreshes the actual protection state while retaining the error");
+
+  // Context menu on a mod row: cursor anchor, disabled hints, keyboard access,
+  // Escape handling, viewport clamping and the multi-selection variant.
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  const rowMenu = (id, x, y) =>
+    page.evaluate(
+      ({ id, x, y }) => {
+        const row = document.querySelector(`[data-mod-id="${id}"]`);
+        const box = row.getBoundingClientRect();
+        row.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: x ?? box.left + 60,
+            clientY: y ?? box.top + 20,
+          }),
+        );
+      },
+      { id, x, y },
+    );
+  const menuLabels = () => page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim()));
+  const menuClosed = () => page.waitForFunction(() => !document.querySelector('[role="menu"]'));
+
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  const items = await menuLabels();
+  for (const label of ["Open", "Check for updates", "Reinstall from download", "Open Nexus page", "Remove"]) {
+    assert.ok(items.includes(label), `context menu is missing “${label}”: ${items.join(", ")}`);
+  }
+  assert.ok(
+    await page.evaluate(() => document.querySelector('[role="menuitem"][aria-disabled="true"]')?.textContent.includes("Install options")),
+    "a mod without option groups must show disabled install options",
+  );
+  const clampedBox = await page.$eval('[role="menu"]', (el) => {
+    const b = el.getBoundingClientRect();
+    return { left: b.left, top: b.top };
+  });
+  assert.ok(clampedBox.left >= 0 && clampedBox.top >= 0, "menu escaped the top/left viewport edge");
+  console.log("PASS context menu lists single-mod actions and disables inapplicable ones");
+  await page.screenshot({ path: join(out, "mods-context-menu.png") });
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  console.log("PASS Escape closes the context menu");
+
+  await rowMenu("overhaul", 1300, 800);
+  await page.waitForSelector('[role="menu"]');
+  const clamp = await page.$eval('[role="menu"]', (el) => {
+    const b = el.getBoundingClientRect();
+    return { right: b.right, bottom: b.bottom, width: window.innerWidth, height: window.innerHeight };
+  });
+  assert.ok(clamp.right <= clamp.width && clamp.bottom <= clamp.height, "menu was not clamped into the viewport");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  console.log("PASS context menu stays inside the viewport");
+
+  const more = '[aria-label="Actions for Zone Survival Overhaul"]';
+  await page.click(more);
+  await page.waitForSelector('[role="menu"]');
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  await page.focus(more);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("F10");
+  await page.keyboard.up("Shift");
+  await page.waitForSelector('[role="menu"]');
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  console.log("PASS row actions button and Shift+F10 open the menu");
+
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await page.evaluate(() =>
+    [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.includes("Files and exclusions")).click(),
+  );
+  await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim() === "Files");
+  console.log("PASS menu action opens the requested detail tab");
+
+  const clickButton = (label) =>
+    page.evaluate((label) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click(), label);
+  await clickButton("Select");
+  await rowMenu("ue4ss");
+  await page.waitForSelector('[role="menu"]');
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  assert.equal(await page.$eval('[role="menu"]', (el) => el.getAttribute("aria-label")), "2 mods selected");
+  assert.deepEqual(await menuLabels(), ["Enable", "Disable", "Remove"]);
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  await clickButton("Done");
+  console.log("PASS multi-selection menu reflects the whole selection");
+
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();
