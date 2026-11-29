@@ -18,39 +18,37 @@ export function OverwritePage() {
 
   const createMod = async () => {
     if (!name.trim()) return;
-    const s = await run(() => api.overwriteCreateMod(name.trim()), { busy: t("Mod wird erstellt …") });
+    const s = await run(() => api.overwriteCreateMod(name.trim()), { busy: t("overwrite.busy.creating") });
     if (!s) return;
     setState(s);
     setName("");
-    toast("success", t("Mod aus Overwrite erstellt."));
+    toast("success", t("overwrite.toast.created"));
   };
 
   const sync = async () => {
     if (!selected) return;
     const mod = mods.find((m) => m.id === selected);
-    const s = await run(() => api.overwriteSync(selected), { busy: t("Wird synchronisiert …") });
+    const s = await run(() => api.overwriteSync(selected), { busy: t("overwrite.busy.syncing") });
     if (!s) return;
     setState(s);
-    toast("success", t("Alle Dateien aus Overwrite in „{name}“ übernommen.", { name: mod?.name ?? selected }));
+    toast("success", t("overwrite.toast.synced", { name: mod?.name ?? selected }));
   };
 
   const clear = async () => {
-    if (!(await confirmDialog(t("Overwrite wirklich leeren? Die Dateien werden gelöscht."), t("Leeren")))) return;
-    const s = await run(() => api.overwriteClear(), { busy: t("Overwrite wird geleert …") });
+    if (!(await confirmDialog(t("overwrite.clear.confirm"), t("Leeren")))) return;
+    const s = await run(() => api.overwriteClear(), { busy: t("overwrite.busy.clearing") });
     if (!s) return;
     setState(s);
-    toast("success", t("Overwrite geleert."));
+    toast("success", t("overwrite.toast.cleared"));
   };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-line px-6 py-4">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-wide">Overwrite</h1>
+          <h1 className="font-display text-2xl font-semibold tracking-wide">{t("overwrite.page.title")}</h1>
           <p className="mt-1 max-w-3xl text-sm text-muted">
-            {t(
-              "Dateien, die Spiel oder Tools außerhalb der Mods geschrieben haben. Erstelle daraus einen Mod oder synchronisiere sie in einen bestehenden Mod.",
-            )}
+            {t("overwrite.page.description")}
           </p>
         </div>
         <span className="font-mono text-sm text-dim">{files.length}</span>
@@ -60,10 +58,10 @@ export function OverwritePage() {
         <div className="rounded-lg border border-line bg-panel p-4">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium">
             <Archive size={16} className="text-accent" />
-            {t("Mod aus Overwrite erstellen")}
+            {t("overwrite.create.title")}
           </div>
           <div className="flex gap-2">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Name des neuen Mods")} />
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("overwrite.create.namePlaceholder")} />
             <Button variant="primary" disabled={!name.trim() || files.length === 0} onClick={createMod}>
               {t("common.action.create")}
             </Button>
@@ -73,7 +71,7 @@ export function OverwritePage() {
         <div className="rounded-lg border border-line bg-panel p-4">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium">
             <Merge size={16} className="text-accent" />
-            {t("In bestehenden Mod synchronisieren")}
+            {t("overwrite.sync.title")}
           </div>
           <div className="flex gap-2">
             <select
@@ -88,7 +86,7 @@ export function OverwritePage() {
               ))}
             </select>
             <Button disabled={!selected || files.length === 0} onClick={sync}>
-              {t("Synchronisieren")}
+              {t("common.action.sync")}
             </Button>
           </div>
         </div>
@@ -96,8 +94,8 @@ export function OverwritePage() {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         {files.length === 0 ? (
-          <Empty icon={<FileArchive size={40} />} title={t("Overwrite ist leer")}>
-            {t("Sobald Spiel oder Tools Dateien außerhalb der Mods schreiben, erscheinen sie hier.")}
+          <Empty icon={<FileArchive size={40} />} title={t("overwrite.empty.title")}>
+            {t("overwrite.empty.description")}
           </Empty>
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line bg-panel">
@@ -115,7 +113,7 @@ export function OverwritePage() {
 
       <div className="flex justify-end border-t border-line px-6 py-3">
         <Button variant="ghost" disabled={files.length === 0} onClick={clear}>
-          <Eraser size={15} /> {t("Overwrite leeren")}
+          <Eraser size={15} /> {t("overwrite.clear.button")}
         </Button>
       </div>
     </div>
