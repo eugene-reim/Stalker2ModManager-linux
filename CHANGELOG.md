@@ -2,6 +2,63 @@
 
 All notable changes to the Linux build of S2MM.
 
+## [0.3.0] — 2026-11-29
+
+### Added
+
+- Transactional staging (mode C): baseline and manifest, crash recovery,
+  and a single Run entry point for the game and external tools.
+- One process per instance: Run becomes Stop while an S2MM-owned game or tool
+  runs; Stop terminates the process tree and then finishes the staging run.
+  External games are detected but not owned: Run is disabled and Stop is not
+  offered.
+- Overwrite is applied on every Run as the highest-priority layer. Runtime
+  changes to mod configs (for example `S2AE.cfg` or `SOTZ.ini`) are collected
+  in Overwrite and survive the next Run. Versioned UE4SS framework configs
+  (`UE4SS-settings.ini`, `VTableLayout.ini`, `mods.txt`) are excluded so a
+  UE4SS update keeps its new defaults.
+- ASI support: ASI is a first-class target type, sidecar `.ini`/`.json`/`.cfg`
+  files deploy next to the plugin, and Ultimate ASI Loader is detected by its
+  content signature rather than by proxy DLL name. A missing loader shows a
+  warning with a download link; there is no auto-install.
+- Empty directories left by a finished run are removed from manifest parents
+  and the `~mods`, `Stalker2/Mods` and `ue4ss/Mods` roots; the roots and
+  non-empty folders are preserved.
+- Key-based i18n is complete: 679 explicit keys in English, German and
+  Russian, no legacy German strings; `t()`/`tp()` are key-typed and the
+  checker rejects unknown keys.
+- PR CI now runs checks only. Deb/AppImage packages are built by the release
+  workflow, which also validates the CHANGELOG section before packaging.
+
+### Changed
+
+- Live Map and UE4SS management were removed. UE4SS remains a deployment
+  target for Lua mods but must be installed manually.
+- The top bar has one Run/Stop button; the separate Apply action was removed
+  from the UI (CLI `apply --yes` remains).
+- Documentation now distinguishes pak/NewContent wrappers under `~mods` from
+  Zone Kit game-feature mods under `Stalker2/Mods`.
+
+### Fixed
+
+- Repeated Apply no longer fails while a staging run is active; it recovers
+  the previous run first.
+- Startup recovery no longer reports a failure when the game is running but
+  there is no pending run.
+- Recovery ignores logs, crash dumps and saves during Overwrite capture.
+- After a finished run, `deployment.json` is cleared so `pending` is accurate
+  and stale backup paths are not reused.
+
+### Known issues
+
+- Mode C still physically deploys files; the FUSE union is the next
+  architecture step (0.4.0).
+- Manual or baseline files in the game folder are preserved, not deleted.
+- Steam/Lutris Stop depends on process detection; pressing Stop before the
+  shipping executable appears may leave the game starting after the run
+  finishes.
+- OTA updates are not implemented yet.
+
 ## [0.2.0] — 2026-11-29
 
 ### Added
