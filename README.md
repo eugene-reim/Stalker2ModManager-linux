@@ -109,13 +109,14 @@ The map server runs on your own PC. The Lua mod writes position data to `%LOCALA
 
 ## Download and get started
 
-Get the available packages from [GitHub Releases](https://github.com/LizenzFracht/Stalker2ModManager/releases).
+Get the available packages from [GitHub Releases](https://github.com/eugene-reim/Stalker2ModManager-linux/releases).
 
-| Platform | Setup | Portable |
-| --- | --- | --- |
-| Windows 10/11, x64 | `S2MM_<version>_windows_x64_setup.exe` | `S2MM_<version>_windows_x64_portable.zip` |
+| Package | File |
+| --- | --- |
+| AppImage (portable) | `S2MM_<version>_amd64.AppImage` |
+| Debian / Ubuntu | `S2MM_<version>_amd64.deb` |
 
-Releases include Windows x64 setup and portable packages.
+Releases include an AppImage and a Debian package for x86_64 Linux.
 
 1. Back up your saves and any existing manual mod setup.
 2. Start S2MM and check the detected game folder.
@@ -123,9 +124,7 @@ Releases include Windows x64 setup and portable packages.
 4. Choose installation options, arrange the load order and review conflicts.
 5. Close the game, click **Apply**, then launch the game.
 
-For Windows portable mode, extract the archive into a writable folder and run `S2MM.exe`. Its data stays beside it. You can also enable portable mode with an empty `portable.txt` beside the program; the data folder is `S2MM-Data` (older installations may use `S2MM-Daten`).
-
-The Windows build is not code-signed, so Windows may show a SmartScreen warning. You can build from source if you prefer.
+The AppImage is portable: make it executable with `chmod +x S2MM_<version>_amd64.AppImage` and run it. It needs FUSE 2 (`libfuse2` on Debian/Ubuntu); without FUSE, run it with `--appimage-extract-and-run`. The `.deb` package installs S2MM into the system menu.
 
 ### Nexus Mods downloads
 
@@ -133,13 +132,17 @@ The built-in Nexus API integration is **disabled in public builds pending applic
 
 ## Source, feedback and contributions
 
-Bug reports and contributions are welcome. If you [report an issue](https://github.com/LizenzFracht/Stalker2ModManager/issues), include your app version, game version, platform and steps to reproduce it. Please do not include API keys or other private information.
+Bug reports and contributions are welcome. If you [report an issue](https://github.com/eugene-reim/Stalker2ModManager-linux/issues), include your app version, game version, platform and steps to reproduce it. Please do not include API keys or other private information.
 
 I may not be able to investigate or reply. If you want to take the project in your own direction, you are welcome to fork it under the MIT License.
 
 ### Building from source
 
-You need Rust, Node.js 20.11 or newer, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for Windows.
+You need Rust, Node.js 20.11 or newer, and the [Tauri Linux prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+```
 
 ```sh
 npm ci
@@ -150,13 +153,11 @@ cd src-tauri
 cargo test --locked
 ```
 
-From the repository root on Windows, `npm run release` builds the setup and portable packages into `release/`. The build script remaps personal source paths out of the Rust binary. The release workflow can create a draft release when a `v*` tag is pushed; an already published release is left unchanged.
+From the repository root, `npm run release` builds `S2MM_<version>_amd64.deb` and `S2MM_<version>_amd64.AppImage` into `release/`. The build script remaps personal source paths out of the Rust binary. Pushing a `v*` tag runs the release workflow, which builds the same Linux packages and creates a draft release; an already published release is left unchanged.
 
 `node scripts/ui-regression.mjs` exercises the browser preview's protection toggle, draft preservation and diagnostics using Chrome or Chromium. Set `CHROME_PATH` if it is not found automatically. These tests use example data and do not touch your installed game.
 
 `cargo build --features nexus` enables the Nexus integration for development. On Linux this also enables `nxm://` registration through `xdg-mime` (requires `xdg-utils`); disabling it restores the previous handler. Public distribution with that feature requires application registration under the [Nexus API policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy).
-
-Project notes for contributors and coding agents live in [`AGENTS.md`](AGENTS.md). Completed work, decisions and open follow-ups are recorded in [`docs/WORKLOG.md`](docs/WORKLOG.md).
 
 ## Credits
 

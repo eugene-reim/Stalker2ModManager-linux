@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.2.0 to build all packages and create a draft release.
+# Push a tag like v0.3.0 to build the Linux packages and create a draft release.
 on:
   push:
     tags: ["v*"]
@@ -11,20 +11,12 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            bundles: nsis
-          - os: ubuntu-22.04
-            bundles: deb,appimage
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Linux system libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -42,35 +34,22 @@ jobs:
 
       - run: npm ci
 
-      - name: Build
+      - name: Build .deb and AppImage
         env:
-          CFLAGS: ${{ runner.os == 'Windows' && '/DNDEBUG' || '-DNDEBUG' }}
-          CXXFLAGS: ${{ runner.os == 'Windows' && '/DNDEBUG' || '-DNDEBUG' }}
-        run: npx tauri build --bundles ${{ matrix.bundles }}
-
-      - name: Collect Windows packages
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          New-Item -ItemType Directory -Force out, portable | Out-Null
-          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe "out/S2MM_${version}_windows_x64_setup.exe"
-          Copy-Item src-tauri/target/release/stalker2mm.exe portable/S2MM.exe
-          New-Item -ItemType File portable/portable.txt | Out-Null
-          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md portable/
-          Compress-Archive -Path portable/* -DestinationPath "out/S2MM_${version}_windows_x64_portable.zip"
+          CFLAGS: -DNDEBUG
+          CXXFLAGS: -DNDEBUG
+        run: npx tauri build --bundles deb,appimage
 
       - name: Collect Linux packages
-        if: runner.os == 'Linux'
         run: |
-          version=$(jq -r .version src-tauri/tauri.conf.json)
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
           mkdir -p out
-          cp src-tauri/target/release/bundle/deb/*.deb "out/S2MM_${version}_linux_amd64_setup.deb"
-          cp src-tauri/target/release/bundle/appimage/*.AppImage "out/S2MM_${version}_linux_x86_64_portable.AppImage"
+          cp src-tauri/target/release/bundle/deb/*.deb "out/S2MM_${version}_amd64.deb"
+          cp src-tauri/target/release/bundle/appimage/*.AppImage "out/S2MM_${version}_amd64.AppImage"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ runner.os }}
+          name: packages-linux
           path: out/*
 
   release:
@@ -82,7 +61,6 @@ jobs:
         id: existing
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           draft=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.draft' 2>/dev/null || true)
           if [ "$draft" = "false" ]; then

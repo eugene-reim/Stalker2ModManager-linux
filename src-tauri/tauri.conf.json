@@ -37,7 +37,8 @@
   "bundle": {
     "active": true,
     "targets": [
-      "nsis"
+      "deb",
+      "appimage"
     ],
     "icon": [
       "icons/32x32.png",
@@ -46,19 +47,9 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Mod manager for S.T.A.L.K.E.R. 2: Heart of Chornobyl",
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser",
-        "languages": [
-          "English",
-          "German",
-          "Russian"
-        ]
-      }
-    },
     "publisher": "S2MM contributors",
     "copyright": "MIT License – S2MM contributors",
-    "homepage": "https://github.com/LizenzFracht/Stalker2ModManager",
+    "homepage": "https://github.com/eugene-reim/Stalker2ModManager-linux",
     "category": "Game",
     "longDescription": "Install, sort and conflict-check mods for S.T.A.L.K.E.R. 2, edit MCM settings and key bindings, tweak Engine.ini and follow your position on a live map. Unofficial fan project, not affiliated with GSC Game World.",
     "licenseFile": "../LICENSE",

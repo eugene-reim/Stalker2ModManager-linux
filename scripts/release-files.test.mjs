@@ -8,12 +8,23 @@ import { findBundle } from "./release-files.mjs";
 test("release packaging selects the requested version rather than a stale bundle", () => {
   const dir = mkdtempSync(join(tmpdir(), "s2mm-release-test-"));
   try {
-    for (const name of ["S2MM_0.1.0_x64-setup.exe", "S2MM_0.1.1_x64-setup.exe", "S2MM_0.1.10_x64-setup.exe"]) writeFileSync(join(dir, name), "test");
-    assert.equal(basename(findBundle(dir, "0.1.1", "-setup.exe")), "S2MM_0.1.1_x64-setup.exe");
-    assert.throws(() => findBundle(dir, "0.2.0", "-setup.exe"), /0\.2\.0/);
+    for (const name of ["S2MM_0.1.0_amd64.deb", "S2MM_0.1.1_amd64.deb", "S2MM_0.1.10_amd64.deb"]) writeFileSync(join(dir, name), "test");
+    assert.equal(basename(findBundle(dir, "0.1.1", ".deb")), "S2MM_0.1.1_amd64.deb");
+    assert.throws(() => findBundle(dir, "0.2.0", ".deb"), /0\.2\.0/);
   } finally {
     assert.equal(dirname(dir), tmpdir());
     assert.ok(basename(dir).startsWith("s2mm-release-test-"));
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("release packaging selects AppImage bundles", () => {
+  const dir = mkdtempSync(join(tmpdir(), "s2mm-release-test-"));
+  try {
+    for (const name of ["S2MM_0.1.2_amd64.AppImage", "S2MM_0.2.0_amd64.AppImage"]) writeFileSync(join(dir, name), "test");
+    assert.equal(basename(findBundle(dir, "0.2.0", ".AppImage")), "S2MM_0.2.0_amd64.AppImage");
+    assert.throws(() => findBundle(dir, "0.3.0", ".AppImage"), /0\.3\.0/);
+  } finally {
     rmSync(dir, { recursive: true });
   }
 });
