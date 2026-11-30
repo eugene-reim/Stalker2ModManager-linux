@@ -8,7 +8,8 @@
 //! deletes become whiteouts and `*.log`/`*.dmp` pass through.
 //!
 //! The layer builder is pure file-system work and testable without a running
-//! game. The legacy namespace runner in [`ns`] still serves `overlay run`.
+//! game. The mount path in [`ns`] is only used when a spec carries mounts;
+//! `overlay run` passes no mounts and no environment.
 
 use crate::plan::{Plan, OVERWRITE_MOD_ID};
 use crate::util::slugify;
@@ -255,8 +256,8 @@ pub fn restore_deployed(game: &Path, deployed: &[DeployedFile]) {
 /// Builds the merged lower layer.
 ///
 /// The resolved plan already contains only winning files, so one merged
-/// directory is functionally identical to per-mod layers and keeps the
-/// `mount(2)` option string inside the kernel's one-page limit.
+/// directory is functionally identical to per-mod layers, and the shim takes a
+/// single `S2MM_VFS_LAYER` path.
 pub fn build_layers(specs: &[LayerSpec], root: &Path) -> Result<Vec<LayerInfo>> {
     if root.exists() {
         fs::remove_dir_all(root).with_context(|| format!("clear overlay layers {}", root.display()))?;
@@ -328,7 +329,7 @@ pub fn lowerdir_from_paths(layers: &[String], game: &Path) -> Result<String> {
     Ok(dirs.join(":"))
 }
 
-/// Creates a fresh per-run work directory.
+/// Creates a fresh per-run work directory. The VFS run never reads it.
 pub fn make_work(data: &Path, tag: &str) -> Result<PathBuf> {
     let root = work_root(data);
     fs::create_dir_all(&root)?;
