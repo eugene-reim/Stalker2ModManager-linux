@@ -60,6 +60,10 @@ pub struct ExecSpec {
     /// Variables set in the child before `exec` (direct launches).
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// Game-relative roots to overlay (`Stalker2`, `Engine`, ...). Empty means
+    /// the whole game root.
+    #[serde(default)]
+    pub mounts: Vec<String>,
 }
 
 pub fn layers_root(data: &Path) -> PathBuf {
@@ -115,6 +119,133 @@ pub fn sanitize_target(target: &str) -> Option<String> {
         parts.push(part);
     }
     (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Top-level game-relative directories touched by the plan. Mounting only
+/// these keeps the game root (`DLC1`, `goggame-*.info`) on the real volume.
+pub fn mount_roots(plan: &Plan) -> Vec<String> {
+    let mut roots = std::collections::BTreeSet::new();
+    let mut whole_root = false;
+    for target in plan
+        .files
+        .iter()
+        .map(|file| file.target.as_str())
+        .chain(plan.dirs.iter().map(|dir| dir.target.as_str()))
+    {
+        let target = target.replace('\\', "/");
+        let mut parts = target.split('/').filter(|part| !part.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(root), Some(_)) => {
+                roots.insert(root.to_string());
+            }
+            (Some(_), None) => whole_root = true,
+            _ => {}
+        }
+    }
+    if whole_root {
+        return vec![String::new()];
+    }
+    roots.into_iter().collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployedFile {
+    /// Game-relative path written into the game folder.
+    pub target: String,
+    /// Backup of the file that was replaced, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+}
+
+/// Splits the plan into directories that can be overlaid and files that live
+/// directly in (or above) the executable's directory. Those must be deployed
+/// physically: overlaying the exe directory makes GOG report missing DLC.
+pub fn plan_layout(plan: &Plan, exe_dir: Option<&str>) -> (Vec<String>, Vec<LayerFile>) {
+    let exe: Vec<&str> = exe_dir.map(|dir| dir.split('/').filter(|part| !part.is_empty()).collect()).unwrap_or_default();
+    let mut roots = std::collections::BTreeSet::new();
+    let mut deploy = Vec::new();
+    for file in &plan.files {
+        let target = file.target.replace('\\', "/");
+        let parts: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let parent = &parts[..parts.len().saturating_sub(1)];
+        if parent.is_empty() || exe.starts_with(parent) {
+            deploy.push(LayerFile {
+                src: file.src.clone(),
+                target,
+            });
+            continue;
+        }
+        roots.insert(parent.join("/"));
+    }
+    for dir in &plan.dirs {
+        let target = dir.target.replace('\\', "/");
+        let parts: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() || exe.starts_with(&parts) {
+            continue;
+        }
+        roots.insert(parts.join("/"));
+    }
+    // Drop nested roots: the parent mount already covers them.
+    let mut minimal: Vec<String> = Vec::new();
+    for root in roots {
+        if minimal.iter().any(|parent| root == *parent || root.starts_with(&format!("{parent}/"))) {
+            continue;
+        }
+        minimal.retain(|child| !child.starts_with(&format!("{root}/")));
+        minimal.push(root);
+    }
+    minimal.sort();
+    (minimal, deploy)
+}
+
+/// Copies files that cannot be overlaid into the game folder, keeping backups.
+pub fn deploy_files(game: &Path, files: &[LayerFile], backup_root: &Path) -> Result<Vec<DeployedFile>> {
+    let mut deployed = Vec::new();
+    for file in files {
+        let target = crate::util::join_rel(game, &file.target);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let backup = if target.is_file() {
+            let path = crate::util::join_rel(backup_root, &file.target);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&target, &path).with_context(|| format!("backup {}", target.display()))?;
+            Some(path.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        // Always copy: a hardlink would let the game write into the mod library.
+        fs::copy(&file.src, &target).with_context(|| format!("deploy {}", target.display()))?;
+        deployed.push(DeployedFile {
+            target: file.target.clone(),
+            backup,
+        });
+    }
+    Ok(deployed)
+}
+
+/// Removes deployed files and restores their backups.
+pub fn restore_deployed(game: &Path, deployed: &[DeployedFile]) {
+    for file in deployed {
+        let target = crate::util::join_rel(game, &file.target);
+        let _ = fs::remove_file(&target);
+        if let Some(backup) = &file.backup {
+            let backup = Path::new(backup);
+            if backup.is_file() {
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::copy(backup, &target);
+                let _ = fs::remove_file(backup);
+            }
+        }
+    }
 }
 
 /// Builds the merged lower layer.
@@ -267,6 +398,101 @@ mod tests {
     fn write(path: &Path, content: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn mount_roots_follow_the_plan() {
+        use crate::layout::TargetKind;
+        let plan = Plan {
+            files: vec![
+                crate::plan::PlannedFile {
+                    mod_id: "m".into(),
+                    src: PathBuf::from("/m/a"),
+                    logical: "a".into(),
+                    target: "Stalker2/Content/Paks/a.pak".into(),
+                    kind: TargetKind::Pak,
+                    size: 1,
+                    mtime: 1,
+                },
+                crate::plan::PlannedFile {
+                    mod_id: "m".into(),
+                    src: PathBuf::from("/m/b"),
+                    logical: "b".into(),
+                    target: "Engine/Config/Base.ini".into(),
+                    kind: TargetKind::GameFile,
+                    size: 1,
+                    mtime: 1,
+                },
+            ],
+            ..Plan::default()
+        };
+        assert_eq!(mount_roots(&plan), vec!["Engine".to_string(), "Stalker2".to_string()]);
+        let root_file = Plan {
+            files: vec![crate::plan::PlannedFile {
+                mod_id: "m".into(),
+                src: PathBuf::from("/m/c"),
+                logical: "c".into(),
+                target: "EULA.txt".into(),
+                kind: TargetKind::GameFile,
+                size: 1,
+                mtime: 1,
+            }],
+            ..Plan::default()
+        };
+        assert_eq!(mount_roots(&root_file), vec![String::new()]);
+    }
+
+    #[test]
+    fn plan_layout_keeps_the_executable_directory_real() {
+        use crate::layout::TargetKind;
+        let file = |target: &str| crate::plan::PlannedFile {
+            mod_id: "m".into(),
+            src: PathBuf::from("/mods/m/files/x"),
+            logical: "x".into(),
+            target: target.into(),
+            kind: TargetKind::Pak,
+            size: 1,
+            mtime: 1,
+        };
+        let plan = Plan {
+            files: vec![
+                file("Stalker2/Content/Paks/~mods/a.pak"),
+                file("Stalker2/Content/Paks/b.pak"),
+                file("Stalker2/Mods/Name/c.pak"),
+                file("Stalker2/Binaries/Win64/ue4ss/Mods/d.pak"),
+                file("Stalker2/Binaries/Win64/ue4ss/UE4SS.dll"),
+                file("Stalker2/Binaries/Win64/version.dll"),
+            ],
+            ..Plan::default()
+        };
+        let (mounts, deploy) = plan_layout(&plan, Some("Stalker2/Binaries/Win64"));
+        assert_eq!(
+            mounts,
+            vec![
+                "Stalker2/Binaries/Win64/ue4ss".to_string(),
+                "Stalker2/Content/Paks".to_string(),
+                "Stalker2/Mods/Name".to_string(),
+            ]
+        );
+        assert_eq!(deploy.len(), 1);
+        assert_eq!(deploy[0].target, "Stalker2/Binaries/Win64/version.dll");
+    }
+
+    #[test]
+    fn deployed_files_are_backed_up_and_restored() {
+        let root = temp("deploy");
+        let game = root.join("game");
+        let layer = root.join("layer");
+        let backup = root.join("backup");
+        let target = "Stalker2/Binaries/Win64/version.dll";
+        write(&game.join(target), "vanilla");
+        write(&layer.join(target), "modded");
+        let file = LayerFile { src: layer.join(target), target: target.into() };
+        let deployed = deploy_files(&game, std::slice::from_ref(&file), &backup).unwrap();
+        assert_eq!(fs::read_to_string(game.join(target)).unwrap(), "modded");
+        assert!(deployed[0].backup.is_some());
+        restore_deployed(&game, &deployed);
+        assert_eq!(fs::read_to_string(game.join(target)).unwrap(), "vanilla");
     }
 
     #[test]

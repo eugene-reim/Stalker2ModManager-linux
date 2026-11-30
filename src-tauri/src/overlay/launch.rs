@@ -131,6 +131,7 @@ pub fn exec_session() -> Result<()> {
             cwd,
             argv,
             env: Vec::new(),
+            mounts: session.mounts.clone(),
         };
         let status = crate::overlay::ns::execute(&spec)?;
         std::process::exit(status.code().unwrap_or(1));
@@ -328,6 +329,8 @@ mod tests {
             started_at: 1,
             origins: Default::default(),
             upper_before: Default::default(),
+            mounts: vec![],
+            deployed: vec![],
         };
         assert!(!session_active(&session, session.started_at + MAX_AGE.as_secs() + 1));
         assert!(session_active(&session, session.started_at + 10));

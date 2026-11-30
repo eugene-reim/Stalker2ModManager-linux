@@ -90,16 +90,35 @@ fn exec(spec: &ExecSpec) -> Result<()> {
         return Err(std::io::Error::last_os_error()).context("make mounts private");
     }
 
-    let lower = super::lowerdir_from_paths(&spec.layers, game)?;
-    let options = format!("lowerdir={lower},upperdir={},workdir={}", spec.upper, spec.work);
-    match mount_overlay(game, &options) {
-        Ok(()) => {}
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
-            // Filesystems without trusted xattrs need user xattrs in a userns.
-            mount_overlay(game, &format!("{options},userxattr"))
-                .with_context(|| format!("mount overlay over {}", game.display()))?;
+    let mut roots = spec.mounts.clone();
+    // Mount parents before children so nested roots stay visible.
+    roots.sort_by_key(|root| root.matches('/').count());
+    for root in &roots {
+        let target = if root.is_empty() { game.to_path_buf() } else { game.join(root) };
+        std::fs::create_dir_all(&target).with_context(|| format!("create overlay target {}", target.display()))?;
+        let upper = if root.is_empty() {
+            std::path::PathBuf::from(&spec.upper)
+        } else {
+            std::path::Path::new(&spec.upper).join(root)
+        };
+        let work = if root.is_empty() {
+            std::path::PathBuf::from(&spec.work)
+        } else {
+            std::path::Path::new(&spec.work).join(root)
+        };
+        std::fs::create_dir_all(&upper)?;
+        std::fs::create_dir_all(&work)?;
+        let lower = lowerdir_for(&spec.layers, game, root)?;
+        let options = format!("lowerdir={lower},upperdir={},workdir={}", upper.display(), work.display());
+        match mount_overlay(&target, &options) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                // Filesystems without trusted xattrs need user xattrs in a userns.
+                mount_overlay(&target, &format!("{options},userxattr"))
+                    .with_context(|| format!("mount overlay over {}", target.display()))?;
+            }
+            Err(error) => return Err(error).with_context(|| format!("mount overlay over {}", target.display())),
         }
-        Err(error) => return Err(error).with_context(|| format!("mount overlay over {}", game.display())),
     }
 
     // No setuid helpers from here on; capabilities are gone after exec anyway.
@@ -124,6 +143,30 @@ fn exec(spec: &ExecSpec) -> Result<()> {
         libc::execvp(program.as_ptr(), pointers.as_ptr());
     }
     Err(std::io::Error::last_os_error()).with_context(|| format!("exec {}", spec.argv[0]))
+}
+
+/// `lowerdir` for one game-relative root: existing layer subdirectories in
+/// priority order, then the real directory.
+fn lowerdir_for(layers: &[String], game: &Path, root: &str) -> Result<String> {
+    let mut dirs = Vec::new();
+    for layer in layers.iter().rev() {
+        let dir = if root.is_empty() {
+            std::path::PathBuf::from(layer)
+        } else {
+            std::path::Path::new(layer).join(root)
+        };
+        if dir.is_dir() {
+            dirs.push(dir.to_string_lossy().into_owned());
+        }
+    }
+    let real = if root.is_empty() { game.to_path_buf() } else { game.join(root) };
+    dirs.push(real.to_string_lossy().into_owned());
+    for dir in &dirs {
+        if dir.contains(':') || dir.contains(',') {
+            bail!("overlay path contains a reserved character (':' or ','): {dir}");
+        }
+    }
+    Ok(dirs.join(":"))
 }
 
 fn mount_overlay(target: &Path, options: &str) -> std::io::Result<()> {

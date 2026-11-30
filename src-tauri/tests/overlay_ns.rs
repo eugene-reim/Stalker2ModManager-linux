@@ -69,6 +69,7 @@ fn overlay_is_private_and_writes_go_to_upper() {
                 .into(),
         ],
         env: Vec::new(),
+        mounts: vec![String::new()],
     };
 
     let output = helper(&spec).output().unwrap();
@@ -120,6 +121,7 @@ fn overlays_of_separate_processes_are_isolated() {
                 format!("sleep 0.2; printf run-{index} > file.txt; sleep 0.2"),
             ],
             env: Vec::new(),
+            mounts: vec![String::new()],
         };
         let child = helper(&spec).spawn().unwrap();
         runs.push((index, upper, child));
@@ -155,6 +157,7 @@ fn session_exec_applies_the_overlay_and_passes_through_without_a_session() {
         "startedAt": 1,
         "origins": {},
         "upperBefore": [],
+        "mounts": [""],
     });
     fs::create_dir_all(data.join("overlay")).unwrap();
     fs::write(data.join("overlay/session.json"), serde_json::to_vec(&session).unwrap()).unwrap();
@@ -276,6 +279,7 @@ fn session_exec_uses_the_callers_working_directory_inside_the_overlay() {
         "startedAt": now,
         "origins": {},
         "upperBefore": [],
+        "mounts": [""],
     });
     fs::create_dir_all(data.join("overlay")).unwrap();
     fs::write(data.join("overlay/session.json"), serde_json::to_vec(&session).unwrap()).unwrap();
@@ -327,6 +331,7 @@ fn overlay_exec_applies_the_spec_environment() {
         cwd: game.to_string_lossy().into_owned(),
         argv: vec!["sh".into(), "-c".into(), "printf %s \"$S2MM_TEST_VAR\"".into()],
         env: vec![("S2MM_TEST_VAR".into(), "hello".into())],
+        mounts: vec![],
     };
     let output = helper(&spec).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -359,6 +364,7 @@ fn overlay_exec_strips_the_appimage_environment() {
             "echo \"PH=${PYTHONHOME-unset}\"; echo \"PATH=$PATH\"".into(),
         ],
         env: Vec::new(),
+        mounts: vec![],
     };
     let output = ns::command_with(Path::new(BIN), &spec)
         .unwrap()
@@ -370,5 +376,47 @@ fn overlay_exec_strips_the_appimage_environment() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("PH=unset"), "{text}");
     assert!(text.contains("PATH=/usr/bin:/bin"), "{text}");
+    assert!(remove_root(&root));
+}
+
+
+#[test]
+fn subdirectory_mounts_leave_the_game_root_real() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("subdir-mount");
+    let game = root.join("game");
+    let layer = root.join("mods/001-low");
+    let upper = root.join("overwrite");
+    let data = root.join("data");
+    write(&game.join("Stalker2/base.txt"), "base");
+    write(&game.join("DLC1/info.txt"), "dlc");
+    write(&layer.join("Stalker2/mod.txt"), "mod");
+    fs::create_dir_all(&upper).unwrap();
+    let work = make_work(&data, "subdir").unwrap();
+    let spec = ExecSpec {
+        game: game.to_string_lossy().into_owned(),
+        upper: upper.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: vec![layer.to_string_lossy().into_owned()],
+        cwd: game.to_string_lossy().into_owned(),
+        argv: vec![
+            "sh".into(),
+            "-c".into(),
+            "printf changed > Stalker2/base.txt; cat Stalker2/mod.txt Stalker2/base.txt DLC1/info.txt; printf new > Stalker2/new.txt".into(),
+        ],
+        env: Vec::new(),
+        mounts: vec!["Stalker2".into()],
+    };
+    let output = helper(&spec).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "modchangeddlc");
+    assert!(upper.join("Stalker2/new.txt").is_file(), "writes go to the root's upper layer");
+    assert_eq!(fs::read_to_string(upper.join("Stalker2/base.txt")).unwrap(), "changed");
+    assert!(!upper.join("DLC1").exists(), "the game root must not be overlaid");
+    assert_eq!(fs::read_to_string(game.join("Stalker2/base.txt")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(game.join("DLC1/info.txt")).unwrap(), "dlc");
     assert!(remove_root(&root));
 }

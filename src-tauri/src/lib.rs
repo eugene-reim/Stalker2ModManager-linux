@@ -781,6 +781,53 @@ fn overlay_ready(_c: &mut Core, _game: &GameInfo) -> Result<Option<LaunchKind>> 
     Ok(None)
 }
 
+/// Directory of the executable Lutris starts, relative to the game root.
+#[cfg(target_os = "linux")]
+fn overlay_exe_dir(game: &GameInfo) -> Option<String> {
+    let runtime = lutris::runtime_for_root(&game.root()).ok().flatten();
+    let exe = runtime
+        .as_ref()
+        .and_then(|runtime| runtime.exe.clone())
+        .or_else(|| game.exe.as_deref().map(PathBuf::from))?;
+    let dir = exe.parent()?;
+    let rel = dir.strip_prefix(game.root()).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Builds a session, deploys the files that cannot be overlaid and prepares
+/// the work directory.
+#[cfg(target_os = "linux")]
+fn new_overlay_session(
+    c: &Core,
+    game: &GameInfo,
+    plan: &plan::Plan,
+    layers: &[overlay::LayerInfo],
+    tag: &str,
+) -> Result<overlay::session::OverlaySession> {
+    let exe_dir = overlay_exe_dir(game);
+    let (mounts, deploy) = overlay::plan_layout(plan, exe_dir.as_deref());
+    let work = overlay::make_work(&c.paths.data, tag)?;
+    let backup = c.paths.backups.join("overlay").join(uuid::Uuid::new_v4().to_string());
+    let deployed = match overlay::deploy_files(Path::new(&game.path), &deploy, &backup) {
+        Ok(deployed) => deployed,
+        Err(error) => {
+            overlay::remove_work(&work);
+            return Err(error);
+        }
+    };
+    Ok(overlay::session::OverlaySession {
+        game: game.path.clone(),
+        upper: c.paths.overwrite.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+        started_at: now(),
+        origins: overlay::session::origins_from_plan(plan),
+        upper_before: overlay::session::upper_files(&c.paths.overwrite),
+        mounts,
+        deployed,
+    })
+}
+
 /// Prepares the farm, session and run lock for an overlay run. The real game
 /// folder is never modified; any leftover deployment from mode C is purged.
 #[cfg(target_os = "linux")]
@@ -800,19 +847,11 @@ fn begin_overlay_run(
         let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
         let layers = overlay::build_layers(&overlay::specs_from_plan(&plan, &c.db), &overlay::layers_root(&c.paths.data))?;
         overlay::reap_work(&c.paths.data, None);
-        let work = overlay::make_work(&c.paths.data, "run")?;
-        let session = overlay::session::OverlaySession {
-            game: game.path.clone(),
-            upper: c.paths.overwrite.to_string_lossy().into_owned(),
-            work: work.to_string_lossy().into_owned(),
-            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
-            started_at: now(),
-            origins: overlay::session::origins_from_plan(&plan),
-            upper_before: overlay::session::upper_files(&c.paths.overwrite),
-        };
+        let session = new_overlay_session(c, game, &plan, &layers, "run")?;
         staging.begin_overlay(Path::new(&game.path))?;
         if let Err(error) = session.save(&c.paths.data) {
-            let _ = overlay::remove_work(&work);
+            overlay::restore_deployed(Path::new(&game.path), &session.deployed);
+            let _ = overlay::remove_work(Path::new(&session.work));
             let _ = staging.finish_run(Path::new(&game.path));
             return Err(error);
         }
@@ -955,6 +994,7 @@ fn direct_spec(
         cwd: cwd.to_string_lossy().into_owned(),
         argv: vec![umu.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned()],
         env: env.into_iter().collect(),
+        mounts: session.mounts.clone(),
     })
 }
 
@@ -3877,24 +3917,16 @@ pub fn run_cli() -> Result<()> {
                     {
                         std::fs::create_dir_all(&core.paths.overwrite)?;
                         overlay::reap_work(&core.paths.data, None);
-                        let work = overlay::make_work(&core.paths.data, "cli")?;
+                        let session = new_overlay_session(&core, &game, &plan, &layers, "cli")?;
                         let spec = overlay::ExecSpec {
-                            game: game.path.clone(),
-                            upper: core.paths.overwrite.to_string_lossy().into_owned(),
-                            work: work.to_string_lossy().into_owned(),
-                            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+                            game: session.game.clone(),
+                            upper: session.upper.clone(),
+                            work: session.work.clone(),
+                            layers: session.layers.clone(),
                             cwd: game.path.clone(),
                             argv,
                             env: Vec::new(),
-                        };
-                        let session = overlay::session::OverlaySession {
-                            game: spec.game.clone(),
-                            upper: spec.upper.clone(),
-                            work: spec.work.clone(),
-                            layers: spec.layers.clone(),
-                            started_at: now(),
-                            origins: overlay::session::origins_from_plan(&plan),
-                            upper_before: overlay::session::upper_files(Path::new(&spec.upper)),
+                            mounts: session.mounts.clone(),
                         };
                         session.save(&core.paths.data)?;
                         println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
@@ -3914,23 +3946,27 @@ pub fn run_cli() -> Result<()> {
                     {
                         let runtime = lutris::runtime_for_root(&game.root())?
                             .ok_or_else(|| anyhow!("no Lutris runtime for this game"))?;
-                        let work = overlay::make_work(&core.paths.data, "cli")?;
-                        let session = overlay::session::OverlaySession {
-                            game: game.path.clone(),
-                            upper: core.paths.overwrite.to_string_lossy().into_owned(),
-                            work: work.to_string_lossy().into_owned(),
-                            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
-                            started_at: now(),
-                            origins: overlay::session::origins_from_plan(&plan),
-                            upper_before: overlay::session::upper_files(&core.paths.overwrite),
-                        };
-                        let spec = direct_spec(&session, &runtime, &game, &plan)?;
                         if dry_run {
+                            let exe_dir = overlay_exe_dir(&game);
+                            let (mounts, _) = overlay::plan_layout(&plan, exe_dir.as_deref());
+                            let session = overlay::session::OverlaySession {
+                                game: game.path.clone(),
+                                upper: core.paths.overwrite.to_string_lossy().into_owned(),
+                                work: String::new(),
+                                layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+                                started_at: now(),
+                                origins: overlay::session::origins_from_plan(&plan),
+                                upper_before: Default::default(),
+                                mounts,
+                                deployed: vec![],
+                            };
+                            let spec = direct_spec(&session, &runtime, &game, &plan)?;
                             println!("{}", serde_json::to_string_pretty(&spec)?);
-                            overlay::remove_work(&work);
                             return Ok(());
                         }
                         std::fs::create_dir_all(&core.paths.overwrite)?;
+                        let session = new_overlay_session(&core, &game, &plan, &layers, "cli")?;
+                        let spec = direct_spec(&session, &runtime, &game, &plan)?;
                         session.save(&core.paths.data)?;
                         println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
                         let status = overlay::ns::execute(&spec)?;
