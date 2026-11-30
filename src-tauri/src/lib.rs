@@ -860,6 +860,48 @@ fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
         .join(";")
 }
 
+/// First mount point above a path. Used for Proton's game drive: the overlay
+/// mounted over the game folder would otherwise become that mount point and
+/// make the game run from `S:` instead of `C:`, which breaks GOG DLC checks.
+#[cfg(target_os = "linux")]
+fn host_mount_point(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mut best: Option<PathBuf> = None;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let mount = PathBuf::from(unescape_mountinfo(fields[4]));
+        if path.starts_with(&mount) && best.as_ref().is_none_or(|current| mount.as_os_str().len() > current.as_os_str().len()) {
+            best = Some(mount);
+        }
+    }
+    best
+}
+
+/// `/proc/self/mountinfo` escapes spaces and a few other characters as octal.
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 3 < bytes.len() {
+            let octal = std::str::from_utf8(&bytes[index + 1..index + 4]).ok();
+            if let Some(code) = octal.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+                out.push(code);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(target_os = "linux")]
 fn direct_spec(
     session: &overlay::session::OverlaySession,
@@ -891,6 +933,12 @@ fn direct_spec(
     env.insert("WINEPREFIX".into(), runtime.prefix.to_string_lossy().into_owned());
     env.insert("GAMEID".into(), "umu-default".into());
     env.insert("WINEARCH".into(), "win64".into());
+    // Keep the host mount point first so Proton maps S: there and the game
+    // keeps running from C:. UMU appends the overlay mount after it.
+    if let Some(mount) = host_mount_point(cwd) {
+        env.insert("STEAM_COMPAT_LIBRARY_PATHS".into(), mount.to_string_lossy().into_owned());
+    }
+    env.insert("STEAM_COMPAT_INSTALL_PATH".into(), cwd.to_string_lossy().into_owned());
     env.insert("WINEDLLOVERRIDES".into(), format_dll_overrides(&overrides));
     env.insert("DXVK_LOG_LEVEL".into(), "error".into());
     env.insert("DXVK_ENABLE_NVAPI".into(), "1".into());
@@ -4158,6 +4206,16 @@ pub fn run() {
 #[cfg(test)]
 mod library_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_mount_point_is_an_existing_ancestor() {
+        let temp = std::env::temp_dir().join("s2mm-mount-point-test");
+        std::fs::create_dir_all(&temp).unwrap();
+        let mount = host_mount_point(&temp).expect("a mount point exists above /tmp");
+        assert!(temp.starts_with(&mount), "{} !in {}", temp.display(), mount.display());
+        assert_eq!(unescape_mountinfo(r"/mnt/data\040disk"), "/mnt/data disk");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

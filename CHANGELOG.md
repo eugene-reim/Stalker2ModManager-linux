@@ -36,6 +36,10 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- Direct overlay launches keep the game on drive `C:`. The overlay mount over
+  the game folder was picked up as Proton's game drive, so the game ran from
+  `S:` and GOG refused to load DLC saves. The launch now passes the host mount
+  point (`STEAM_COMPAT_LIBRARY_PATHS`) explicitly.
 - A second S2MM instance no longer panics when forwarding its arguments to the
   running instance fails; it exits quietly instead.
 - Stopping a running game now warns that a forced stop may make the game ask
