@@ -638,6 +638,9 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
         let manage_overrides_before = c.db.settings.manage_lutris_overrides;
         // The library is moved by `set_mod_library`, never by a generic settings save.
         settings.library_dir = c.db.settings.library_dir.clone();
+        // Keep the stored language inside the supported set so the selector and
+        // the backend cannot disagree for the rest of the session.
+        settings.language = crate::persistence::normalize_language_value(&settings.language);
         if settings.nxm_handler != c.db.settings.nxm_handler {
             let prev = nexus::set_protocol_handler(settings.nxm_handler, c.db.settings.nxm_previous.as_deref())?;
             settings.nxm_previous = if settings.nxm_handler { prev.or(c.db.settings.nxm_previous.clone()) } else { None };

@@ -66,9 +66,17 @@ fn decode_db(bytes: &[u8]) -> Result<Db> {
 /// A stored language that no longer exists (for example the removed German
 /// value) becomes English, so the settings selector never shows a blank entry.
 fn normalize_language(db: &mut Db) {
-    let lang = db.settings.language.trim().to_lowercase();
-    if lang != "auto" && lang != "en" && lang != "ru" {
-        db.settings.language = "en".into();
+    db.settings.language = normalize_language_value(&db.settings.language);
+}
+
+/// Canonicalizes a language setting to `auto`, `en` or `ru`; anything else
+/// becomes `en`. Shared by loading and saving so both ends agree.
+pub fn normalize_language_value(value: &str) -> String {
+    let lang = value.trim().to_lowercase();
+    if lang == "auto" || lang == "en" || lang == "ru" {
+        lang
+    } else {
+        "en".into()
     }
 }
 
@@ -214,6 +222,14 @@ mod tests {
         save(&dir, &db).unwrap();
         let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
         assert_eq!(restored.settings.language, "en");
+
+        // Values that must survive a load untouched, including odd casing.
+        for (stored, expected) in [("auto", "auto"), ("ru", "ru"), (" RU ", "ru"), ("En", "en")] {
+            db.settings.language = stored.into();
+            save(&dir, &db).unwrap();
+            let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
+            assert_eq!(restored.settings.language, expected, "stored {stored:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

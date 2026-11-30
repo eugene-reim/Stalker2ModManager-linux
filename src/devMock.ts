@@ -228,7 +228,7 @@ const state = (): AppState => ({
     checkUpdatesOnStart: true,
     libraryDir: null,
     firstRunDone: params.get("welcome") !== "1",
-    language: params.get("lang") ?? "auto",
+    language: ["en", "ru"].includes(params.get("lang") ?? "") ? params.get("lang")! : "auto",
     ...settingsOverride,
     protectEngineIni,
     overlayStaging: false,
