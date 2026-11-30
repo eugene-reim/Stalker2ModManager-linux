@@ -9,7 +9,7 @@
 //!
 //! The layer builder is pure file-system work and testable without a running
 //! game. The mount path in [`ns`] is only used when a spec carries mounts;
-//! `overlay run` passes none.
+//! `overlay run` passes no mounts and no environment.
 
 use crate::plan::{Plan, OVERWRITE_MOD_ID};
 use crate::util::slugify;
@@ -329,7 +329,7 @@ pub fn lowerdir_from_paths(layers: &[String], game: &Path) -> Result<String> {
     Ok(dirs.join(":"))
 }
 
-/// Creates a fresh per-run work directory. Only the mount path reads it.
+/// Creates a fresh per-run work directory. The VFS run never reads it.
 pub fn make_work(data: &Path, tag: &str) -> Result<PathBuf> {
     let root = work_root(data);
     fs::create_dir_all(&root)?;

@@ -492,7 +492,7 @@
   "settings.launch.manualId": "ID Lutris (вручную)",
   "settings.launch.method": "Способ запуска",
   "settings.launch.overlay": "Режим overlay (экспериментально)",
-  "settings.launch.overlayHint": "Linux, Lutris и Proton из конфигурации Lutris. Моды подключаются к запущенной игре через виртуальную файловую систему (VFS) процесса, а не копируются в папку игры; логи остаются в папке игры. Если в Lutris нет Proton, S2MM копирует моды в папку игры, как обычно.",
+  "settings.launch.overlayHint": "Linux, Lutris и Proton-раннер в конфигурации Lutris. Моды подключаются к запущенной игре через VFS — виртуальную файловую систему внутри процесса игры — а не копируются в папку игры; логи остаются в папке игры. Если в Lutris нет Proton-раннера, S2MM копирует моды в папку игры, как обычно.",
   "settings.launch.methodHint": "«Автоматически» запускает версии Steam через Steam, остальные — напрямую через EXE.",
   "settings.launch.noLutrisEntry": "Для этой игры не найдена запись Lutris. Выберите подходящую игру из списка.",
   "settings.launch.savedId": "Сохранённый ID: {id}",
