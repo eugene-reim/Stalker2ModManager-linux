@@ -58,7 +58,18 @@ fn decode_db(bytes: &[u8]) -> Result<Db> {
     if !value.is_object() || !value["mods"].is_array() || !value["profiles"].is_array() {
         bail!("Invalid state structure (expected an object with mods and profiles)");
     }
-    Ok(serde_json::from_value(value)?)
+    let mut db: Db = serde_json::from_value(value)?;
+    normalize_language(&mut db);
+    Ok(db)
+}
+
+/// A stored language that no longer exists (for example the removed German
+/// value) becomes English, so the settings selector never shows a blank entry.
+fn normalize_language(db: &mut Db) {
+    let lang = db.settings.language.trim().to_lowercase();
+    if lang != "auto" && lang != "en" && lang != "ru" {
+        db.settings.language = "en".into();
+    }
 }
 
 pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
@@ -192,6 +203,17 @@ mod tests {
         assert!(save(&dir, &db).is_err());
         let recovered: Db = crate::util::read_json(&dir.join("state.recovery.json")).unwrap();
         assert_eq!(recovered.settings.launch_args, "-saved-in-recovery");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removed_german_language_becomes_english() {
+        let dir = temp();
+        let mut db = Db::default();
+        db.settings.language = "de".into();
+        save(&dir, &db).unwrap();
+        let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
+        assert_eq!(restored.settings.language, "en");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

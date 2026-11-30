@@ -107,6 +107,6 @@ if (unused.length) {
   failed = true;
 }
 
-console.log(`legacy German keys still in use: ${legacy}`);
+console.log(`legacy undotted keys still in use: ${legacy}`);
 if (failed) process.exit(1);
 console.log(`i18n ok: ${keys.size} keys, ${locales.length} locales, ${unused.length} unused`);

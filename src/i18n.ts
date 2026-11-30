@@ -21,6 +21,9 @@ let current: Lang = "en";
 /** "auto" follows the system/browser language. */
 export function resolveLang(setting: string | null | undefined): Lang {
   if (setting === "en" || setting === "ru") return setting;
+  // A stored value from a removed language must land on English, not on the
+  // system language.
+  if (setting?.startsWith("de")) return "en";
   const sys = (navigator.languages?.[0] || navigator.language || "en").toLowerCase();
   if (sys.startsWith("ru")) return "ru";
   return "en";

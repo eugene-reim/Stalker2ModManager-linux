@@ -66,7 +66,7 @@ pub struct Settings {
     /// Keep Engine.ini read-only so the game does not overwrite the tweaks on exit.
     #[serde(default = "yes")]
     pub protect_engine_ini: bool,
-    /// "auto" (system language), "de" or "en".
+    /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
     /// Experimental: expose mods through a per-process VFS instead of copying

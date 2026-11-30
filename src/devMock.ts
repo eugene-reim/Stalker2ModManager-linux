@@ -1,6 +1,6 @@
 // Browser-only preview of the UI with fake backend data (`npm run dev` outside Tauri).
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
-// URL parameters: ?lang=en|de  ?welcome=1 (show the first-start dialog)
+// URL parameters: ?lang=en|ru  ?welcome=1 (show the first-start dialog)
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
