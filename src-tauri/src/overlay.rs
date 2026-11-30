@@ -57,6 +57,9 @@ pub struct ExecSpec {
     pub layers: Vec<String>,
     pub cwd: String,
     pub argv: Vec<String>,
+    /// Variables set in the child before `exec` (direct launches).
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
 }
 
 pub fn layers_root(data: &Path) -> PathBuf {

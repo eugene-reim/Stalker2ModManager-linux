@@ -685,6 +685,7 @@
   "shell.topbar.runGame": "Run game",
   "shell.topbar.stop": "Stop",
   "shell.topbar.stopConfirm": "Stop {label}? S2MM will terminate the process tree and restore the game folder.",
+  "shell.topbar.stopWarning": "Forced stops can make the game ask on the next start whether to load mods. Quit from the game menu when possible.",
   "shell.topbar.externalGame": "Stalker 2 was started outside S2MM. S2MM cannot stop it.",
   "shell.topbar.externalShort": "External game",
   "tools.runWhileBusy": "Stop the running game or tool first.",

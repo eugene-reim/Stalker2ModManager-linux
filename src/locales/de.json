@@ -685,6 +685,7 @@
   "shell.topbar.runGame": "Spiel starten",
   "shell.topbar.stop": "Beenden",
   "shell.topbar.stopConfirm": "{label} beenden? S2MM beendet den Prozessbaum und stellt den Spielordner wieder her.",
+  "shell.topbar.stopWarning": "Ein erzwungener Stopp kann dazu führen, dass das Spiel beim nächsten Start fragt, ob Mods geladen werden sollen. Beende es wenn möglich über das Spielmenü.",
   "shell.topbar.externalGame": "Stalker 2 wurde außerhalb von S2MM gestartet. S2MM kann es nicht beenden.",
   "shell.topbar.externalShort": "Externes Spiel",
   "tools.runWhileBusy": "Beende zuerst das laufende Spiel oder Tool.",

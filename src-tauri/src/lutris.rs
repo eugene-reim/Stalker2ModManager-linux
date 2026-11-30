@@ -259,6 +259,9 @@ struct GameConfig {
     exe: Option<String>,
     prefix: Option<String>,
     wine_version: Option<String>,
+    overrides: BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+    mangohud: bool,
 }
 
 /// Reads the top-level `game:` block of a Lutris game YAML. Installer/script
@@ -267,7 +270,10 @@ struct GameConfig {
 fn parse_game_config(text: &str) -> Option<GameConfig> {
     let mut config = GameConfig::default();
     let mut in_game = false;
+    let mut in_system = false;
     let mut in_wine = false;
+    let mut in_overrides = false;
+    let mut in_env = false;
     let mut setup = false;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -281,7 +287,10 @@ fn parse_game_config(text: &str) -> Option<GameConfig> {
                 setup = true;
             }
             in_game = trimmed == "game:";
+            in_system = trimmed == "system:";
             in_wine = trimmed == "wine:";
+            in_overrides = false;
+            in_env = false;
             continue;
         }
         if in_game {
@@ -291,7 +300,39 @@ fn parse_game_config(text: &str) -> Option<GameConfig> {
                 "prefix" if config.prefix.is_none() => config.prefix = yaml_value(value),
                 _ => {}
             }
+        } else if in_system {
+            if trimmed == "env:" {
+                in_env = true;
+                continue;
+            }
+            if in_env && indent > 2 {
+                if let Some((key, value)) = trimmed.split_once(':') {
+                    if let Some(value) = yaml_value(value) {
+                        config.env.insert(key.trim().to_string(), value);
+                    }
+                }
+                continue;
+            }
+            in_env = false;
+            if let Some((key, value)) = trimmed.split_once(':') {
+                if key.trim() == "mangohud" {
+                    config.mangohud = matches!(value.trim(), "true" | "yes" | "1");
+                }
+            }
         } else if in_wine {
+            if trimmed == "overrides:" {
+                in_overrides = true;
+                continue;
+            }
+            if in_overrides && indent > 2 {
+                if let Some((key, value)) = trimmed.split_once(':') {
+                    if let Some(value) = yaml_value(value) {
+                        config.overrides.insert(key.trim().to_string(), value);
+                    }
+                }
+                continue;
+            }
+            in_overrides = false;
             let Some((key, value)) = trimmed.split_once(':') else { continue };
             if key.trim() == "version" && config.wine_version.is_none() {
                 config.wine_version = yaml_value(value);
@@ -463,6 +504,16 @@ pub fn config_for_root(root: &Path) -> Option<PathBuf> {
 pub struct Runtime {
     pub prefix: PathBuf,
     pub wine: PathBuf,
+    /// The executable Lutris starts (not the game's own launcher stub).
+    pub exe: Option<PathBuf>,
+    /// Lutris runner directory (used as `PROTONPATH` by umu-run).
+    pub runner: Option<PathBuf>,
+    /// Lutris' umu-run launcher, when installed.
+    pub umu: Option<PathBuf>,
+    /// DLL overrides configured for this game in Lutris.
+    pub overrides: BTreeMap<String, String>,
+    /// Extra environment variables from `system.env`.
+    pub env: BTreeMap<String, String>,
 }
 
 #[cfg(not(windows))]
@@ -532,6 +583,8 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
             prefix.display()
         ));
     }
+    let runner = config.wine_version.as_deref().and_then(runner_dir);
+    let umu = runner.as_deref().and_then(runner_umu);
     let wine = config
         .wine_version
         .as_deref()
@@ -544,7 +597,37 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
                 "Wine-раннер из конфигурации Lutris не найден."
             ))
         })?;
-    Ok(Some(Runtime { prefix, wine }))
+    Ok(Some(Runtime {
+        prefix,
+        wine,
+        exe: resolve_exe(&config),
+        runner,
+        umu,
+        overrides: config.overrides,
+        env: config.env,
+    }))
+}
+
+/// The Lutris runner directory (for example `runners/wine/GE-Proton11`).
+#[cfg(not(windows))]
+fn runner_dir(version: &str) -> Option<PathBuf> {
+    let wine = runner_wine(version)?;
+    wine.ancestors()
+        .find(|path| path.parent().and_then(|parent| parent.file_name()).is_some_and(|name| name == "wine"))
+        .map(Path::to_path_buf)
+}
+
+/// Lutris' umu-run next to the selected runner.
+#[cfg(not(windows))]
+fn runner_umu(runner: &Path) -> Option<PathBuf> {
+    let lutris = runner.ancestors().find(|path| path.file_name().is_some_and(|name| name == "runners"))?.parent()?;
+    for relative in ["runtime/umu/umu-run", "runtime/umu/umu_run.py"] {
+        let path = lutris.join(relative);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -963,11 +1046,24 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
+    fn parses_overrides_env_and_runner_version() {
+        let text = "game:\n  exe: /games/STALKER2/Stalker2.exe\n  prefix: /games/prefix\nsystem:\n  env:\n    FOO: bar\n  mangohud: true\nwine:\n  overrides:\n    dwmapi: n,b\n    winmm: b\n  version: GE-Proton11-12\n";
+        let config = parse_game_config(text).unwrap();
+        assert_eq!(config.wine_version.as_deref(), Some("GE-Proton11-12"));
+        assert_eq!(config.overrides.get("dwmapi").map(String::as_str), Some("n,b"));
+        assert_eq!(config.overrides.get("winmm").map(String::as_str), Some("b"));
+        assert_eq!(config.env.get("FOO").map(String::as_str), Some("bar"));
+        assert!(config.mangohud);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn resolves_windows_exe_inside_prefix() {
         let config = GameConfig {
             exe: Some("C:/Games/STALKER2/Stalker2.exe".into()),
             prefix: Some("/prefix".into()),
             wine_version: None,
+            ..GameConfig::default()
         };
         assert_eq!(
             resolve_exe(&config).unwrap(),

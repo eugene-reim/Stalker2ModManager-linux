@@ -676,23 +676,47 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         app_core.stop_requested.store(false, Ordering::SeqCst);
         let overlay = overlay_ready(c, &g).unwrap_or_else(|error| {
             eprintln!("overlay: {error:#}; using deployment mode");
-            false
+            None
         });
         let result = (|| -> Result<StateView> {
-            if overlay {
-                begin_overlay_run(c, &g, &staging)?;
-            } else {
+            let launched = match overlay {
+                Some(kind) => {
+                    let (session, plan) = begin_overlay_run(c, &g, &staging, kind == LaunchKind::Lutris)?;
+                    match kind {
+                        LaunchKind::Direct => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
+                                    anyhow!(tr!(
+                                        "Lutris-Laufzeit nicht gefunden",
+                                        "Lutris runtime not found",
+                                        "Рантайм Lutris не найден"
+                                    ))
+                                })?;
+                                let spec = direct_spec(&session, &runtime, &g, &plan)?;
+                                overlay::ns::spawn(&spec)?;
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            bail!("overlay mode is only supported on Linux");
+                        }
+                        LaunchKind::Lutris => game::launch(&g, &c.db.settings)?,
+                    }
+                    true
+                }
+                None => false,
+            };
+            if !launched {
                 apply_impl(c)?;
                 if let Err(error) = staging.record_session(staging::state::RunKind::Game, None, None, None) {
                     let _ = staging.finish_run(Path::new(&g.path));
                     let _ = clear_deployment(c);
                     return Err(error);
                 }
-            }
-            if let Err(error) = game::launch(&g, &c.db.settings) {
-                let _ = staging.finish_run(Path::new(&g.path));
-                let _ = clear_deployment(c);
-                return Err(error);
+                if let Err(error) = game::launch(&g, &c.db.settings) {
+                    let _ = staging.finish_run(Path::new(&g.path));
+                    let _ = clear_deployment(c);
+                    return Err(error);
+                }
             }
             let state = c.state_view();
             spawn_game_watcher(app.clone(), app_core.clone(), PathBuf::from(&g.path), staging);
@@ -706,41 +730,67 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     .await
 }
 
-/// Overlay mode needs Linux, Lutris, unprivileged user namespaces and a free
-/// `system.prefix_command`. Anything else falls back to the deployment mode.
+/// How the overlay run exposes the mods to the game.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LaunchKind {
+    /// Start umu-run/Wine ourselves inside the namespace (no Lutris launch).
+    Direct,
+    /// Lutris launches the game through `system.prefix_command`.
+    Lutris,
+}
+
+/// Overlay mode needs Linux, unprivileged user namespaces and a usable Lutris
+/// runtime (direct umu/wine launch) or a free `system.prefix_command`.
 #[cfg(target_os = "linux")]
-fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<bool> {
+fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
-        return Ok(false);
+        return Ok(None);
     }
     if !overlay::ns::user_namespaces_available() {
         eprintln!("overlay: unprivileged user namespaces are unavailable; using deployment mode");
-        return Ok(false);
+        return Ok(None);
+    }
+    let runtime = match lutris::runtime_for_root(&game.root()) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("overlay: could not read the Lutris runtime: {error:#}");
+            None
+        }
+    };
+    if let Some(runtime) = &runtime {
+        if runtime.umu.is_some() && runtime.runner.is_some() {
+            return Ok(Some(LaunchKind::Direct));
+        }
     }
     let Some(config) = lutris::config_for_root(&game.root()) else {
         eprintln!("overlay: Lutris configuration not found; using deployment mode");
-        return Ok(false);
+        return Ok(None);
     };
     let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
     match overlay::launch::ensure_prefix_command(&config, &wrapper)? {
-        overlay::launch::PrefixStatus::Set | overlay::launch::PrefixStatus::Already => Ok(true),
+        overlay::launch::PrefixStatus::Set | overlay::launch::PrefixStatus::Already => Ok(Some(LaunchKind::Lutris)),
         overlay::launch::PrefixStatus::Conflict(existing) => {
             eprintln!("overlay: Lutris prefix_command is already “{existing}”; using deployment mode");
-            Ok(false)
+            Ok(None)
         }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn overlay_ready(_c: &mut Core, _game: &GameInfo) -> Result<bool> {
-    Ok(false)
+fn overlay_ready(_c: &mut Core, _game: &GameInfo) -> Result<Option<LaunchKind>> {
+    Ok(None)
 }
 
 /// Prepares the farm, session and run lock for an overlay run. The real game
 /// folder is never modified; any leftover deployment from mode C is purged.
 #[cfg(target_os = "linux")]
-fn begin_overlay_run(c: &mut Core, game: &GameInfo, staging: &staging::state::Staging) -> Result<()> {
-    let attempt = (|| -> Result<()> {
+fn begin_overlay_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    lutris_launch: bool,
+) -> Result<(overlay::session::OverlaySession, plan::Plan)> {
+    let attempt = (|| -> Result<(overlay::session::OverlaySession, plan::Plan)> {
         staging.recover_pending()?;
         if !c.deployment.files.is_empty() {
             deploy::purge(game, &c.deployment)?;
@@ -766,14 +816,16 @@ fn begin_overlay_run(c: &mut Core, game: &GameInfo, staging: &staging::state::St
             let _ = staging.finish_run(Path::new(&game.path));
             return Err(error);
         }
-        let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
-        if let Some(config) = lutris::config_for_root(&game.root()) {
-            if let Err(error) = overlay::launch::ensure_prefix_command(&config, &wrapper) {
-                eprintln!("overlay: could not set the Lutris prefix command: {error:#}");
+        if lutris_launch {
+            let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
+            if let Some(config) = lutris::config_for_root(&game.root()) {
+                if let Err(error) = overlay::launch::ensure_prefix_command(&config, &wrapper) {
+                    eprintln!("overlay: could not set the Lutris prefix command: {error:#}");
+                }
             }
         }
         staging.record_session(staging::state::RunKind::Game, None, None, None)?;
-        Ok(())
+        Ok((session, plan))
     })();
     if attempt.is_err() {
         let _ = overlay::session::OverlaySession::clear(&c.paths.data);
@@ -782,8 +834,80 @@ fn begin_overlay_run(c: &mut Core, game: &GameInfo, staging: &staging::state::St
 }
 
 #[cfg(not(target_os = "linux"))]
-fn begin_overlay_run(_c: &mut Core, _game: &GameInfo, _staging: &staging::state::Staging) -> Result<()> {
+fn begin_overlay_run(
+    _c: &mut Core,
+    _game: &GameInfo,
+    _staging: &staging::state::Staging,
+    _lutris_launch: bool,
+) -> Result<(overlay::session::OverlaySession, plan::Plan)> {
     bail!("overlay mode is only supported on Linux");
+}
+
+/// Environment for a direct umu/Proton launch, mirroring what Lutris sets.
+#[cfg(target_os = "linux")]
+fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, value) in overrides {
+        if value.is_empty() {
+            continue;
+        }
+        groups.entry(value.clone()).or_default().push(name.clone());
+    }
+    groups
+        .into_iter()
+        .map(|(value, names)| format!("{}={value}", names.join(",")))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+#[cfg(target_os = "linux")]
+fn direct_spec(
+    session: &overlay::session::OverlaySession,
+    runtime: &lutris::Runtime,
+    game: &GameInfo,
+    plan: &plan::Plan,
+) -> Result<overlay::ExecSpec> {
+    let exe = runtime
+        .exe
+        .as_deref()
+        .or_else(|| game.exe.as_deref().map(Path::new))
+        .ok_or_else(|| anyhow!(tr!("Keine Spiel-EXE gefunden", "No game executable found", "Исполняемый файл игры не найден")))?;
+    let runner = runtime
+        .runner
+        .as_deref()
+        .ok_or_else(|| anyhow!(tr!("Lutris-Runner nicht gefunden", "Lutris runner not found", "Раннер Lutris не найден")))?;
+    let umu = runtime
+        .umu
+        .as_deref()
+        .ok_or_else(|| anyhow!(tr!("umu-run nicht gefunden", "umu-run not found", "umu-run не найден")))?;
+    let cwd = Path::new(exe).parent().unwrap_or(Path::new(&session.game));
+
+    let mut overrides = runtime.overrides.clone();
+    for (name, value) in lutris_desired_overrides(game, plan) {
+        overrides.insert(name, value);
+    }
+    let mut env: BTreeMap<String, String> = runtime.env.clone();
+    env.insert("PROTONPATH".into(), runner.to_string_lossy().into_owned());
+    env.insert("WINEPREFIX".into(), runtime.prefix.to_string_lossy().into_owned());
+    env.insert("GAMEID".into(), "umu-default".into());
+    env.insert("WINEARCH".into(), "win64".into());
+    env.insert("WINEDLLOVERRIDES".into(), format_dll_overrides(&overrides));
+    env.insert("DXVK_LOG_LEVEL".into(), "error".into());
+    env.insert("DXVK_ENABLE_NVAPI".into(), "1".into());
+    env.insert("DXVK_NVAPIHACK".into(), "0".into());
+    env.insert("WINEESYNC".into(), "1".into());
+    env.insert("WINEFSYNC".into(), "1".into());
+    env.insert("WINEDEBUG".into(), "-all".into());
+
+    Ok(overlay::ExecSpec {
+        game: session.game.clone(),
+        upper: session.upper.clone(),
+        work: session.work.clone(),
+        layers: session.layers.clone(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        argv: vec![umu.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned()],
+        env: env.into_iter().collect(),
+    })
 }
 
 #[tauri::command]
@@ -3256,6 +3380,7 @@ fn cli_usage() {
            s2mm mod disable <mod-id>\n\
            s2mm overlay farm [--json]\n\
            s2mm overlay run -- <command> [args...]\n\
+           s2mm overlay launch [--dry-run]\n\
            s2mm overlay session [--json]\n\
            s2mm overlay finish [--json]\n\
          \n\
@@ -3712,6 +3837,7 @@ pub fn run_cli() -> Result<()> {
                             layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
                             cwd: game.path.clone(),
                             argv,
+                            env: Vec::new(),
                         };
                         let session = overlay::session::OverlaySession {
                             game: spec.game.clone(),
@@ -3726,6 +3852,41 @@ pub fn run_cli() -> Result<()> {
                         println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
                         let status = overlay::ns::execute(&spec)?;
                         println!("overlay session saved; run `s2mm overlay finish` to write configs back");
+                        if !status.success() {
+                            bail!("command exited with {status}");
+                        }
+                    }
+                }
+                "launch" => {
+                    // Builds the same direct umu/Proton spec the app uses for a Run.
+                    let dry_run = args.iter().any(|arg| arg == "--dry-run");
+                    #[cfg(not(target_os = "linux"))]
+                    bail!("overlay launch is only supported on Linux");
+                    #[cfg(target_os = "linux")]
+                    {
+                        let runtime = lutris::runtime_for_root(&game.root())?
+                            .ok_or_else(|| anyhow!("no Lutris runtime for this game"))?;
+                        let work = overlay::make_work(&core.paths.data, "cli")?;
+                        let session = overlay::session::OverlaySession {
+                            game: game.path.clone(),
+                            upper: core.paths.overwrite.to_string_lossy().into_owned(),
+                            work: work.to_string_lossy().into_owned(),
+                            layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
+                            started_at: now(),
+                            origins: overlay::session::origins_from_plan(&plan),
+                            upper_before: overlay::session::upper_files(&core.paths.overwrite),
+                        };
+                        let spec = direct_spec(&session, &runtime, &game, &plan)?;
+                        if dry_run {
+                            println!("{}", serde_json::to_string_pretty(&spec)?);
+                            overlay::remove_work(&work);
+                            return Ok(());
+                        }
+                        std::fs::create_dir_all(&core.paths.overwrite)?;
+                        session.save(&core.paths.data)?;
+                        println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                        let status = overlay::ns::execute(&spec)?;
+                        overlay::session::finish(&core.paths.data, &core.paths.overwrite)?;
                         if !status.success() {
                             bail!("command exited with {status}");
                         }
@@ -3756,7 +3917,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:  {}", report.removed);
                     });
                 }
-                _ => bail!("usage: s2mm overlay farm|run|session|finish"),
+                _ => bail!("usage: s2mm overlay farm|run|launch|session|finish"),
             }
         }
         _ => cli_usage(),
@@ -3782,7 +3943,7 @@ pub fn run() {
         }
         return;
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -3974,14 +4135,44 @@ pub fn run() {
             get_downloads,
             install_download,
             remove_download,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        ]);
+
+    let app = match builder.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(error) => {
+            let text = format!("{error:?}");
+            // Starting a second copy forwards its arguments over D-Bus. If the
+            // running instance cannot answer, the plugin fails; that is not a
+            // reason to panic in front of the user.
+            if text.contains("single-instance") {
+                eprintln!("S2MM is already running.");
+                return;
+            }
+            eprintln!("failed to start S2MM: {text}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|_, _| {});
 }
 
 #[cfg(test)]
 mod library_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dll_overrides_are_grouped_by_value() {
+        let overrides = BTreeMap::from([
+            ("dwmapi".to_string(), "n,b".to_string()),
+            ("version".to_string(), "n,b".to_string()),
+            ("winmm".to_string(), "b".to_string()),
+            ("ignored".to_string(), String::new()),
+        ]);
+        let text = format_dll_overrides(&overrides);
+        assert!(text.contains("dwmapi,version=n,b"), "{text}");
+        assert!(text.contains("winmm=b"), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+    }
 
     fn core_with_library(data: &Path) -> Core {
         Core {

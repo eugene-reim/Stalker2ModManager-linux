@@ -130,6 +130,7 @@ pub fn exec_session() -> Result<()> {
             layers: session.layers,
             cwd,
             argv,
+            env: Vec::new(),
         };
         let status = crate::overlay::ns::execute(&spec)?;
         std::process::exit(status.code().unwrap_or(1));
