@@ -28,16 +28,16 @@ fn yes() -> bool {
     true
 }
 
-/// Everything a Run needs, imported from one Lutris entry. After the import the
-/// manager never reads or writes the Lutris configuration again.
+/// Everything a Run needs, imported from one Lutris entry. The import only
+/// reads Lutris; the run path switches to this profile in 0.4.0-b PR2.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GameProfile {
     /// Game folder (`.../STALKER2`).
     pub root: String,
     pub prefix: String,
-    /// Runner directory that holds the `proton` script; empty for a plain Wine
-    /// runner, which this manager cannot launch.
+    /// Runner directory as Lutris configured it (a plain Wine runner also has
+    /// one); `proton_runner_ready` decides whether it can launch.
     pub runner: String,
     pub wine: String,
     /// Executable Lutris starts, as an absolute path inside the prefix.
