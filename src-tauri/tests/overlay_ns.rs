@@ -333,3 +333,42 @@ fn overlay_exec_applies_the_spec_environment() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "hello");
     assert!(remove_root(&root));
 }
+
+#[test]
+fn overlay_exec_strips_the_appimage_environment() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("spec-appimage-env");
+    let game = root.join("game");
+    fs::create_dir_all(&game).unwrap();
+    let upper = root.join("overwrite");
+    fs::create_dir_all(&upper).unwrap();
+    let data = root.join("data");
+    let work = make_work(&data, "env").unwrap();
+    let spec = ExecSpec {
+        game: game.to_string_lossy().into_owned(),
+        upper: upper.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: vec![],
+        cwd: game.to_string_lossy().into_owned(),
+        argv: vec![
+            "sh".into(),
+            "-c".into(),
+            "echo \"PH=${PYTHONHOME-unset}\"; echo \"PATH=$PATH\"".into(),
+        ],
+        env: Vec::new(),
+    };
+    let output = ns::command_with(Path::new(BIN), &spec)
+        .unwrap()
+        .env("PYTHONHOME", "/tmp/.mount_S2MM_test/usr")
+        .env("PATH", "/tmp/.mount_S2MM_test/usr/bin:/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("PH=unset"), "{text}");
+    assert!(text.contains("PATH=/usr/bin:/bin"), "{text}");
+    assert!(remove_root(&root));
+}

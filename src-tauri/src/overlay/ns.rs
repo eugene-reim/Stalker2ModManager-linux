@@ -107,6 +107,7 @@ fn exec(spec: &ExecSpec) -> Result<()> {
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
 
+    strip_appimage_environment();
     for (key, value) in &spec.env {
         std::env::set_var(key, value);
     }
@@ -143,6 +144,63 @@ fn mount_overlay(target: &Path, options: &str) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+/// The AppImage runtime leaks its own mount into `PYTHONHOME`, `PATH`,
+/// `LD_LIBRARY_PATH` and module paths. `umu-run` is Python and aborts on that,
+/// so drop everything that points into `/tmp/.mount_*` before exec.
+fn strip_appimage_environment() {
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "PYTHONHOME", "PYTHONPATH", "LD_PRELOAD"] {
+        std::env::remove_var(key);
+    }
+    for key in [
+        "GDK_PIXBUF_MODULE_FILE",
+        "GI_TYPELIB_PATH",
+        "GSETTINGS_SCHEMA_DIR",
+        "GTK_DATA_PREFIX",
+        "GTK_EXE_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GTK_PATH",
+        "GIO_MODULE_DIR",
+        "QT_PLUGIN_PATH",
+        "PERLLIB",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+    ] {
+        if std::env::var(key).is_ok_and(|value| value.contains("/tmp/.mount_")) {
+            std::env::remove_var(key);
+        }
+    }
+    for key in ["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS"] {
+        if let Ok(value) = std::env::var(key) {
+            match clean_path(&value) {
+                Some(cleaned) => std::env::set_var(key, cleaned),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+/// Drops empty and AppImage-mount entries from a colon-separated path list.
+fn clean_path(value: &str) -> Option<String> {
+    let kept: Vec<&str> = value
+        .split(':')
+        .filter(|part| !part.is_empty() && !part.contains("/tmp/.mount_"))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(":"))
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::clean_path;
+
+    #[test]
+    fn removes_appimage_entries_from_paths() {
+        let value = "/tmp/.mount_S2MM_x/usr/bin:/usr/bin:/bin:/tmp/.mount_S2MM_x/usr/lib:";
+        assert_eq!(clean_path(value).as_deref(), Some("/usr/bin:/bin"));
+        assert_eq!(clean_path("/tmp/.mount_S2MM_x/usr/bin"), None);
+        assert_eq!(clean_path("/usr/bin:/bin").as_deref(), Some("/usr/bin:/bin"));
     }
 }
 
