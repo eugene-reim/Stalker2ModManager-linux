@@ -58,7 +58,26 @@ fn decode_db(bytes: &[u8]) -> Result<Db> {
     if !value.is_object() || !value["mods"].is_array() || !value["profiles"].is_array() {
         bail!("Invalid state structure (expected an object with mods and profiles)");
     }
-    Ok(serde_json::from_value(value)?)
+    let mut db: Db = serde_json::from_value(value)?;
+    normalize_language(&mut db);
+    Ok(db)
+}
+
+/// Keeps the stored language canonical on load; see
+/// [`normalize_language_value`] for the accepted values.
+fn normalize_language(db: &mut Db) {
+    db.settings.language = normalize_language_value(&db.settings.language);
+}
+
+/// Canonicalizes a language setting to `auto`, `en` or `ru`; anything else
+/// becomes `en`. Shared by loading and saving so both ends agree.
+pub fn normalize_language_value(value: &str) -> String {
+    let lang = value.trim().to_lowercase();
+    if lang == "auto" || lang == "en" || lang == "ru" {
+        lang
+    } else {
+        "en".into()
+    }
 }
 
 pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
@@ -192,6 +211,25 @@ mod tests {
         assert!(save(&dir, &db).is_err());
         let recovered: Db = crate::util::read_json(&dir.join("state.recovery.json")).unwrap();
         assert_eq!(recovered.settings.launch_args, "-saved-in-recovery");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn language_setting_is_canonicalized_on_load() {
+        let dir = temp();
+        let mut db = Db::default();
+        db.settings.language = "de".into();
+        save(&dir, &db).unwrap();
+        let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
+        assert_eq!(restored.settings.language, "en");
+
+        // Values that must load as the canonical spelling, including odd casing.
+        for (stored, expected) in [("auto", "auto"), ("ru", "ru"), (" RU ", "ru"), ("En", "en")] {
+            db.settings.language = stored.into();
+            save(&dir, &db).unwrap();
+            let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
+            assert_eq!(restored.settings.language, expected, "stored {stored:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

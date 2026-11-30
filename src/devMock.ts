@@ -1,10 +1,14 @@
 // Browser-only preview of the UI with fake backend data (`npm run dev` outside Tauri).
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
-// URL parameters: ?lang=en|de  ?welcome=1 (show the first-start dialog)
+// URL parameters: ?lang=en|ru  ?welcome=1 (show the first-start dialog)
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
 const params = new URLSearchParams(location.search);
+// Mirrors `persistence::normalize_language_value`: unknown values become English,
+// so `?lang=de` reproduces the production result instead of the system language.
+const langParam = (params.get("lang") ?? "").trim().toLowerCase();
+const mockLanguage = ["auto", "en", "ru"].includes(langParam) ? langParam : "en";
 let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
@@ -228,7 +232,7 @@ const state = (): AppState => ({
     checkUpdatesOnStart: true,
     libraryDir: null,
     firstRunDone: params.get("welcome") !== "1",
-    language: params.get("lang") ?? "auto",
+    language: mockLanguage,
     ...settingsOverride,
     protectEngineIni,
     overlayStaging: false,

@@ -15,8 +15,14 @@ pub enum Lang {
 static LANGUAGE: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
 pub fn set(lang: &str) {
-    let value = if lang.to_lowercase().starts_with("ru") { Lang::Ru } else { Lang::En };
-    LANGUAGE.store(value as u8, Ordering::Relaxed);
+    LANGUAGE.store(lang_for(lang) as u8, Ordering::Relaxed);
+}
+
+/// Maps a stored setting to a language. Anything that is not Russian resolves
+/// to English, including the removed German value a stored state may still
+/// carry.
+fn lang_for(lang: &str) -> Lang {
+    if lang.to_lowercase().starts_with("ru") { Lang::Ru } else { Lang::En }
 }
 
 pub fn current() -> Lang {
@@ -50,4 +56,20 @@ macro_rules! tr {
             $crate::i18n::Lang::En => format!($en, $($args)+),
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_or_unknown_language_falls_back_to_english() {
+        assert_eq!(lang_for("de"), Lang::En);
+        assert_eq!(lang_for("de-DE"), Lang::En);
+        assert_eq!(lang_for("en"), Lang::En);
+        assert_eq!(lang_for(""), Lang::En);
+        assert_eq!(lang_for("auto"), Lang::En);
+        assert_eq!(lang_for("ru"), Lang::Ru);
+        assert_eq!(lang_for("ru-RU"), Lang::Ru);
+    }
 }
