@@ -69,8 +69,8 @@ pub struct Settings {
     /// "auto" (system language), "de" or "en".
     #[serde(default = "auto_language")]
     pub language: String,
-    /// Experimental: mount mods as a per-process overlay instead of copying
-    /// them into the game folder (Linux, Lutris, unprivileged user namespaces).
+    /// Experimental: expose mods through a per-process VFS instead of copying
+    /// them into the game folder (Linux, Lutris with a Proton runtime).
     #[serde(default)]
     pub overlay_staging: bool,
 }

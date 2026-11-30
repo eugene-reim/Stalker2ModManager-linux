@@ -735,8 +735,8 @@ enum LaunchKind {
     Direct,
 }
 
-/// Overlay mode needs Linux, unprivileged user namespaces and a usable Lutris
-/// runtime (direct umu/wine launch) or a free `system.prefix_command`.
+/// Overlay mode needs Linux, a Proton runtime from the Lutris configuration and
+/// an existing game prefix.
 #[cfg(target_os = "linux")]
 fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {

@@ -1,12 +1,14 @@
-//! P3.1: a per-process overlay over the game folder.
+//! A per-process overlay over the game folder.
 //!
-//! Enabled mods become ordered hardlink farms (lower layers), Overwrite is the
-//! writable upper layer and the real game folder is the bottom layer. A private
-//! user + mount namespace mounts the union over the game path, so the running
-//! game sees the merged files while the real folder stays untouched.
+//! Enabled mods become one hardlink farm (the layer), Overwrite is the writable
+//! upper layer and the real game folder is the bottom layer. The `LD_PRELOAD`
+//! shim in [`vfs`] resolves every path below the game root as
+//! Overwrite > layer > real game folder, so the running game sees the merged
+//! files while the real folder stays untouched. Writes copy up into Overwrite,
+//! deletes become whiteouts and `*.log`/`*.dmp` pass through.
 //!
-//! The layer builder is pure file-system work and testable without namespaces.
-//! The mount and exec live in [`ns`] and are Linux-only.
+//! The layer builder is pure file-system work and testable without a running
+//! game. The legacy namespace runner in [`ns`] still serves `overlay run`.
 
 use crate::plan::{Plan, OVERWRITE_MOD_ID};
 use crate::util::slugify;
@@ -326,7 +328,7 @@ pub fn lowerdir_from_paths(layers: &[String], game: &Path) -> Result<String> {
     Ok(dirs.join(":"))
 }
 
-/// Creates a fresh work directory; overlayfs requires an empty one.
+/// Creates a fresh per-run work directory.
 pub fn make_work(data: &Path, tag: &str) -> Result<PathBuf> {
     let root = work_root(data);
     fs::create_dir_all(&root)?;
