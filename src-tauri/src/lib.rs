@@ -737,6 +737,15 @@ enum LaunchKind {
 
 /// Overlay mode needs Linux, a Proton runtime from the Lutris configuration and
 /// an existing game prefix.
+///
+/// The `proton` script is checked here, before anything is purged: a plain Wine
+/// runner must fall back to deployment instead of failing after the previous
+/// deployment has already been removed.
+#[cfg(target_os = "linux")]
+fn proton_runner_ready(runner: Option<&Path>, prefix: &Path) -> bool {
+    runner.is_some_and(|runner| runner.join("proton").is_file()) && prefix.is_dir()
+}
+
 #[cfg(target_os = "linux")]
 fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
@@ -750,7 +759,7 @@ fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
         }
     };
     if let Some(runtime) = &runtime {
-        if runtime.runner.is_some() && Path::new(&runtime.prefix).is_dir() {
+        if proton_runner_ready(runtime.runner.as_deref(), Path::new(&runtime.prefix)) {
             // A wrapper from the old overlayfs mode would make plain Lutris
             // launches depend on S2MM. The VFS starts Proton directly.
             if let Some(config) = lutris::config_for_root(&game.root()) {
@@ -784,8 +793,8 @@ fn overlay_exe_dir(game: &GameInfo) -> Option<String> {
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
-/// Builds a session, deploys the files that cannot be overlaid and prepares
-/// the work directory.
+/// Builds the session (layers, Overwrite as upper, empty mounts) and a fresh
+/// per-run work directory. The real game folder is never modified.
 #[cfg(target_os = "linux")]
 fn new_overlay_session(
     c: &Core,
@@ -4216,6 +4225,37 @@ mod library_tests {
         assert!(text.contains("dwmapi,version=n,b"), "{text}");
         assert!(text.contains("winmm=b"), "{text}");
         assert!(!text.contains("ignored"), "{text}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn overlay_needs_a_proton_script_and_a_prefix() {
+        let dir = std::env::temp_dir().join(format!("s2mm-proton-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = dir.join("runner");
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+
+        assert!(!proton_runner_ready(None, &prefix), "no runner configured");
+        assert!(
+            !proton_runner_ready(Some(&runner), &prefix),
+            "a plain Wine runner has no proton script"
+        );
+
+        std::fs::create_dir_all(&runner).unwrap();
+        assert!(
+            !proton_runner_ready(Some(&runner), &prefix),
+            "a proton directory is not a script"
+        );
+
+        std::fs::write(runner.join("proton"), b"#!/bin/sh\n").unwrap();
+        assert!(proton_runner_ready(Some(&runner), &prefix));
+        assert!(
+            !proton_runner_ready(Some(&runner), &dir.join("missing-prefix")),
+            "an overlay run needs the Lutris prefix"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn core_with_library(data: &Path) -> Core {
