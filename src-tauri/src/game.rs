@@ -523,7 +523,6 @@ pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         bail!(tr!(
-            "Prozessgruppe {pid} konnte nicht beendet werden.",
             "Process group {pid} could not be terminated.",
             "Группу процессов {pid} не удалось завершить.",
             pid = pid
@@ -554,7 +553,6 @@ pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     bail!(tr!(
-        "Prozess {pid} konnte nicht beendet werden.",
         "Process {pid} could not be terminated.",
         "Процесс {pid} не удалось завершить.",
         pid = pid
@@ -571,7 +569,6 @@ pub fn stop_process_tree(pid: u32, _group: bool) -> Result<()> {
         Ok(())
     } else {
         bail!(tr!(
-            "Prozess {pid} konnte nicht beendet werden.",
             "Process {pid} could not be terminated.",
             "Процесс {pid} не удалось завершить.",
             pid = pid
@@ -596,7 +593,6 @@ pub fn stop_running() -> Result<()> {
     if !running_pids().is_empty() {
         return Err(first_error.unwrap_or_else(|| {
             anyhow!(tr!(
-                "Stalker 2 läuft noch und konnte nicht beendet werden.",
                 "Stalker 2 is still running and could not be stopped.",
                 "Stalker 2 всё ещё работает, и его не удалось остановить."
             ))
@@ -617,11 +613,10 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
         LaunchMethod::Direct => false,
         LaunchMethod::Lutris => {
             if cfg!(windows) {
-                bail!(tr!("Lutris ist nur unter Linux verfügbar.", "Lutris is only available on Linux.", "Lutris доступен только в Linux."));
+                bail!(tr!("Lutris is only available on Linux.", "Lutris доступен только в Linux."));
             }
             let id = settings.lutris_id.ok_or_else(|| {
                 anyhow!(tr!(
-                    "Kein Lutris-Spiel ausgewählt. Wähle es in den Einstellungen unter „Spielstart“.",
                     "No Lutris game selected. Choose one in Settings under “Launch”.", "Игра Lutris не выбрана. Выберите её в настройках в разделе «Запуск»."
                 ))
             })?;
@@ -637,7 +632,7 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
         return open_url(&url);
     }
     let Some(exe) = &game.exe else {
-        bail!(tr!("Keine Spiel-EXE gefunden. Bitte Startmethode „Steam“ wählen oder den Spielordner prüfen.", "No game executable found. Choose the “Steam” launch method or check the game folder.", "Исполняемый файл игры не найден. Выберите способ запуска «Steam» или проверьте папку игры."));
+        bail!(tr!("No game executable found. Choose the “Steam” launch method or check the game folder.", "Исполняемый файл игры не найден. Выберите способ запуска «Steam» или проверьте папку игры."));
     };
     let mut cmd = std::process::Command::new(exe);
     cmd.current_dir(Path::new(exe).parent().unwrap_or(Path::new(".")));

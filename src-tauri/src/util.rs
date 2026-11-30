@@ -141,8 +141,8 @@ pub fn read_json<T: DeserializeOwned + Default>(p: &Path) -> Result<T> {
     if !p.exists() {
         return Ok(T::default());
     }
-    let data = std::fs::read(p).with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", p.display()))?;
-    serde_json::from_slice(&data).with_context(|| tr!("{} ist beschädigt", "{} is damaged", "{} повреждён", p.display()))
+    let data = std::fs::read(p).with_context(|| tr!("Reading {}", "Чтение {}", p.display()))?;
+    serde_json::from_slice(&data).with_context(|| tr!("{} is damaged", "{} повреждён", p.display()))
 }
 
 /// Atomic JSON write. Flush the unique temporary file before replacement and tolerate
@@ -194,11 +194,11 @@ pub fn write_bytes(p: &Path, bytes: &[u8]) -> Result<()> {
                 }
                 // Some file systems (exFAT/FAT32, network drives) cannot replace via rename.
                 Err(e) if matches!(e.raw_os_error(), Some(1 | 17 | 50)) => {
-                    std::fs::copy(&tmp, p).with_context(|| tr!("{} schreiben", "Writing {}", "Запись {}", p.display()))?;
+                    std::fs::copy(&tmp, p).with_context(|| tr!("Writing {}", "Запись {}", p.display()))?;
                     let _ = std::fs::remove_file(&tmp);
                     return Ok(());
                 }
-                Err(e) => return Err(e).with_context(|| tr!("{} schreiben", "Writing {}", "Запись {}", p.display())),
+                Err(e) => return Err(e).with_context(|| tr!("Writing {}", "Запись {}", p.display())),
             }
         }
         unreachable!()

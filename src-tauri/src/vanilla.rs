@@ -130,7 +130,7 @@ fn reset_engine_ini(dir: &Path, q: &mut Quarantine, label: &str) -> Result<bool>
     }
     q.used = true;
     crate::tweaks::set_readonly(&ini, false)?;
-    std::fs::write(&ini, out.join("\r\n") + "\r\n").context(tr!("Engine.ini zurücksetzen", "Resetting Engine.ini", "Сброс Engine.ini"))?;
+    std::fs::write(&ini, out.join("\r\n") + "\r\n").context(tr!("Resetting Engine.ini", "Сброс Engine.ini"))?;
     Ok(true)
 }
 
@@ -158,7 +158,7 @@ pub fn restore(
     config: &[PathBuf],
 ) -> Result<VanillaReport> {
     if !cfg!(test) && crate::game::is_running() {
-        anyhow::bail!(tr!("Stalker 2 läuft gerade. Bitte das Spiel schließen und erneut versuchen.", "Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
+        anyhow::bail!(tr!("Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
     }
     let mut report = VanillaReport::default();
     report.removed_deployed = crate::deploy::purge(game, deployment)?;
@@ -167,13 +167,13 @@ pub fn restore(
     let mut q = Quarantine { dir: quarantine_root.join(stamp), used: false };
     if opts.ue4ss {
         for rel in ue4ss_paths(game) {
-            q.take(&game.abs(&rel), &rel).with_context(|| tr!("{rel} verschieben", "Moving {rel}", "Перемещение {rel}", rel = rel))?;
+            q.take(&game.abs(&rel), &rel).with_context(|| tr!("Moving {rel}", "Перемещение {rel}", rel = rel))?;
             report.moved.push(rel);
         }
     }
     if opts.foreign_mods {
         for rel in foreign_mod_paths(game) {
-            q.take(&game.abs(&rel), &rel).with_context(|| tr!("{rel} verschieben", "Moving {rel}", "Перемещение {rel}", rel = rel))?;
+            q.take(&game.abs(&rel), &rel).with_context(|| tr!("Moving {rel}", "Перемещение {rel}", rel = rel))?;
             report.moved.push(rel);
         }
     }

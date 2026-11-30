@@ -114,7 +114,7 @@ pub fn parse(xml_path: &Path) -> Result<Fomod> {
         &text,
         roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() },
     )
-    .context(tr!("FOMOD ModuleConfig.xml ist ungültig", "FOMOD ModuleConfig.xml is invalid", "FOMOD ModuleConfig.xml недействителен"))?;
+    .context(tr!("FOMOD ModuleConfig.xml is invalid", "FOMOD ModuleConfig.xml недействителен"))?;
     let root = doc.root_element();
 
     let mut layout = ModLayout { fomod: true, ..Default::default() };

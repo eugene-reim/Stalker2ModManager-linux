@@ -79,7 +79,7 @@ pub fn write(dir: &Path, changes: &BTreeMap<String, Option<String>>, protect: bo
     let ini = engine_ini(dir);
     let backup = dir.join(BACKUP);
     if ini.exists() && !backup.exists() {
-        std::fs::copy(&ini, &backup).context(tr!("Sicherung von Engine.ini anlegen", "Backing up Engine.ini", "Резервное копирование Engine.ini"))?;
+        std::fs::copy(&ini, &backup).context(tr!("Backing up Engine.ini", "Резервное копирование Engine.ini"))?;
     }
     let mut lines = read_lines(&ini);
     let (start, mut end) = match section_bounds(&lines) {
@@ -115,7 +115,7 @@ pub fn write(dir: &Path, changes: &BTreeMap<String, Option<String>>, protect: bo
         }
     }
     set_readonly(&ini, false)?;
-    std::fs::write(&ini, lines.join("\r\n") + "\r\n").context(tr!("Engine.ini schreiben", "Writing Engine.ini", "Запись Engine.ini"))?;
+    std::fs::write(&ini, lines.join("\r\n") + "\r\n").context(tr!("Writing Engine.ini", "Запись Engine.ini"))?;
     set_readonly(&ini, protect)?;
     Ok(())
 }
@@ -133,9 +133,9 @@ pub fn set_readonly(p: &Path, ro: bool) -> Result<()> {
 pub fn export(dir: &Path, dest: &Path) -> Result<()> {
     let ini = engine_ini(dir);
     if !ini.exists() {
-        anyhow::bail!(tr!("Engine.ini existiert noch nicht", "Engine.ini does not exist yet", "Engine.ini ещё не существует"));
+        anyhow::bail!(tr!("Engine.ini does not exist yet", "Engine.ini ещё не существует"));
     }
-    std::fs::copy(&ini, dest).context(tr!("Engine.ini exportieren", "Exporting Engine.ini", "Экспорт Engine.ini"))?;
+    std::fs::copy(&ini, dest).context(tr!("Exporting Engine.ini", "Экспорт Engine.ini"))?;
     Ok(())
 }
 
@@ -164,13 +164,13 @@ pub fn import(dir: &Path, src: &Path, replace: bool, protect: bool) -> Result<us
     let incoming = read_lines(src);
     let entries = parse_ini(&incoming);
     if entries.is_empty() {
-        anyhow::bail!(tr!("Die Datei enthält keine ini-Einträge", "The file contains no ini entries", "Файл не содержит записей ini"));
+        anyhow::bail!(tr!("The file contains no ini entries", "Файл не содержит записей ini"));
     }
     std::fs::create_dir_all(dir)?;
     let ini = engine_ini(dir);
     let backup = dir.join(BACKUP);
     if ini.exists() && !backup.exists() {
-        std::fs::copy(&ini, &backup).context(tr!("Sicherung von Engine.ini anlegen", "Backing up Engine.ini", "Резервное копирование Engine.ini"))?;
+        std::fs::copy(&ini, &backup).context(tr!("Backing up Engine.ini", "Резервное копирование Engine.ini"))?;
     }
     set_readonly(&ini, false)?;
     if replace {
@@ -218,7 +218,7 @@ pub fn import(dir: &Path, src: &Path, replace: bool, protect: bool) -> Result<us
 pub fn restore(dir: &Path) -> Result<()> {
     let backup = dir.join(BACKUP);
     if !backup.exists() {
-        anyhow::bail!(tr!("Keine Sicherung vorhanden", "No backup available", "Резервная копия отсутствует"));
+        anyhow::bail!(tr!("No backup available", "Резервная копия отсутствует"));
     }
     let ini = engine_ini(dir);
     set_readonly(&ini, false)?;

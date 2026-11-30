@@ -62,10 +62,10 @@ fn ensure_ue4ss_enabled(files: &Path) {
 /// given the mod is replaced in place (update) and its option choices are carried over.
 pub fn stage(mods_root: &Path, src: &Path, meta: InstallMeta, existing: Option<&ModEntry>) -> Result<ModEntry> {
     if !src.exists() {
-        bail!(tr!("{} existiert nicht", "{} does not exist", "{} не существует", src.display()));
+        bail!(tr!("{} does not exist", "{} не существует", src.display()));
     }
     if !archive::is_supported(src) {
-        bail!(tr!("{}: Format wird nicht unterstützt (erlaubt: zip, 7z, rar, pak/utoc/ucas, dll/asi, Ordner)", "{}: unsupported format (allowed: zip, 7z, rar, pak/utoc/ucas, dll/asi, folders)", "{}: неподдерживаемый формат (допустимы: zip, 7z, rar, pak/utoc/ucas, dll/asi, папки)", src.display()));
+        bail!(tr!("{}: unsupported format (allowed: zip, 7z, rar, pak/utoc/ucas, dll/asi, folders)", "{}: неподдерживаемый формат (допустимы: zip, 7z, rar, pak/utoc/ucas, dll/asi, папки)", src.display()));
     }
     let id = existing.map(|e| e.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let tmp = mods_root.join(format!("{id}.new"));
@@ -79,7 +79,7 @@ pub fn stage(mods_root: &Path, src: &Path, meta: InstallMeta, existing: Option<&
     }
     if walkdir::WalkDir::new(&files).into_iter().flatten().all(|e| !e.file_type().is_file()) {
         let _ = std::fs::remove_dir_all(&tmp);
-        bail!(tr!("{} enthält keine Dateien", "{} contains no files", "{} не содержит файлов", src.display()));
+        bail!(tr!("{} contains no files", "{} не содержит файлов", src.display()));
     }
     ensure_ue4ss_enabled(&files);
 
@@ -159,7 +159,7 @@ pub fn stage(mods_root: &Path, src: &Path, meta: InstallMeta, existing: Option<&
         if old.exists() {
             std::fs::remove_dir_all(&old)?;
         }
-        crate::util::move_path(&final_dir, &old).context(tr!("Alte Mod-Version verschieben (Dateien in Benutzung?)", "Moving the old mod version (files in use?)", "Перемещение старой версии мода (файлы используются?)"))?;
+        crate::util::move_path(&final_dir, &old).context(tr!("Moving the old mod version (files in use?)", "Перемещение старой версии мода (файлы используются?)"))?;
         crate::util::move_path(&tmp, &final_dir)?;
         let _ = std::fs::remove_dir_all(&old);
     } else {

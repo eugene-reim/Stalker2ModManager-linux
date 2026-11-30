@@ -23,37 +23,37 @@ pub fn is_supported(path: &Path) -> bool {
 pub fn unpack(src: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     if src.is_dir() {
-        let name = src.file_name().context(tr!("Ungültiger Ordner", "Invalid folder", "Недопустимая папка"))?;
+        let name = src.file_name().context(tr!("Invalid folder", "Недопустимая папка"))?;
         return copy_dir(src, &dest.join(name));
     }
     let ext = ext_lower(&src.to_string_lossy());
     match ext.as_str() {
         "zip" => {
             let file = std::fs::File::open(src)?;
-            let mut zip = zip::ZipArchive::new(file).context(tr!("ZIP-Archiv ist beschädigt", "ZIP archive is damaged", "ZIP-архив повреждён"))?;
-            zip.extract(dest).context(tr!("ZIP entpacken", "Extracting ZIP", "Распаковка ZIP"))?;
+            let mut zip = zip::ZipArchive::new(file).context(tr!("ZIP archive is damaged", "ZIP-архив повреждён"))?;
+            zip.extract(dest).context(tr!("Extracting ZIP", "Распаковка ZIP"))?;
         }
         "7z" => {
-            sevenz_rust2::decompress_file(src, dest).map_err(|e| anyhow::anyhow!(tr!("7z entpacken: {e}", "Extracting 7z: {e}", "Распаковка 7z: {e}", e = e)))?;
+            sevenz_rust2::decompress_file(src, dest).map_err(|e| anyhow::anyhow!(tr!("Extracting 7z: {e}", "Распаковка 7z: {e}", e = e)))?;
         }
         "rar" => {
             let mut archive = unrar::Archive::new(src)
                 .open_for_processing()
-                .map_err(|e| anyhow::anyhow!(tr!("RAR öffnen: {e}", "Opening RAR: {e}", "Открытие RAR: {e}", e = e)))?;
-            while let Some(header) = archive.read_header().map_err(|e| anyhow::anyhow!(tr!("RAR lesen: {e}", "Reading RAR: {e}", "Чтение RAR: {e}", e = e)))? {
+                .map_err(|e| anyhow::anyhow!(tr!("Opening RAR: {e}", "Открытие RAR: {e}", e = e)))?;
+            while let Some(header) = archive.read_header().map_err(|e| anyhow::anyhow!(tr!("Reading RAR: {e}", "Чтение RAR: {e}", e = e)))? {
                 archive = if header.entry().is_file() {
                     header
                         .extract_with_base(dest)
-                        .map_err(|e| anyhow::anyhow!(tr!("RAR entpacken: {e}", "Extracting RAR: {e}", "Распаковка RAR: {e}", e = e)))?
+                        .map_err(|e| anyhow::anyhow!(tr!("Extracting RAR: {e}", "Распаковка RAR: {e}", e = e)))?
                 } else {
-                    header.skip().map_err(|e| anyhow::anyhow!(tr!("RAR lesen: {e}", "Reading RAR: {e}", "Чтение RAR: {e}", e = e)))?
+                    header.skip().map_err(|e| anyhow::anyhow!(tr!("Reading RAR: {e}", "Чтение RAR: {e}", e = e)))?
                 };
             }
         }
         e if PAK_EXTS.contains(&e) => {
             // A loose pak: bring its IoStore siblings (same stem) along.
-            let stem = src.file_stem().context(tr!("Ungültiger Dateiname", "Invalid file name", "Недопустимое имя файла"))?.to_string_lossy().to_lowercase();
-            let dir = src.parent().context(tr!("Ungültiger Pfad", "Invalid path", "Недопустимый путь"))?;
+            let stem = src.file_stem().context(tr!("Invalid file name", "Недопустимое имя файла"))?.to_string_lossy().to_lowercase();
+            let dir = src.parent().context(tr!("Invalid path", "Недопустимый путь"))?;
             for entry in std::fs::read_dir(dir)?.flatten() {
                 let p = entry.path();
                 let pe = ext_lower(&p.to_string_lossy());
@@ -66,7 +66,7 @@ pub fn unpack(src: &Path, dest: &Path) -> Result<()> {
         "dll" | "asi" => {
             std::fs::copy(src, dest.join(src.file_name().unwrap()))?;
         }
-        _ => bail!(tr!("Nicht unterstütztes Dateiformat: .{ext}", "Unsupported file format: .{ext}", "Неподдерживаемый формат файла: .{ext}", ext = ext)),
+        _ => bail!(tr!("Unsupported file format: .{ext}", "Неподдерживаемый формат файла: .{ext}", ext = ext)),
     }
     normalize_entry_names(dest)?;
     Ok(())
@@ -122,7 +122,7 @@ fn normalize_entry_names(dest: &Path) -> Result<()> {
                 }
             }
         } else {
-            std::fs::rename(&path, &target).with_context(|| tr!("Archivpfad umbenennen", "Renaming archive path", "Переименование пути архива"))?;
+            std::fs::rename(&path, &target).with_context(|| tr!("Renaming archive path", "Переименование пути архива"))?;
         }
     }
     Ok(())

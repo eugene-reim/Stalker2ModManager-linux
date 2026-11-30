@@ -22,7 +22,7 @@ impl<'a> Cur<'a> {
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.p + n > self.b.len() {
-            bail!(tr!("Index abgeschnitten", "Index truncated", "Индекс обрезан"));
+            bail!(tr!("Index truncated", "Индекс обрезан"));
         }
         let s = &self.b[self.p..self.p + n];
         self.p += n;
@@ -74,14 +74,14 @@ fn clean_mount(mount: &str) -> String {
 }
 
 pub fn list_pak(path: &Path) -> Result<Vec<String>> {
-    let mut f = File::open(path).with_context(|| tr!("{} öffnen", "Opening {}", "Открытие {}", path.display()))?;
+    let mut f = File::open(path).with_context(|| tr!("Opening {}", "Открытие {}", path.display()))?;
     let size = f.metadata()?.len();
     let tail_len = size.min(512) as usize;
     let tail = read_at(&mut f, size - tail_len as u64, tail_len)?;
     let pos = tail
         .windows(4)
         .rposition(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) == PAK_MAGIC)
-        .context(tr!("Keine gültige .pak-Datei", "Not a valid .pak file", "Недопустимый файл .pak"))?;
+        .context(tr!("Not a valid .pak file", "Недопустимый файл .pak"))?;
     let mut c = Cur::new(&tail[pos..]);
     c.u32()?;
     let version = c.u32()?;
@@ -89,7 +89,7 @@ pub fn list_pak(path: &Path) -> Result<Vec<String>> {
     let index_size = c.u64()?;
     let encrypted = pos > 0 && tail[pos - 1] == 1;
     if encrypted {
-        bail!(tr!("Pak-Index ist verschlüsselt", "The pak index is encrypted", "Индекс pak зашифрован"));
+        bail!(tr!("The pak index is encrypted", "Индекс pak зашифрован"));
     }
     if version < 10 {
         return list_pak_legacy(&mut f, version, index_offset, index_size);
@@ -155,9 +155,9 @@ fn list_pak_legacy(f: &mut File, version: u32, offset: u64, size: u64) -> Result
 }
 
 pub fn list_utoc(path: &Path) -> Result<Vec<String>> {
-    let data = std::fs::read(path).with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| tr!("Reading {}", "Чтение {}", path.display()))?;
     if data.len() < 144 || &data[..16] != b"-==--==--==--==-" {
-        bail!(tr!("Keine gültige .utoc-Datei", "Not a valid .utoc file", "Недопустимый файл .utoc"));
+        bail!(tr!("Not a valid .utoc file", "Недопустимый файл .utoc"));
     }
     let version = data[16];
     let mut c = Cur::new(&data[20..]);
@@ -180,7 +180,7 @@ pub fn list_utoc(path: &Path) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     if flags & ENCRYPTED != 0 {
-        bail!(tr!("IoStore-Container ist verschlüsselt", "The IoStore container is encrypted", "Контейнер IoStore зашифрован"));
+        bail!(tr!("The IoStore container is encrypted", "Контейнер IoStore зашифрован"));
     }
 
     let mut p = header_size + entry_count * 12 + entry_count * 10;
@@ -197,7 +197,7 @@ pub fn list_utoc(path: &Path) -> Result<Vec<String>> {
     }
     let end = p + dir_index_size;
     if end > data.len() {
-        bail!(tr!("IoStore-Verzeichnisindex abgeschnitten", "IoStore directory index truncated", "Индекс каталога IoStore обрезан"));
+        bail!(tr!("IoStore directory index truncated", "Индекс каталога IoStore обрезан"));
     }
     let mut c = Cur::new(&data[p..end]);
     let mount = clean_mount(&c.fstring()?);
@@ -225,7 +225,7 @@ pub fn list_utoc(path: &Path) -> Result<Vec<String>> {
     while let Some((d, prefix)) = stack.pop() {
         guard += 1;
         if guard > dirs.len() + 1 {
-            bail!(tr!("IoStore-Verzeichnisindex fehlerhaft", "IoStore directory index is corrupt", "Индекс каталога IoStore повреждён"));
+            bail!(tr!("IoStore directory index is corrupt", "Индекс каталога IoStore повреждён"));
         }
         let Some(&(dname, first_child, _next, first_file)) = dirs.get(d as usize) else {
             continue;

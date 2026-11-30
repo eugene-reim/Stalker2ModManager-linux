@@ -94,18 +94,18 @@ pub fn list_in(dir: &Path) -> Vec<SaveFileInfo> {
 }
 
 pub fn load(path: &Path) -> Result<Value> {
-    let bytes = std::fs::read(path).with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| tr!("Reading {}", "Чтение {}", path.display()))?;
     let save = uesave::SaveReader::new()
         .error_to_raw(true)
         .read(std::io::Cursor::new(&bytes))
-        .map_err(|e| anyhow!(tr!("SaveGame nicht lesbar: {e}", "Cannot read SaveGame: {e}", "Не удалось прочитать SaveGame: {e}", e = e)))?;
+        .map_err(|e| anyhow!(tr!("Cannot read SaveGame: {e}", "Не удалось прочитать SaveGame: {e}", e = e)))?;
     Ok(serde_json::to_value(&save)?)
 }
 
 pub fn write(path: &Path, json: &Value) -> Result<()> {
-    let save: uesave::Save = serde_json::from_value(json.clone()).context(tr!("SaveGame-Daten ungültig", "Invalid SaveGame data", "Недопустимые данные SaveGame"))?;
+    let save: uesave::Save = serde_json::from_value(json.clone()).context(tr!("Invalid SaveGame data", "Недопустимые данные SaveGame"))?;
     let mut out = Vec::new();
-    save.write(&mut out).map_err(|e| anyhow!(tr!("SaveGame schreiben: {e}", "Writing SaveGame: {e}", "Запись SaveGame: {e}", e = e)))?;
+    save.write(&mut out).map_err(|e| anyhow!(tr!("Writing SaveGame: {e}", "Запись SaveGame: {e}", e = e)))?;
     let backup = path.with_extension("sav.s2mm-backup");
     if path.exists() && !backup.exists() {
         std::fs::copy(path, &backup)?;
@@ -119,14 +119,14 @@ pub fn write(path: &Path, json: &Value) -> Result<()> {
 pub fn apply_edits(path: &Path, edits: &[Edit]) -> Result<()> {
     let mut json = load(path)?;
     for e in edits {
-        let slot = json.pointer_mut(&e.pointer).ok_or_else(|| anyhow!(tr!("Eintrag {} nicht gefunden", "Entry {} not found", "Запись {} не найдена", e.pointer)))?;
+        let slot = json.pointer_mut(&e.pointer).ok_or_else(|| anyhow!(tr!("Entry {} not found", "Запись {} не найдена", e.pointer)))?;
         // Keep the JSON type so the schema still matches.
         let ok = matches!(
             (&*slot, &e.value),
             (Value::Bool(_), Value::Bool(_)) | (Value::String(_), Value::String(_)) | (Value::Number(_), Value::Number(_))
         );
         if !ok {
-            bail!(tr!("Typ von {} darf nicht geändert werden", "The type of {} cannot be changed", "Тип {} нельзя изменить", e.pointer));
+            bail!(tr!("The type of {} cannot be changed", "Тип {} нельзя изменить", e.pointer));
         }
         if slot.is_i64() || slot.is_u64() {
             let n = e.value.as_f64().unwrap_or(0.0).round();
@@ -190,7 +190,7 @@ fn walk(v: &Value, pointer: &str, path: &mut Vec<String>, out: &mut Vec<Leaf>) {
                     if clean_name(k).eq_ignore_ascii_case("KeyName") {
                         out.push(Leaf {
                             pointer: format!("{pointer}/{}", escape(k)),
-                            label: path.last().cloned().unwrap_or_else(|| tr!("Taste", "Key", "Клавиша")),
+                            label: path.last().cloned().unwrap_or_else(|| tr!("Key", "Клавиша")),
                             path: path[..path.len().saturating_sub(1)].to_vec(),
                             kind: "key".into(),
                             value: Value::String(s.clone()),
@@ -245,7 +245,7 @@ pub fn view(json: &Value) -> SaveView {
 pub fn restore_backup(path: &Path) -> Result<()> {
     let backup = path.with_extension("sav.s2mm-backup");
     if !backup.exists() {
-        bail!(tr!("Keine Sicherung vorhanden", "No backup available", "Резервная копия отсутствует"));
+        bail!(tr!("No backup available", "Резервная копия отсутствует"));
     }
     std::fs::copy(&backup, path)?;
     std::fs::remove_file(&backup)?;

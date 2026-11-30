@@ -4,7 +4,7 @@
 
 # S2MM — Stalker 2 Mod Manager
 
-Linux · English, German & Russian · AppImage & source
+Linux · English & Russian · AppImage & source
 
 [Repository](https://github.com/eugene-reim/Stalker2ModManager-linux) · [Releases](https://github.com/eugene-reim/Stalker2ModManager-linux/releases) · [Report an issue](https://github.com/eugene-reim/Stalker2ModManager-linux/issues) · [MIT License](LICENSE)
 

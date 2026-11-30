@@ -139,7 +139,7 @@ pub fn snapshot(root: &Path, options: &SnapshotOptions) -> Result<Snapshot> {
         !options.is_ignored(entry.path(), &rel, entry.file_type().is_dir())
     });
     for entry in walker {
-        let entry = entry.with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", root.display()))?;
+        let entry = entry.with_context(|| tr!("Reading {}", "Чтение {}", root.display()))?;
         if !entry.file_type().is_file() {
             continue;
         }
