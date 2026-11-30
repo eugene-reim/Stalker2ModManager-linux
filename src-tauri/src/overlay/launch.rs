@@ -239,6 +239,52 @@ pub fn ensure_prefix_command(config: &Path, wrapper: &Path) -> Result<PrefixStat
     Ok(status)
 }
 
+/// Removes S2MM's own wrapper from `system.prefix_command`.
+///
+/// Older S2MM versions routed Lutris launches through the wrapper. The VFS
+/// launches Proton directly, so a leftover wrapper would make normal Lutris
+/// launches depend on S2MM. Only S2MM's exact wrapper is removed; any other
+/// user command is left alone.
+pub fn clear_prefix_command(config: &Path, wrapper: &Path) -> Result<bool> {
+    let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(system) = lines.iter().position(|line| line.trim_end() == "system:") else {
+        return Ok(false);
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(system + 1)
+        .find(|(_, line)| !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t'))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len());
+    let Some(index) = (system + 1..end).find(|&index| lines[index].trim_start().starts_with("prefix_command:")) else {
+        return Ok(false);
+    };
+    let current = lines[index]
+        .split_once(':')
+        .map(|(_, value)| value.trim().trim_matches(['\'', '"']))
+        .unwrap_or("");
+    if current != wrapper.to_string_lossy() {
+        return Ok(false);
+    }
+    let mut output: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .filter(|(line, _)| *line != index)
+        .map(|(_, line)| line.to_string())
+        .collect();
+    let backup = PathBuf::from(format!("{}.s2mm-backup", config.display()));
+    if !backup.exists() {
+        fs::copy(config, &backup).with_context(|| format!("backup {}", config.display()))?;
+    }
+    let mut result = output.join("\n");
+    result.push('\n');
+    fs::write(config, result).with_context(|| format!("write {}", config.display()))?;
+    output.clear();
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +326,26 @@ mod tests {
         let status = ensure_prefix_command(&config, &dir.join("run")).unwrap();
         assert_eq!(status, PrefixStatus::Conflict("gamemoderun".into()));
         assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    }
+
+    #[test]
+    fn clears_only_its_own_prefix_command() {
+        let dir = temp("clear-prefix");
+        let config = dir.join("game.yml");
+        let wrapper = dir.join("run");
+        let with_wrapper = CONFIG.replace(
+            "  env: {}\n",
+            &format!("  env: {{}}\n  prefix_command: '{}'\n", wrapper.display()),
+        );
+        fs::write(&config, &with_wrapper).unwrap();
+        assert!(clear_prefix_command(&config, &wrapper).unwrap());
+        assert!(!fs::read_to_string(&config).unwrap().contains("prefix_command"));
+        assert!(!clear_prefix_command(&config, &wrapper).unwrap());
+
+        let other = CONFIG.replace("  env: {}\n", "  env: {}\n  prefix_command: gamemoderun\n");
+        fs::write(&config, &other).unwrap();
+        assert!(!clear_prefix_command(&config, &wrapper).unwrap());
+        assert_eq!(fs::read_to_string(&config).unwrap(), other);
     }
 
     #[test]
@@ -331,6 +397,7 @@ mod tests {
             upper_before: Default::default(),
             mounts: vec![],
             deployed: vec![],
+            vfs: false,
         };
         assert!(!session_active(&session, session.started_at + MAX_AGE.as_secs() + 1));
         assert!(session_active(&session, session.started_at + 10));

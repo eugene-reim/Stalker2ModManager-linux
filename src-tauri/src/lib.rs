@@ -681,26 +681,22 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let result = (|| -> Result<StateView> {
             let launched = match overlay {
                 Some(kind) => {
-                    let (session, plan) = begin_overlay_run(c, &g, &staging, kind == LaunchKind::Lutris)?;
-                    match kind {
-                        LaunchKind::Direct => {
-                            #[cfg(target_os = "linux")]
-                            {
-                                let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
-                                    anyhow!(tr!(
-                                        "Lutris-Laufzeit nicht gefunden",
-                                        "Lutris runtime not found",
-                                        "Рантайм Lutris не найден"
-                                    ))
-                                })?;
-                                let spec = direct_spec(&session, &runtime, &g, &plan)?;
-                                overlay::ns::spawn(&spec)?;
-                            }
-                            #[cfg(not(target_os = "linux"))]
-                            bail!("overlay mode is only supported on Linux");
-                        }
-                        LaunchKind::Lutris => game::launch(&g, &c.db.settings)?,
+                    let (session, plan) = begin_overlay_run(c, &g, &staging)?;
+                    let _ = kind;
+                    #[cfg(target_os = "linux")]
+                    {
+                        let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
+                            anyhow!(tr!(
+                                "Lutris-Laufzeit nicht gefunden",
+                                "Lutris runtime not found",
+                                "Рантайм Lutris не найден"
+                            ))
+                        })?;
+                        let spec = direct_spec(&c.paths.data, &session, &runtime, &g, &plan)?;
+                        overlay::ns::spawn(&spec)?;
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    bail!("overlay mode is only supported on Linux");
                     true
                 }
                 None => false,
@@ -733,10 +729,8 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
 /// How the overlay run exposes the mods to the game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LaunchKind {
-    /// Start umu-run/Wine ourselves inside the namespace (no Lutris launch).
+    /// Start Proton ourselves with the LD_PRELOAD VFS (no Lutris launch).
     Direct,
-    /// Lutris launches the game through `system.prefix_command`.
-    Lutris,
 }
 
 /// Overlay mode needs Linux, unprivileged user namespaces and a usable Lutris
@@ -744,10 +738,6 @@ enum LaunchKind {
 #[cfg(target_os = "linux")]
 fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
-        return Ok(None);
-    }
-    if !overlay::ns::user_namespaces_available() {
-        eprintln!("overlay: unprivileged user namespaces are unavailable; using deployment mode");
         return Ok(None);
     }
     let runtime = match lutris::runtime_for_root(&game.root()) {
@@ -758,22 +748,20 @@ fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
         }
     };
     if let Some(runtime) = &runtime {
-        if runtime.umu.is_some() && runtime.runner.is_some() {
+        if runtime.runner.is_some() && Path::new(&runtime.prefix).is_dir() {
+            // A wrapper from the old overlayfs mode would make plain Lutris
+            // launches depend on S2MM. The VFS starts Proton directly.
+            if let Some(config) = lutris::config_for_root(&game.root()) {
+                let wrapper = overlay::launch::wrapper_path(&c.paths.data);
+                if let Err(error) = overlay::launch::clear_prefix_command(&config, &wrapper) {
+                    eprintln!("overlay: could not clear the old Lutris wrapper: {error:#}");
+                }
+            }
             return Ok(Some(LaunchKind::Direct));
         }
     }
-    let Some(config) = lutris::config_for_root(&game.root()) else {
-        eprintln!("overlay: Lutris configuration not found; using deployment mode");
-        return Ok(None);
-    };
-    let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
-    match overlay::launch::ensure_prefix_command(&config, &wrapper)? {
-        overlay::launch::PrefixStatus::Set | overlay::launch::PrefixStatus::Already => Ok(Some(LaunchKind::Lutris)),
-        overlay::launch::PrefixStatus::Conflict(existing) => {
-            eprintln!("overlay: Lutris prefix_command is already “{existing}”; using deployment mode");
-            Ok(None)
-        }
-    }
+    eprintln!("overlay: Proton runtime not found; using deployment mode");
+    Ok(None)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -804,17 +792,7 @@ fn new_overlay_session(
     layers: &[overlay::LayerInfo],
     tag: &str,
 ) -> Result<overlay::session::OverlaySession> {
-    let exe_dir = overlay_exe_dir(game);
-    let (mounts, deploy) = overlay::plan_layout(plan, exe_dir.as_deref());
     let work = overlay::make_work(&c.paths.data, tag)?;
-    let backup = c.paths.backups.join("overlay").join(uuid::Uuid::new_v4().to_string());
-    let deployed = match overlay::deploy_files(Path::new(&game.path), &deploy, &backup) {
-        Ok(deployed) => deployed,
-        Err(error) => {
-            overlay::remove_work(&work);
-            return Err(error);
-        }
-    };
     Ok(overlay::session::OverlaySession {
         game: game.path.clone(),
         upper: c.paths.overwrite.to_string_lossy().into_owned(),
@@ -823,8 +801,9 @@ fn new_overlay_session(
         started_at: now(),
         origins: overlay::session::origins_from_plan(plan),
         upper_before: overlay::session::upper_files(&c.paths.overwrite),
-        mounts,
-        deployed,
+        mounts: Vec::new(),
+        deployed: Vec::new(),
+        vfs: true,
     })
 }
 
@@ -835,7 +814,6 @@ fn begin_overlay_run(
     c: &mut Core,
     game: &GameInfo,
     staging: &staging::state::Staging,
-    lutris_launch: bool,
 ) -> Result<(overlay::session::OverlaySession, plan::Plan)> {
     let attempt = (|| -> Result<(overlay::session::OverlaySession, plan::Plan)> {
         staging.recover_pending()?;
@@ -854,14 +832,6 @@ fn begin_overlay_run(
             let _ = overlay::remove_work(Path::new(&session.work));
             let _ = staging.finish_run(Path::new(&game.path));
             return Err(error);
-        }
-        if lutris_launch {
-            let wrapper = overlay::launch::write_wrapper(&c.paths.data)?;
-            if let Some(config) = lutris::config_for_root(&game.root()) {
-                if let Err(error) = overlay::launch::ensure_prefix_command(&config, &wrapper) {
-                    eprintln!("overlay: could not set the Lutris prefix command: {error:#}");
-                }
-            }
         }
         staging.record_session(staging::state::RunKind::Game, None, None, None)?;
         Ok((session, plan))
@@ -899,50 +869,9 @@ fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
         .join(";")
 }
 
-/// First mount point above a path. Used for Proton's game drive: the overlay
-/// mounted over the game folder would otherwise become that mount point and
-/// make the game run from `S:` instead of `C:`, which breaks GOG DLC checks.
-#[cfg(target_os = "linux")]
-fn host_mount_point(path: &Path) -> Option<PathBuf> {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let mut best: Option<PathBuf> = None;
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        if fields.len() < 5 {
-            continue;
-        }
-        let mount = PathBuf::from(unescape_mountinfo(fields[4]));
-        if path.starts_with(&mount) && best.as_ref().is_none_or(|current| mount.as_os_str().len() > current.as_os_str().len()) {
-            best = Some(mount);
-        }
-    }
-    best
-}
-
-/// `/proc/self/mountinfo` escapes spaces and a few other characters as octal.
-#[cfg(target_os = "linux")]
-fn unescape_mountinfo(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' && index + 3 < bytes.len() {
-            let octal = std::str::from_utf8(&bytes[index + 1..index + 4]).ok();
-            if let Some(code) = octal.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
-                out.push(code);
-                index += 4;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(target_os = "linux")]
 fn direct_spec(
+    data: &Path,
     session: &overlay::session::OverlaySession,
     runtime: &lutris::Runtime,
     game: &GameInfo,
@@ -957,10 +886,25 @@ fn direct_spec(
         .runner
         .as_deref()
         .ok_or_else(|| anyhow!(tr!("Lutris-Runner nicht gefunden", "Lutris runner not found", "Раннер Lutris не найден")))?;
-    let umu = runtime
-        .umu
-        .as_deref()
-        .ok_or_else(|| anyhow!(tr!("umu-run nicht gefunden", "umu-run not found", "umu-run не найден")))?;
+    let prefix = Path::new(&runtime.prefix);
+    let proton = Path::new(runner).join("proton");
+    if !proton.is_file() {
+        bail!(
+            "{}",
+            tr!(
+                "Proton in der Lutris-Laufzeit nicht gefunden",
+                "Proton not found in the Lutris runtime",
+                "Proton не найден в рантайме Lutris"
+            )
+        );
+    }
+    let layer = session
+        .layers
+        .first()
+        .ok_or_else(|| anyhow!("overlay: the mod layer is empty"))?;
+    let shim = overlay::vfs::ensure_shim(data)?;
+    let steam_client = data.join("overlay").join("steamclient");
+    std::fs::create_dir_all(&steam_client)?;
     let cwd = Path::new(exe).parent().unwrap_or(Path::new(&session.game));
 
     let mut overrides = runtime.overrides.clone();
@@ -968,16 +912,13 @@ fn direct_spec(
         overrides.insert(name, value);
     }
     let mut env: BTreeMap<String, String> = runtime.env.clone();
-    env.insert("PROTONPATH".into(), runner.to_string_lossy().into_owned());
-    env.insert("WINEPREFIX".into(), runtime.prefix.to_string_lossy().into_owned());
-    env.insert("GAMEID".into(), "umu-default".into());
-    env.insert("WINEARCH".into(), "win64".into());
-    // Keep the host mount point first so Proton maps S: there and the game
-    // keeps running from C:. UMU appends the overlay mount after it.
-    if let Some(mount) = host_mount_point(cwd) {
-        env.insert("STEAM_COMPAT_LIBRARY_PATHS".into(), mount.to_string_lossy().into_owned());
-    }
-    env.insert("STEAM_COMPAT_INSTALL_PATH".into(), cwd.to_string_lossy().into_owned());
+    env.remove("WINEPREFIX");
+    env.insert("STEAM_COMPAT_DATA_PATH".into(), prefix.to_string_lossy().into_owned());
+    env.insert(
+        "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+        steam_client.to_string_lossy().into_owned(),
+    );
+    env.insert("STEAM_COMPAT_INSTALL_PATH".into(), session.game.clone());
     env.insert("WINEDLLOVERRIDES".into(), format_dll_overrides(&overrides));
     env.insert("DXVK_LOG_LEVEL".into(), "error".into());
     env.insert("DXVK_ENABLE_NVAPI".into(), "1".into());
@@ -985,6 +926,18 @@ fn direct_spec(
     env.insert("WINEESYNC".into(), "1".into());
     env.insert("WINEFSYNC".into(), "1".into());
     env.insert("WINEDEBUG".into(), "-all".into());
+    // MO2-style VFS: no mounts, no copies. The shim resolves every path below
+    // the game root through Overwrite > mod layer > real folder.
+    env.insert("LD_PRELOAD".into(), shim.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_ROOT".into(), session.game.clone());
+    env.insert("S2MM_VFS_UPPER".into(), session.upper.clone());
+    env.insert("S2MM_VFS_LAYER".into(), layer.clone());
+    env.insert(
+        "S2MM_VFS_ALIAS".into(),
+        overlay::vfs::aliases(prefix, Path::new(&session.game)).join("|"),
+    );
+    // Logs are not mod content: keep them in the game folder like before.
+    env.insert("S2MM_VFS_PASSTHROUGH".into(), "*.log|*.dmp".into());
 
     Ok(overlay::ExecSpec {
         game: session.game.clone(),
@@ -992,9 +945,13 @@ fn direct_spec(
         work: session.work.clone(),
         layers: session.layers.clone(),
         cwd: cwd.to_string_lossy().into_owned(),
-        argv: vec![umu.to_string_lossy().into_owned(), exe.to_string_lossy().into_owned()],
+        argv: vec![
+            proton.to_string_lossy().into_owned(),
+            "run".into(),
+            overlay::vfs::windows_exe(prefix, Path::new(exe)),
+        ],
         env: env.into_iter().collect(),
-        mounts: session.mounts.clone(),
+        mounts: Vec::new(),
     })
 }
 
@@ -3959,14 +3916,15 @@ pub fn run_cli() -> Result<()> {
                                 upper_before: Default::default(),
                                 mounts,
                                 deployed: vec![],
+                                vfs: true,
                             };
-                            let spec = direct_spec(&session, &runtime, &game, &plan)?;
+                            let spec = direct_spec(&core.paths.data, &session, &runtime, &game, &plan)?;
                             println!("{}", serde_json::to_string_pretty(&spec)?);
                             return Ok(());
                         }
                         std::fs::create_dir_all(&core.paths.overwrite)?;
                         let session = new_overlay_session(&core, &game, &plan, &layers, "cli")?;
-                        let spec = direct_spec(&session, &runtime, &game, &plan)?;
+                        let spec = direct_spec(&core.paths.data, &session, &runtime, &game, &plan)?;
                         session.save(&core.paths.data)?;
                         println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
                         let status = overlay::ns::execute(&spec)?;
@@ -4242,16 +4200,6 @@ pub fn run() {
 #[cfg(test)]
 mod library_tests {
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn host_mount_point_is_an_existing_ancestor() {
-        let temp = std::env::temp_dir().join("s2mm-mount-point-test");
-        std::fs::create_dir_all(&temp).unwrap();
-        let mount = host_mount_point(&temp).expect("a mount point exists above /tmp");
-        assert!(temp.starts_with(&mount), "{} !in {}", temp.display(), mount.display());
-        assert_eq!(unescape_mountinfo(r"/mnt/data\040disk"), "/mnt/data disk");
-    }
 
     #[cfg(target_os = "linux")]
     #[test]

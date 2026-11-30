@@ -1,0 +1,1567 @@
+// S2MM VFS - a per-process union filesystem for Wine/Proton.
+//
+// MO2-style semantics without mounts: every path below S2MM_VFS_ROOT is
+// resolved as
+//
+//     upper (Overwrite)  >  layer (merged mod farm)  >  real game folder
+//
+// Reads are redirected to the winning layer. Writes are copy-up'ed into the
+// Overwrite directory, deletions become whiteouts. The real game folder is
+// never modified, so GOG sees the original volume and DLC stays owned.
+//
+// Environment:
+//   S2MM_VFS_ROOT        absolute path of the real game directory
+//   S2MM_VFS_UPPER       writable Overwrite directory
+//   S2MM_VFS_LAYER       read-only merged mod layer
+//   S2MM_VFS_ALIAS       '|'-separated additional path prefixes for ROOT
+//                        (e.g. <prefix>/dosdevices/c:/GOG Games/STALKER2)
+//   S2MM_VFS_PASSTHROUGH '|'-separated fnmatch patterns that always write to
+//                        the real folder (logs, crash dumps)
+//   S2MM_VFS_LOG         optional debug log file
+//
+// The shim is intentionally self-contained and has no S2MM dependencies.
+
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#define PMAX (PATH_MAX * 2)
+
+// ---------------------------------------------------------------------------
+// real libc entry points
+// ---------------------------------------------------------------------------
+
+typedef int (*open_fn)(const char *, int, ...);
+typedef int (*openat_fn)(int, const char *, int, ...);
+typedef int (*stat_fn)(const char *, struct stat *);
+typedef int (*fstatat_fn)(int, const char *, struct stat *, int);
+typedef int (*access_fn)(const char *, int);
+typedef int (*faccessat_fn)(int, const char *, int, int);
+typedef DIR *(*opendir_fn)(const char *);
+typedef DIR *(*fdopendir_fn)(int);
+typedef struct dirent *(*readdir_fn)(DIR *);
+typedef int (*closedir_fn)(DIR *);
+typedef void (*rewinddir_fn)(DIR *);
+typedef long (*telldir_fn)(DIR *);
+typedef void (*seekdir_fn)(DIR *, long);
+typedef int (*mkdir_fn)(const char *, mode_t);
+typedef int (*mkdirat_fn)(int, const char *, mode_t);
+typedef int (*rmdir_fn)(const char *);
+typedef int (*unlink_fn)(const char *);
+typedef int (*unlinkat_fn)(int, const char *, int);
+typedef int (*rename_fn)(const char *, const char *);
+typedef int (*renameat_fn)(int, const char *, int, const char *);
+typedef int (*link_fn)(const char *, const char *);
+typedef int (*linkat_fn)(int, const char *, int, const char *, int);
+typedef int (*symlink_fn)(const char *, const char *);
+typedef int (*symlinkat_fn)(const char *, int, const char *);
+typedef ssize_t (*readlink_fn)(const char *, char *, size_t);
+typedef ssize_t (*readlinkat_fn)(int, const char *, char *, size_t);
+typedef int (*chmod_fn)(const char *, mode_t);
+typedef int (*fchmodat_fn)(int, const char *, mode_t, int);
+typedef int (*chown_fn)(const char *, uid_t, gid_t);
+typedef int (*lchown_fn)(const char *, uid_t, gid_t);
+typedef int (*fchownat_fn)(int, const char *, uid_t, gid_t, int);
+typedef int (*truncate_fn)(const char *, off_t);
+typedef int (*utimensat_fn)(int, const char *, const struct timespec[2], int);
+typedef char *(*realpath_fn)(const char *, char *);
+typedef int (*scandir_fn)(const char *, struct dirent ***, int (*)(const struct dirent *),
+                          int (*)(const struct dirent **, const struct dirent **));
+typedef int (*statx_fn)(int, const char *, int, unsigned int, struct statx *);
+typedef ssize_t (*getdents64_fn)(int, void *, size_t);
+typedef ssize_t (*getdents_fn)(int, void *, size_t);
+
+static open_fn r_open;
+static openat_fn r_openat;
+static stat_fn r_stat, r_lstat;
+static fstatat_fn r_fstatat;
+static access_fn r_access;
+static faccessat_fn r_faccessat;
+static opendir_fn r_opendir;
+static fdopendir_fn r_fdopendir;
+static readdir_fn r_readdir;
+static closedir_fn r_closedir;
+static rewinddir_fn r_rewinddir;
+static telldir_fn r_telldir;
+static seekdir_fn r_seekdir;
+static mkdir_fn r_mkdir;
+static mkdirat_fn r_mkdirat;
+static rmdir_fn r_rmdir;
+static unlink_fn r_unlink;
+static unlinkat_fn r_unlinkat;
+static rename_fn r_rename;
+static renameat_fn r_renameat;
+static link_fn r_link;
+static linkat_fn r_linkat;
+static symlink_fn r_symlink;
+static symlinkat_fn r_symlinkat;
+static readlink_fn r_readlink;
+static readlinkat_fn r_readlinkat;
+static chmod_fn r_chmod;
+static fchmodat_fn r_fchmodat;
+static chown_fn r_chown;
+static lchown_fn r_lchown;
+static fchownat_fn r_fchownat;
+static truncate_fn r_truncate;
+static utimensat_fn r_utimensat;
+static realpath_fn r_realpath;
+static statx_fn r_statx;
+static getdents64_fn r_getdents64;
+static getdents_fn r_getdents;
+
+// ---------------------------------------------------------------------------
+// configuration
+// ---------------------------------------------------------------------------
+
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static int g_enabled;
+static char g_root[PMAX];
+static char g_upper[PMAX];
+static char g_layer[PMAX];
+static char g_whiteout[PMAX];
+static char g_aliases[8][PMAX];
+static int g_alias_count;
+static char g_pass[16][256];
+static int g_pass_count;
+static int g_log_fd = -1;
+static pthread_mutex_t g_wo_lock = PTHREAD_MUTEX_INITIALIZER;
+
+struct wnode {
+    char *rel;
+    struct wnode *next;
+};
+static struct wnode *g_whiteouts;
+static struct timespec g_wo_stamp;
+static int g_wo_stamp_valid;
+
+static void load_syms(void) {
+#define LOAD(name, type) *(void **)(&r_##name) = dlsym(RTLD_NEXT, #name)
+    LOAD(open, open_fn);
+    LOAD(openat, openat_fn);
+    LOAD(stat, stat_fn);
+    LOAD(lstat, stat_fn);
+    LOAD(fstatat, fstatat_fn);
+    LOAD(access, access_fn);
+    LOAD(faccessat, faccessat_fn);
+    LOAD(opendir, opendir_fn);
+    LOAD(fdopendir, fdopendir_fn);
+    LOAD(readdir, readdir_fn);
+    LOAD(closedir, closedir_fn);
+    LOAD(rewinddir, rewinddir_fn);
+    LOAD(telldir, telldir_fn);
+    LOAD(seekdir, seekdir_fn);
+    LOAD(mkdir, mkdir_fn);
+    LOAD(mkdirat, mkdirat_fn);
+    LOAD(rmdir, rmdir_fn);
+    LOAD(unlink, unlink_fn);
+    LOAD(unlinkat, unlinkat_fn);
+    LOAD(rename, rename_fn);
+    LOAD(renameat, renameat_fn);
+    LOAD(link, link_fn);
+    LOAD(linkat, linkat_fn);
+    LOAD(symlink, symlink_fn);
+    LOAD(symlinkat, symlinkat_fn);
+    LOAD(readlink, readlink_fn);
+    LOAD(readlinkat, readlinkat_fn);
+    LOAD(chmod, chmod_fn);
+    LOAD(fchmodat, fchmodat_fn);
+    LOAD(chown, chown_fn);
+    LOAD(lchown, lchown_fn);
+    LOAD(fchownat, fchownat_fn);
+    LOAD(truncate, truncate_fn);
+    LOAD(utimensat, utimensat_fn);
+    LOAD(realpath, realpath_fn);
+    LOAD(statx, statx_fn);
+    LOAD(getdents64, getdents64_fn);
+    LOAD(getdents, getdents_fn);
+#undef LOAD
+}
+
+static void strip_slash(char *p) {
+    size_t n = strlen(p);
+    while (n > 1 && p[n - 1] == '/') p[--n] = 0;
+}
+
+static void read_alias_list(const char *key, char out[][PMAX], int *count, int max) {
+    const char *v = getenv(key);
+    if (!v) return;
+    char tmp[PMAX * 4];
+    snprintf(tmp, sizeof tmp, "%s", v);
+    char *save = NULL;
+    for (char *part = strtok_r(tmp, "|", &save); part && *count < max;
+         part = strtok_r(NULL, "|", &save)) {
+        if (!*part) continue;
+        if (part[0] != '/') continue;
+        snprintf(out[*count], PMAX, "%s", part);
+        strip_slash(out[*count]);
+        (*count)++;
+    }
+}
+
+static void read_pass_list(void) {
+    const char *v = getenv("S2MM_VFS_PASSTHROUGH");
+    if (!v) return;
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s", v);
+    char *save = NULL;
+    for (char *part = strtok_r(tmp, "|", &save); part && g_pass_count < 16;
+         part = strtok_r(NULL, "|", &save)) {
+        if (!*part) continue;
+        snprintf(g_pass[g_pass_count], sizeof g_pass[0], "%s", part);
+        g_pass_count++;
+    }
+}
+
+static void add_whiteout_node(const char *rel);
+
+static void scan_whiteouts(void) {
+    // Read upper/.s2mm-whiteout recursively (it is a small tree).
+    char stack[64][PMAX];
+    int sp = 0;
+    snprintf(stack[sp++], PMAX, "%s", g_whiteout);
+    while (sp > 0) {
+        char dir[PMAX];
+        snprintf(dir, sizeof dir, "%s", stack[--sp]);
+        DIR *d = r_opendir ? r_opendir(dir) : NULL;
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = r_readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char full[PMAX];
+            snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+            struct stat st;
+            if (r_lstat && r_lstat(full, &st) != 0) continue;
+            if (S_ISDIR(st.st_mode)) {
+                if (sp < 64) snprintf(stack[sp++], PMAX, "%s", full);
+            } else {
+                const char *rel = full + strlen(g_whiteout);
+                while (*rel == '/') rel++;
+                if (*rel) add_whiteout_node(rel);
+            }
+        }
+        r_closedir(d);
+    }
+}
+
+static void init_once(void) {
+    load_syms();
+    const char *root = getenv("S2MM_VFS_ROOT");
+    const char *upper = getenv("S2MM_VFS_UPPER");
+    const char *layer = getenv("S2MM_VFS_LAYER");
+    const char *log = getenv("S2MM_VFS_LOG");
+    if (log && *log && r_open) g_log_fd = r_open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (!root || !upper || !layer || root[0] != '/' || upper[0] != '/' || layer[0] != '/') {
+        g_enabled = 0;
+        return;
+    }
+    snprintf(g_root, sizeof g_root, "%s", root);
+    snprintf(g_upper, sizeof g_upper, "%s", upper);
+    snprintf(g_layer, sizeof g_layer, "%s", layer);
+    strip_slash(g_root);
+    strip_slash(g_upper);
+    strip_slash(g_layer);
+    snprintf(g_whiteout, sizeof g_whiteout, "%s/.s2mm-whiteout", g_upper);
+    read_alias_list("S2MM_VFS_ALIAS", g_aliases, &g_alias_count, 8);
+    read_pass_list();
+    g_enabled = 1;
+    scan_whiteouts();
+}
+
+static void ensure_init(void) {
+    pthread_once(&g_once, init_once);
+}
+
+static void vlog(const char *fmt, ...) {
+    if (g_log_fd < 0) return;
+    char buf[PMAX + 128];
+    int n = snprintf(buf, sizeof buf, "[%d] ", (int)getpid());
+    va_list ap;
+    va_start(ap, fmt);
+    n += vsnprintf(buf + n, sizeof buf - (size_t)n, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        ssize_t ignored = write(g_log_fd, buf, (size_t)n);
+        (void)ignored;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// paths
+// ---------------------------------------------------------------------------
+
+static int normalize_path(const char *in, char *out, size_t outsz) {
+    if (!in || in[0] != '/') return 0;
+    size_t o = 0;
+    out[o++] = '/';
+    const char *p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        size_t n = (size_t)(p - s);
+        if (n == 1 && s[0] == '.') continue;
+        if (n == 2 && s[0] == '.' && s[1] == '.') {
+            if (o > 1) {
+                while (o > 1 && out[o - 1] != '/') o--;
+                if (o > 1) o--;
+                if (o == 0) out[o++] = '/';
+            }
+            continue;
+        }
+        if (o > 1) {
+            if (o + 1 >= outsz) return 0;
+            out[o++] = '/';
+        }
+        if (o + n >= outsz) return 0;
+        memcpy(out + o, s, n);
+        o += n;
+    }
+    if (o == 0) out[o++] = '/';
+    out[o] = 0;
+    return 1;
+}
+
+static int match_prefix(const char *path, const char *prefix, const char **rel) {
+    size_t n = strlen(prefix);
+    if (strncmp(path, prefix, n) != 0) return 0;
+    if (path[n] == '/') {
+        *rel = path + n + 1;
+        return 1;
+    }
+    if (path[n] == 0) {
+        *rel = path + n;
+        return 1;
+    }
+    return 0;
+}
+
+// Returns 1 and fills rel when the (normalized) path is inside the virtual
+// root. `norm` must hold the normalized path; rel points into it.
+static int virtual_rel(const char *path, char *norm, const char **rel) {
+    ensure_init();
+    if (!g_enabled) return 0;
+    if (!normalize_path(path, norm, PMAX)) return 0;
+    if (match_prefix(norm, g_root, rel)) {
+        vlog("V %s -> %s\n", path, *rel);
+        return 1;
+    }
+    for (int i = 0; i < g_alias_count; i++) {
+        if (match_prefix(norm, g_aliases[i], rel)) {
+            vlog("A %s -> %s\n", path, *rel);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void join_path(char *out, const char *base, const char *rel) {
+    if (rel && *rel)
+        snprintf(out, PMAX, "%s/%s", base, rel);
+    else
+        snprintf(out, PMAX, "%s", base);
+}
+
+static int fd_path(int fd, char *out) {
+    char link[64];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = r_readlink ? r_readlink(link, out, PMAX - 1) : -1;
+    if (n <= 0) return -1;
+    out[n] = 0;
+    return 0;
+}
+
+static int build_abs(int dirfd, const char *path, char *out) {
+    if (!path) return -1;
+    if (path[0] == '/') {
+        snprintf(out, PMAX, "%s", path);
+        return 0;
+    }
+    char base[PMAX];
+    if (dirfd == AT_FDCWD) {
+        if (!getcwd(base, sizeof base)) return -1;
+    } else if (fd_path(dirfd, base) != 0) {
+        return -1;
+    }
+    snprintf(out, PMAX, "%s/%s", base, path);
+    return 0;
+}
+
+static int has_prefix_n(const char *s, const char *p, size_t n) {
+    return strlen(p) == n && strncmp(s, p, n) == 0;
+}
+
+static int wo_has(const char *rel) {
+    for (struct wnode *w = g_whiteouts; w; w = w->next)
+        if (!strcmp(w->rel, rel)) return 1;
+    return 0;
+}
+
+static void wo_clear(void) {
+    struct wnode *w = g_whiteouts;
+    while (w) {
+        struct wnode *next = w->next;
+        free(w->rel);
+        free(w);
+        w = next;
+    }
+    g_whiteouts = NULL;
+}
+
+static void add_whiteout_node(const char *rel) {
+    struct wnode *w = calloc(1, sizeof *w);
+    if (!w) return;
+    w->rel = strdup(rel);
+    w->next = g_whiteouts;
+    g_whiteouts = w;
+}
+
+static void wo_stamp_now(void) {
+    struct stat st;
+    if (r_lstat(g_whiteout, &st) == 0) {
+        g_wo_stamp = st.st_mtim;
+        g_wo_stamp_valid = 1;
+    } else {
+        memset(&g_wo_stamp, 0, sizeof g_wo_stamp);
+        g_wo_stamp_valid = 1;
+    }
+}
+
+// Other processes (tools, the game itself) may add whiteouts at any time, so
+// the marker directory's mtime is the source of truth. Rescanning only happens
+// when it changes.
+static void refresh_whiteouts(void) {
+    struct stat st;
+    if (r_lstat(g_whiteout, &st) != 0) {
+        pthread_mutex_lock(&g_wo_lock);
+        if (g_wo_stamp_valid && g_wo_stamp.tv_sec == 0 && g_wo_stamp.tv_nsec == 0) {
+            pthread_mutex_unlock(&g_wo_lock);
+            return;
+        }
+        wo_clear();
+        memset(&g_wo_stamp, 0, sizeof g_wo_stamp);
+        g_wo_stamp_valid = 1;
+        pthread_mutex_unlock(&g_wo_lock);
+        return;
+    }
+    pthread_mutex_lock(&g_wo_lock);
+    if (!g_wo_stamp_valid || st.st_mtim.tv_sec != g_wo_stamp.tv_sec ||
+        st.st_mtim.tv_nsec != g_wo_stamp.tv_nsec) {
+        wo_clear();
+        scan_whiteouts();
+        g_wo_stamp = st.st_mtim;
+        g_wo_stamp_valid = 1;
+    }
+    pthread_mutex_unlock(&g_wo_lock);
+}
+
+// Exact match or any parent directory whiteout.
+static int whiteouted(const char *rel) {
+    if (!g_enabled) return 0;
+    refresh_whiteouts();
+    pthread_mutex_lock(&g_wo_lock);
+    int hit = 0;
+    size_t n = strlen(rel);
+    for (size_t i = 1; i <= n && !hit; i++) {
+        if (rel[i - 1] == '/' || i == n) {
+            for (struct wnode *w = g_whiteouts; w; w = w->next) {
+                if (has_prefix_n(rel, w->rel, i)) {
+                    hit = 1;
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_wo_lock);
+    return hit;
+}
+
+static void add_whiteout(const char *rel) {
+    pthread_mutex_lock(&g_wo_lock);
+    if (!wo_has(rel)) add_whiteout_node(rel);
+    pthread_mutex_unlock(&g_wo_lock);
+    char marker[PMAX];
+    join_path(marker, g_whiteout, rel);
+    char parent[PMAX];
+    snprintf(parent, sizeof parent, "%s", marker);
+    char *slash = strrchr(parent, '/');
+    if (slash) {
+        *slash = 0;
+        // create parent dirs
+        for (char *p = parent + 1; *p; p++) {
+            if (*p == '/') {
+                *p = 0;
+                r_mkdir(parent, 0755);
+                *p = '/';
+            }
+        }
+        r_mkdir(parent, 0755);
+    }
+    if (r_open) {
+        int fd = r_open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
+    }
+    r_utimensat(AT_FDCWD, g_whiteout, NULL, 0);
+    pthread_mutex_lock(&g_wo_lock);
+    wo_stamp_now();
+    pthread_mutex_unlock(&g_wo_lock);
+}
+
+static void drop_whiteout(const char *rel) {
+    pthread_mutex_lock(&g_wo_lock);
+    struct wnode **pp = &g_whiteouts;
+    while (*pp) {
+        if (!strcmp((*pp)->rel, rel)) {
+            struct wnode *dead = *pp;
+            *pp = dead->next;
+            free(dead->rel);
+            free(dead);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_wo_lock);
+    char marker[PMAX];
+    join_path(marker, g_whiteout, rel);
+    if (r_unlink) r_unlink(marker);
+    r_utimensat(AT_FDCWD, g_whiteout, NULL, 0);
+    pthread_mutex_lock(&g_wo_lock);
+    wo_stamp_now();
+    pthread_mutex_unlock(&g_wo_lock);
+}
+
+static int passthrough(const char *rel) {
+    if (!g_pass_count) return 0;
+    const char *base = strrchr(rel, '/');
+    base = base ? base + 1 : rel;
+    for (int i = 0; i < g_pass_count; i++) {
+        const char *pat = g_pass[i];
+        if (strchr(pat, '/')) {
+            if (fnmatch(pat, rel, FNM_PATHNAME) == 0) return 1;
+        } else if (fnmatch(pat, base, 0) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int lstat_or_zero(const char *path, struct stat *st) {
+    if (r_lstat(path, st) == 0) return 1;
+    memset(st, 0, sizeof *st);
+    return 0;
+}
+
+// Resolves a virtual path for reading. Returns 0 and fills `out` on success.
+// On failure sets errno (ENOENT) and returns -1.
+static int resolve_read(const char *rel, char *out) {
+    if (whiteouted(rel)) {
+        errno = ENOENT;
+        return -1;
+    }
+    char up[PMAX], lay[PMAX], base[PMAX];
+    join_path(up, g_upper, rel);
+    join_path(lay, g_layer, rel);
+    join_path(base, g_root, rel);
+
+    struct stat su, sl, sb;
+    int hu = lstat_or_zero(up, &su);
+    int hl = lstat_or_zero(lay, &sl);
+    int hb = lstat_or_zero(base, &sb);
+
+    // Directories keep the real directory as their base so that its untouched
+    // contents stay visible; readdir merges the other layers separately.
+    int dir_u = hu && S_ISDIR(su.st_mode);
+    int dir_l = hl && S_ISDIR(sl.st_mode);
+    int dir_b = hb && S_ISDIR(sb.st_mode);
+    if (dir_b) {
+        snprintf(out, PMAX, "%s", base);
+        return 0;
+    }
+    if (dir_l) {
+        snprintf(out, PMAX, "%s", lay);
+        return 0;
+    }
+    if (dir_u) {
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    if (hu) {
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    if (hl) {
+        snprintf(out, PMAX, "%s", lay);
+        return 0;
+    }
+    if (hb) {
+        snprintf(out, PMAX, "%s", base);
+        return 0;
+    }
+    // Nonexistent: hand the real path to the kernel for the proper errno.
+    snprintf(out, PMAX, "%s", base);
+    return 0;
+}
+
+static int mkdirs_for(const char *path) {
+    char tmp[PMAX];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) return 0;
+    *slash = 0;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            r_mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    r_mkdir(tmp, 0755);
+    return 0;
+}
+
+static int copy_file(const char *src, const char *dst) {
+    struct stat st;
+    if (r_stat(src, &st) != 0) return -1;
+    int in = r_open(src, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return -1;
+    mkdirs_for(dst);
+    int out = r_open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 07777);
+    if (out < 0) {
+        close(in);
+        return -1;
+    }
+    char buf[65536];
+    ssize_t n;
+    int rc = 0;
+    while ((n = read(in, buf, sizeof buf)) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w <= 0) {
+                rc = -1;
+                break;
+            }
+            off += w;
+        }
+        if (rc) break;
+    }
+    if (n < 0) rc = -1;
+    close(in);
+    close(out);
+    if (rc == 0) {
+        struct timespec ts[2] = {st.st_atim, st.st_mtim};
+        r_utimensat(AT_FDCWD, dst, ts, 0);
+    }
+    return rc;
+}
+
+static int mkdir_one(const char *rel) {
+    char path[PMAX], parent[PMAX];
+    join_path(path, g_upper, rel);
+    snprintf(parent, sizeof parent, "%s", path);
+    char *slash = strrchr(parent, '/');
+    if (slash && slash != parent) {
+        *slash = 0;
+        mkdirs_for(parent);
+        *slash = '/';
+    }
+    return r_mkdir(path, 0755);
+}
+
+// Resolves a virtual path for writing; copies up existing content.
+// `create` is nonzero for O_CREAT/mkdir-like operations.
+static int resolve_write(const char *rel, char *out, int create) {
+    char up[PMAX], lay[PMAX], base[PMAX];
+    join_path(up, g_upper, rel);
+    join_path(lay, g_layer, rel);
+    join_path(base, g_root, rel);
+
+    if (passthrough(rel)) {
+        snprintf(out, PMAX, "%s", base);
+        return 0;
+    }
+
+    int gone = whiteouted(rel);
+    struct stat st;
+    if (lstat_or_zero(up, &st)) {
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    if (!gone && lstat_or_zero(lay, &st)) {
+        if (S_ISDIR(st.st_mode)) {
+            mkdir_one(rel);
+        } else {
+            copy_file(lay, up);
+        }
+        drop_whiteout(rel);
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    if (!gone && lstat_or_zero(base, &st)) {
+        if (S_ISDIR(st.st_mode)) {
+            mkdir_one(rel);
+        } else {
+            copy_file(base, up);
+        }
+        drop_whiteout(rel);
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    if (create) {
+        mkdirs_for(up);
+        drop_whiteout(rel);
+        snprintf(out, PMAX, "%s", up);
+        return 0;
+    }
+    snprintf(out, PMAX, "%s", up);
+    return 0;
+}
+
+static int exists_any(const char *rel) {
+    if (whiteouted(rel)) return 0;
+    char p[PMAX];
+    struct stat st;
+    join_path(p, g_upper, rel);
+    if (r_lstat(p, &st) == 0) return 1;
+    join_path(p, g_layer, rel);
+    if (r_lstat(p, &st) == 0) return 1;
+    join_path(p, g_root, rel);
+    if (r_lstat(p, &st) == 0) return 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// merged directory streams
+// ---------------------------------------------------------------------------
+
+struct ventry {
+    char name[NAME_MAX + 1];
+    unsigned char type;
+};
+
+struct vdir {
+    DIR *dir;
+    char rel[PMAX];
+    struct ventry *entries;
+    size_t count;
+    size_t index;
+    int built;
+    struct dirent de;
+    struct vdir *next;
+};
+
+static struct vdir *g_vdirs;
+static pthread_mutex_t g_vdir_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct vdir *vdir_find(DIR *dir) {
+    for (struct vdir *v = g_vdirs; v; v = v->next)
+        if (v->dir == dir) return v;
+    return NULL;
+}
+
+static unsigned char type_of(const char *path) {
+    struct stat st;
+    if (r_lstat(path, &st) != 0) return DT_UNKNOWN;
+    if (S_ISDIR(st.st_mode)) return DT_DIR;
+    if (S_ISREG(st.st_mode)) return DT_REG;
+    if (S_ISLNK(st.st_mode)) return DT_LNK;
+    return DT_UNKNOWN;
+}
+
+struct names {
+    struct ventry *v;
+    size_t n, cap;
+};
+
+static int names_seen(struct names *ns, const char *name) {
+    for (size_t i = 0; i < ns->n; i++)
+        if (!strcasecmp(ns->v[i].name, name)) return 1;
+    return 0;
+}
+
+static int names_add(struct names *ns, const char *name, unsigned char type) {
+    if (names_seen(ns, name)) return 0;
+    if (ns->n == ns->cap) {
+        size_t cap = ns->cap ? ns->cap * 2 : 64;
+        struct ventry *v = realloc(ns->v, cap * sizeof *v);
+        if (!v) return -1;
+        ns->v = v;
+        ns->cap = cap;
+    }
+    snprintf(ns->v[ns->n].name, sizeof ns->v[0].name, "%s", name);
+    ns->v[ns->n].type = type;
+    ns->n++;
+    return 0;
+}
+
+static void names_scan_dir(struct names *ns, const char *path, const char *rel, int overlay) {
+    DIR *d = r_opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = r_readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strncmp(e->d_name, ".s2mm-", 6)) continue;
+        char child[PMAX];
+        if (rel && *rel)
+            snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
+        else
+            snprintf(child, sizeof child, "%s", e->d_name);
+        if (overlay && whiteouted(child)) continue;
+        if (names_seen(ns, e->d_name)) continue;
+        unsigned char t = e->d_type;
+        char full[PMAX];
+        snprintf(full, sizeof full, "%s/%s", path, e->d_name);
+        if (t == DT_UNKNOWN) t = type_of(full);
+        names_add(ns, e->d_name, t);
+    }
+    r_closedir(d);
+}
+
+static void vdir_build(struct vdir *v) {
+    struct names ns = {0};
+    names_add(&ns, ".", DT_DIR);
+    names_add(&ns, "..", DT_DIR);
+
+    // Highest priority first: upper, layer, real. Type lookups follow the
+    // same precedence because names_seen keeps the first occurrence.
+    char p[PMAX];
+    join_path(p, g_upper, v->rel);
+    names_scan_dir(&ns, p, v->rel, 1);
+    join_path(p, g_layer, v->rel);
+    names_scan_dir(&ns, p, v->rel, 1);
+    join_path(p, g_root, v->rel);
+    names_scan_dir(&ns, p, v->rel, 1);
+
+    v->entries = ns.v;
+    v->count = ns.n;
+    v->built = 1;
+
+}
+
+static struct vdir *vdir_new(DIR *dir, const char *rel) {
+    struct vdir *v = calloc(1, sizeof *v);
+    if (!v) return NULL;
+    v->dir = dir;
+    snprintf(v->rel, sizeof v->rel, "%s", rel);
+    pthread_mutex_lock(&g_vdir_lock);
+    v->next = g_vdirs;
+    g_vdirs = v;
+    pthread_mutex_unlock(&g_vdir_lock);
+    return v;
+}
+
+static void vdir_remove(DIR *dir) {
+    pthread_mutex_lock(&g_vdir_lock);
+    struct vdir **pp = &g_vdirs;
+    while (*pp) {
+        if ((*pp)->dir == dir) {
+            struct vdir *dead = *pp;
+            *pp = dead->next;
+            free(dead->entries);
+            free(dead);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_vdir_lock);
+}
+
+static void vdir_child_name(struct vdir *v, struct dirent *de, const char *name,
+                            unsigned char type, unsigned long ino) {
+    memset(de, 0, sizeof *de);
+    de->d_ino = ino;
+    de->d_off = (off_t)v->index;
+    de->d_reclen = sizeof *de;
+    de->d_type = type;
+    snprintf(de->d_name, sizeof de->d_name, "%s", name);
+}
+
+// ---------------------------------------------------------------------------
+// hooks
+// ---------------------------------------------------------------------------
+
+static int is_write_flags(int flags) {
+    return (flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND));
+}
+
+static int resolve_call_path(const char *path, char *resolved, int write, int create) {
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) {
+        snprintf(resolved, PMAX, "%s", path);
+        return 0;
+    }
+    // `rel` points into norm; resolve_read/write copy what they need, but
+    // whiteout lookups need a stable pointer.
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    if (write)
+        return resolve_write(relbuf, resolved, create);
+    return resolve_read(relbuf, resolved);
+}
+
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    ensure_init();
+    if (!g_enabled) return r_open(path, flags, mode);
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
+    if ((flags & O_CREAT) && (flags & O_EXCL)) {
+        char norm[PMAX];
+        const char *rel = NULL;
+        if (virtual_rel(path, norm, &rel)) {
+            char relbuf[PMAX];
+            snprintf(relbuf, sizeof relbuf, "%s", rel);
+            if (exists_any(relbuf)) {
+                errno = EEXIST;
+                return -1;
+            }
+        }
+    }
+    vlog("open %s -> %s (%d)\n", path, resolved, flags);
+    return r_open(resolved, flags, mode);
+}
+
+int open64(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return open(path, flags, mode);
+}
+
+int openat(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    ensure_init();
+    if (!g_enabled || !path) return r_openat(dirfd, path, flags, mode);
+    if (path[0] == '/') {
+        char resolved[PMAX];
+        if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
+        return r_openat(AT_FDCWD, resolved, flags, mode);
+    }
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_openat(dirfd, path, flags, mode);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_openat(dirfd, path, flags, mode);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char resolved[PMAX];
+    if (is_write_flags(flags))
+        resolve_write(relbuf, resolved, (flags & O_CREAT) != 0);
+    else
+        resolve_read(relbuf, resolved);
+    return r_openat(AT_FDCWD, resolved, flags, mode);
+}
+
+int openat64(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return openat(dirfd, path, flags, mode);
+}
+
+static int stat_common(const char *path, struct stat *st, int follow) {
+    ensure_init();
+    if (!g_enabled) return follow ? r_stat(path, st) : r_lstat(path, st);
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, 0, 0) != 0) return -1;
+    return follow ? r_stat(resolved, st) : r_lstat(resolved, st);
+}
+
+int stat(const char *path, struct stat *st) { return stat_common(path, st, 1); }
+int stat64(const char *path, struct stat64 *st) { return stat_common(path, (struct stat *)st, 1); }
+int lstat(const char *path, struct stat *st) { return stat_common(path, st, 0); }
+int lstat64(const char *path, struct stat64 *st) { return stat_common(path, (struct stat *)st, 0); }
+
+static int fstatat_common(int dirfd, const char *path, struct stat *st, int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_fstatat(dirfd, path, st, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_fstatat(dirfd, path, st, flags);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_fstatat(dirfd, path, st, flags);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char resolved[PMAX];
+    if (resolve_read(relbuf, resolved) != 0) return -1;
+    return r_fstatat(AT_FDCWD, resolved, st, flags);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    return fstatat_common(dirfd, path, st, flags);
+}
+
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *st) {
+    ensure_init();
+    if (!g_enabled || !path || !r_statx) return r_statx(dirfd, path, flags, mask, st);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_statx(dirfd, path, flags, mask, st);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_statx(dirfd, path, flags, mask, st);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char resolved[PMAX];
+    if (resolve_read(relbuf, resolved) != 0) return -1;
+    return r_statx(AT_FDCWD, resolved, flags, mask, st);
+}
+int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
+    return fstatat_common(dirfd, path, (struct stat *)st, flags);
+}
+
+int access(const char *path, int mode) {
+    ensure_init();
+    if (!g_enabled) return r_access(path, mode);
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, 0, 0) != 0) return -1;
+    return r_access(resolved, mode);
+}
+
+int faccessat(int dirfd, const char *path, int mode, int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_faccessat(dirfd, path, mode, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_faccessat(dirfd, path, mode, flags);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_faccessat(dirfd, path, mode, flags);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char resolved[PMAX];
+    if (resolve_read(relbuf, resolved) != 0) return -1;
+    return r_faccessat(AT_FDCWD, resolved, mode, flags);
+}
+
+int eaccess(const char *path, int mode) { return access(path, mode); }
+int euidaccess(const char *path, int mode) { return access(path, mode); }
+
+DIR *opendir(const char *path) {
+    ensure_init();
+    if (!g_enabled) return r_opendir(path);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_opendir(path);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    if (whiteouted(relbuf)) {
+        errno = ENOENT;
+        return NULL;
+    }
+    char resolved[PMAX];
+    if (resolve_read(relbuf, resolved) != 0) return NULL;
+    DIR *d = r_opendir(resolved);
+    if (!d) return NULL;
+    vdir_new(d, relbuf);
+    return d;
+}
+
+DIR *opendir64(const char *path) { return opendir(path); }
+
+DIR *fdopendir(int fd) {
+    ensure_init();
+    if (!g_enabled) return r_fdopendir(fd);
+    char p[PMAX];
+    if (fd_path(fd, p) != 0) return r_fdopendir(fd);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(p, norm, &rel)) return r_fdopendir(fd);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    DIR *d = r_fdopendir(fd);
+    if (!d) return NULL;
+    vdir_new(d, relbuf);
+    return d;
+}
+
+struct dirent *readdir(DIR *dir) {
+    ensure_init();
+    if (!g_enabled) return r_readdir(dir);
+    pthread_mutex_lock(&g_vdir_lock);
+    struct vdir *v = vdir_find(dir);
+    pthread_mutex_unlock(&g_vdir_lock);
+    if (!v) return r_readdir(dir);
+    if (!v->built) vdir_build(v);
+    if (v->index >= v->count) return NULL;
+    struct ventry *e = &v->entries[v->index];
+    unsigned long ino = 0;
+    char full[PMAX];
+    if (e->name[0] != '.') {
+        join_path(full, g_upper, v->rel);
+        struct stat st;
+        snprintf(full + strlen(full), PMAX - strlen(full), "/%s", e->name);
+        if (r_lstat(full, &st) == 0) ino = (unsigned long)st.st_ino;
+    }
+    v->index++;
+    vdir_child_name(v, &v->de, e->name, e->type, ino);
+    return &v->de;
+}
+
+struct dirent64 *readdir64(DIR *dir) { return (struct dirent64 *)readdir(dir); }
+
+int closedir(DIR *dir) {
+    ensure_init();
+    if (g_enabled) vdir_remove(dir);
+    return r_closedir(dir);
+}
+
+void rewinddir(DIR *dir) {
+    ensure_init();
+    if (g_enabled) {
+        pthread_mutex_lock(&g_vdir_lock);
+        struct vdir *v = vdir_find(dir);
+        if (v) v->index = 0;
+        pthread_mutex_unlock(&g_vdir_lock);
+    }
+    r_rewinddir(dir);
+}
+
+long telldir(DIR *dir) {
+    ensure_init();
+    if (g_enabled) {
+        pthread_mutex_lock(&g_vdir_lock);
+        struct vdir *v = vdir_find(dir);
+        long pos = v ? (long)v->index : -1;
+        pthread_mutex_unlock(&g_vdir_lock);
+        if (pos >= 0) return pos;
+    }
+    return r_telldir(dir);
+}
+
+void seekdir(DIR *dir, long pos) {
+    ensure_init();
+    if (g_enabled) {
+        pthread_mutex_lock(&g_vdir_lock);
+        struct vdir *v = vdir_find(dir);
+        if (v) {
+            if (!v->built) vdir_build(v);
+            v->index = (pos < 0) ? 0 : (size_t)pos;
+            pthread_mutex_unlock(&g_vdir_lock);
+            return;
+        }
+        pthread_mutex_unlock(&g_vdir_lock);
+    }
+    r_seekdir(dir, pos);
+}
+
+int mkdir(const char *path, mode_t mode) {
+    ensure_init();
+    if (!g_enabled) return r_mkdir(path, mode);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_mkdir(path, mode);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    if (passthrough(relbuf)) {
+        char base[PMAX];
+        join_path(base, g_root, relbuf);
+        return r_mkdir(base, mode);
+    }
+    if (exists_any(relbuf)) {
+        errno = EEXIST;
+        return -1;
+    }
+    char up[PMAX];
+    join_path(up, g_upper, relbuf);
+    mkdirs_for(up);
+    drop_whiteout(relbuf);
+    return r_mkdir(up, mode);
+}
+
+int mkdirat(int dirfd, const char *path, mode_t mode) {
+    ensure_init();
+    if (!g_enabled || !path) return r_mkdirat(dirfd, path, mode);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_mkdirat(dirfd, path, mode);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_mkdirat(dirfd, path, mode);
+    return mkdir(abs, mode);
+}
+
+static int unlink_common(const char *rel, int is_dir) {
+    if (passthrough(rel)) {
+        char base[PMAX];
+        join_path(base, g_root, rel);
+        return is_dir ? r_rmdir(base) : r_unlink(base);
+    }
+    char up[PMAX];
+    join_path(up, g_upper, rel);
+    struct stat st;
+    int has_upper = r_lstat(up, &st) == 0;
+    if (has_upper) {
+        int rc = is_dir ? r_rmdir(up) : r_unlink(up);
+        if (rc != 0) return rc;
+    }
+    // Hide anything still provided by the mod layer or the real game folder.
+    if (exists_any(rel)) {
+        add_whiteout(rel);
+        return 0;
+    }
+    if (has_upper) return 0;
+    errno = ENOENT;
+    return -1;
+}
+
+int unlink(const char *path) {
+    ensure_init();
+    if (!g_enabled) return r_unlink(path);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_unlink(path);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    return unlink_common(relbuf, 0);
+}
+
+int unlinkat(int dirfd, const char *path, int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_unlinkat(dirfd, path, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_unlinkat(dirfd, path, flags);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_unlinkat(dirfd, path, flags);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    return unlink_common(relbuf, (flags & AT_REMOVEDIR) != 0);
+}
+
+int rmdir(const char *path) {
+    ensure_init();
+    if (!g_enabled) return r_rmdir(path);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_rmdir(path);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    return unlink_common(relbuf, 1);
+}
+
+static int rename_internal(const char *src, const char *dst) {
+    // src/dst are virtual relative paths.
+    if (passthrough(src) && passthrough(dst)) {
+        char a[PMAX], b[PMAX];
+        join_path(a, g_root, src);
+        join_path(b, g_root, dst);
+        return r_rename(a, b);
+    }
+    char up_dst[PMAX];
+    resolve_write(dst, up_dst, 1);
+    char up_src[PMAX];
+    join_path(up_src, g_upper, src);
+    struct stat st;
+    if (r_lstat(up_src, &st) == 0) {
+        drop_whiteout(dst);
+        int rc = r_rename(up_src, up_dst);
+        if (rc == 0 && exists_any(src)) add_whiteout(src);
+        return rc;
+    }
+    char resolved[PMAX];
+    if (resolve_read(src, resolved) != 0) return -1;
+    if (r_stat(resolved, &st) != 0) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        // Shallow recursive copy for directory renames.
+        char cmd[PMAX * 2];
+        (void)cmd;
+        mkdirs_for(up_dst);
+        r_mkdir(up_dst, st.st_mode & 07777);
+        DIR *d = r_opendir(resolved);
+        if (d) {
+            struct dirent *e;
+            while ((e = r_readdir(d))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                char cs[PMAX], cd[PMAX];
+                snprintf(cs, sizeof cs, "%s/%s", src, e->d_name);
+                snprintf(cd, sizeof cd, "%s/%s", dst, e->d_name);
+                rename_internal(cs, cd);
+            }
+            r_closedir(d);
+        }
+        add_whiteout(src);
+        return 0;
+    }
+    mkdirs_for(up_dst);
+    if (copy_file(resolved, up_dst) != 0) return -1;
+    add_whiteout(src);
+    return 0;
+}
+
+int rename(const char *src, const char *dst) {
+    ensure_init();
+    if (!g_enabled) return r_rename(src, dst);
+    char n1[PMAX], n2[PMAX];
+    const char *r1 = NULL, *r2 = NULL;
+    int v1 = virtual_rel(src, n1, &r1);
+    int v2 = virtual_rel(dst, n2, &r2);
+    if (!v1 && !v2) return r_rename(src, dst);
+    if (!v1 || !v2) {
+        errno = EXDEV;
+        return -1;
+    }
+    char a[PMAX], b[PMAX];
+    snprintf(a, sizeof a, "%s", r1);
+    snprintf(b, sizeof b, "%s", r2);
+    return rename_internal(a, b);
+}
+
+int renameat(int olddir, const char *src, int newdir, const char *dst) {
+    ensure_init();
+    if (!g_enabled) return r_renameat(olddir, src, newdir, dst);
+    char a[PMAX], b[PMAX];
+    if (build_abs(olddir, src, a) != 0 || build_abs(newdir, dst, b) != 0)
+        return r_renameat(olddir, src, newdir, dst);
+    return rename(a, b);
+}
+
+int renameat2(int olddir, const char *src, int newdir, const char *dst, unsigned int flags) {
+    if (flags != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return renameat(olddir, src, newdir, dst);
+}
+
+int link(const char *src, const char *dst) {
+    ensure_init();
+    if (!g_enabled) return r_link(src, dst);
+    char n1[PMAX], n2[PMAX];
+    const char *r1 = NULL, *r2 = NULL;
+    if (!virtual_rel(src, n1, &r1)) return r_link(src, dst);
+    if (!virtual_rel(dst, n2, &r2)) {
+        errno = EXDEV;
+        return -1;
+    }
+    char a[PMAX], b[PMAX];
+    snprintf(a, sizeof a, "%s", r1);
+    snprintf(b, sizeof b, "%s", r2);
+    char src_up[PMAX], dst_up[PMAX];
+    resolve_write(a, src_up, 1);
+    join_path(dst_up, g_upper, b);
+    mkdirs_for(dst_up);
+    drop_whiteout(b);
+    return r_link(src_up, dst_up);
+}
+
+int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) {
+    ensure_init();
+    if (!g_enabled) return r_linkat(olddir, src, newdir, dst, flags);
+    char a[PMAX], b[PMAX];
+    if (build_abs(olddir, src, a) != 0 || build_abs(newdir, dst, b) != 0)
+        return r_linkat(olddir, src, newdir, dst, flags);
+    return link(a, b);
+}
+
+int symlink(const char *target, const char *path) {
+    ensure_init();
+    if (!g_enabled) return r_symlink(target, path);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_symlink(target, path);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char up[PMAX];
+    join_path(up, g_upper, relbuf);
+    mkdirs_for(up);
+    drop_whiteout(relbuf);
+    return r_symlink(target, up);
+}
+
+int symlinkat(const char *target, int dirfd, const char *path) {
+    ensure_init();
+    if (!g_enabled) return r_symlinkat(target, dirfd, path);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_symlinkat(target, dirfd, path);
+    return symlink(target, abs);
+}
+
+ssize_t readlink(const char *path, char *buf, size_t size) {
+    ensure_init();
+    if (!g_enabled) return r_readlink(path, buf, size);
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, 0, 0) != 0) return -1;
+    return r_readlink(resolved, buf, size);
+}
+
+ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
+    ensure_init();
+    if (!g_enabled || !path) return r_readlinkat(dirfd, path, buf, size);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_readlinkat(dirfd, path, buf, size);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(abs, norm, &rel)) return r_readlinkat(dirfd, path, buf, size);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char resolved[PMAX];
+    if (resolve_read(relbuf, resolved) != 0) return -1;
+    return r_readlinkat(AT_FDCWD, resolved, buf, size);
+}
+
+static int meta_resolve(const char *path, char *out) {
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) {
+        snprintf(out, PMAX, "%s", path);
+        return 0;
+    }
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    return resolve_write(relbuf, out, 0);
+}
+
+int chmod(const char *path, mode_t mode) {
+    ensure_init();
+    if (!g_enabled) return r_chmod(path, mode);
+    char out[PMAX];
+    if (meta_resolve(path, out) != 0) return -1;
+    vlog("chmod %s -> %s (%o)\n", path, out, mode);
+    return r_chmod(out, mode);
+}
+
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_fchmodat(dirfd, path, mode, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_fchmodat(dirfd, path, mode, flags);
+    return chmod(abs, mode);
+}
+
+int chown(const char *path, uid_t uid, gid_t gid) {
+    ensure_init();
+    if (!g_enabled) return r_chown(path, uid, gid);
+    char out[PMAX];
+    if (meta_resolve(path, out) != 0) return -1;
+    return r_chown(out, uid, gid);
+}
+
+int lchown(const char *path, uid_t uid, gid_t gid) {
+    ensure_init();
+    if (!g_enabled) return r_lchown(path, uid, gid);
+    char out[PMAX];
+    if (meta_resolve(path, out) != 0) return -1;
+    return r_lchown(out, uid, gid);
+}
+
+int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_fchownat(dirfd, path, uid, gid, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_fchownat(dirfd, path, uid, gid, flags);
+    return chown(abs, uid, gid);
+}
+
+int truncate(const char *path, off_t len) {
+    ensure_init();
+    if (!g_enabled) return r_truncate(path, len);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_truncate(path, len);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char out[PMAX];
+    resolve_write(relbuf, out, 1);
+    return r_truncate(out, len);
+}
+
+int truncate64(const char *path, off_t len) { return truncate(path, len); }
+
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
+    ensure_init();
+    if (!g_enabled || !path) return r_utimensat(dirfd, path, times, flags);
+    char abs[PMAX];
+    if (build_abs(dirfd, path, abs) != 0) return r_utimensat(dirfd, path, times, flags);
+    char out[PMAX];
+    if (meta_resolve(abs, out) != 0) return -1;
+    return r_utimensat(AT_FDCWD, out, times, flags);
+}
+
+char *realpath(const char *path, char *resolved) {
+    ensure_init();
+    if (!g_enabled) return r_realpath(path, resolved);
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return r_realpath(path, resolved);
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    char out[PMAX];
+    resolve_read(relbuf, out);
+    vlog("realpath %s -> %s\n", path, out);
+    return r_realpath(out, resolved);
+}
+
+ssize_t getdents64(int fd, void *dirp, size_t count) {
+    ensure_init();
+    if (g_enabled && g_log_fd >= 0) {
+        char p[PMAX];
+        if (fd_path(fd, p) == 0) vlog("getdents64 fd=%d %s\n", fd, p);
+    }
+    return r_getdents64(fd, dirp, count);
+}
+
+ssize_t getdents(int fd, void *dirp, size_t count) {
+    ensure_init();
+    if (g_enabled && g_log_fd >= 0) {
+        char p[PMAX];
+        if (fd_path(fd, p) == 0) vlog("getdents fd=%d %s\n", fd, p);
+    }
+    return r_getdents(fd, dirp, count);
+}
+
+// glibc fortify wrappers.
+int __open_2(const char *path, int flags) { return open(path, flags); }
+int __open64_2(const char *path, int flags) { return open(path, flags); }
+int __openat_2(int dirfd, const char *path, int flags) { return openat(dirfd, path, flags); }
+int __openat64_2(int dirfd, const char *path, int flags) { return openat(dirfd, path, flags); }
+
+// ---------------------------------------------------------------------------
+// fork safety: child must not inherit a locked mutex
+// ---------------------------------------------------------------------------
+
+static void atfork_child(void) {
+    pthread_mutex_init(&g_wo_lock, NULL);
+    pthread_mutex_init(&g_vdir_lock, NULL);
+    g_vdirs = NULL;
+    g_log_fd = -1;
+}
+
+__attribute__((constructor)) static void vfs_constructor(void) {
+    pthread_atfork(NULL, NULL, atfork_child);
+    ensure_init();
+}
