@@ -36,6 +36,10 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- The Lutris wrapper now restores the caller's working directory. The AppImage
+  runtime changes it to its own mount directory, so the game started from
+  `/tmp/.mount_*` and reported that its DLCs were not installed. This also
+  affected passthrough launches while the wrapper was configured.
 - Overlay mode no longer leaks the AppImage runtime environment
   (`PYTHONHOME`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PATH`, `GTK_*`, …) into the
   game launch. `umu-run`/Proton previously aborted before the game started

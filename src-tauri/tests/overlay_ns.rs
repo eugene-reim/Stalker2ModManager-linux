@@ -217,3 +217,89 @@ fn session_exec_restores_the_callers_environment() {
     assert!(!data.join("overlay/original-env").exists(), "snapshot is consumed");
     assert!(remove_root(&root));
 }
+
+#[test]
+fn session_exec_restores_the_callers_working_directory() {
+    let root = temp("cwd-restore");
+    let data = root.join("data");
+    let wanted = root.join("caller");
+    fs::create_dir_all(data.join("overlay")).unwrap();
+    fs::create_dir_all(&wanted).unwrap();
+    fs::write(
+        data.join("overlay/original-cwd"),
+        wanted.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .arg("overlay-session-exec")
+        .args(["sh", "-c", "pwd -P"])
+        .env("S2MM_DATA", &data)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert_eq!(
+        fs::canonicalize(&printed).unwrap(),
+        fs::canonicalize(&wanted).unwrap(),
+        "the wrapper must start the game from the caller's directory"
+    );
+    assert!(!data.join("overlay/original-cwd").exists(), "snapshot is consumed");
+    assert!(remove_root(&root));
+}
+
+#[test]
+fn session_exec_uses_the_callers_working_directory_inside_the_overlay() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("cwd-overlay");
+    let game = root.join("game");
+    let layer = root.join("mods/001-low");
+    let upper = root.join("overwrite");
+    let data = root.join("data");
+    let caller = root.join("caller");
+    write(&game.join("base.txt"), "base");
+    write(&layer.join("mod.txt"), "mod");
+    fs::create_dir_all(&upper).unwrap();
+    fs::create_dir_all(&caller).unwrap();
+    let work = make_work(&data, "cwd").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let session = serde_json::json!({
+        "game": game.to_string_lossy(),
+        "upper": upper.to_string_lossy(),
+        "work": work.to_string_lossy(),
+        "layers": [layer.to_string_lossy()],
+        "startedAt": now,
+        "origins": {},
+        "upperBefore": [],
+    });
+    fs::create_dir_all(data.join("overlay")).unwrap();
+    fs::write(data.join("overlay/session.json"), serde_json::to_vec(&session).unwrap()).unwrap();
+    fs::write(
+        data.join("overlay/original-cwd"),
+        caller.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+
+    let output = Command::new(BIN)
+        .arg("overlay-session-exec")
+        .args(["sh", "-c", "pwd -P"])
+        .env("S2MM_DATA", &data)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert_eq!(
+        fs::canonicalize(&printed).unwrap(),
+        fs::canonicalize(&caller).unwrap(),
+        "the game must start from the caller's directory, not the AppImage mount"
+    );
+    assert!(remove_root(&root));
+}
