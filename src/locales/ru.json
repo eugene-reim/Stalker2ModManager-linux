@@ -492,7 +492,7 @@
   "settings.launch.manualId": "ID Lutris (вручную)",
   "settings.launch.method": "Способ запуска",
   "settings.launch.overlay": "Режим overlay (экспериментально)",
-  "settings.launch.overlayHint": "Linux, Lutris и unprivileged user namespaces. Моды объединяются для запущенной игры, а не копируются в папку игры; если недоступно — обычный deploy.",
+  "settings.launch.overlayHint": "Linux, Lutris и Proton из конфигурации Lutris. Моды подмешиваются к запущенной игре через VFS процесса, а не копируются в папку игры; логи остаются в реальной папке. Если недоступно — обычный deploy.",
   "settings.launch.methodHint": "«Автоматически» запускает версии Steam через Steam, остальные — напрямую через EXE.",
   "settings.launch.noLutrisEntry": "Для этой игры не найдена запись Lutris. Выберите подходящую игру из списка.",
   "settings.launch.savedId": "Сохранённый ID: {id}",
