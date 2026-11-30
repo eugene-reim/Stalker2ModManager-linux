@@ -5,6 +5,10 @@ import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks"
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
 const params = new URLSearchParams(location.search);
+// Mirrors `persistence::normalize_language_value`: unknown values become English,
+// so `?lang=de` reproduces the production result instead of the system language.
+const langParam = (params.get("lang") ?? "").trim().toLowerCase();
+const mockLanguage = ["auto", "en", "ru"].includes(langParam) ? langParam : "en";
 let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
@@ -228,7 +232,7 @@ const state = (): AppState => ({
     checkUpdatesOnStart: true,
     libraryDir: null,
     firstRunDone: params.get("welcome") !== "1",
-    language: ["en", "ru"].includes(params.get("lang") ?? "") ? params.get("lang")! : "auto",
+    language: mockLanguage,
     ...settingsOverride,
     protectEngineIni,
     overlayStaging: false,

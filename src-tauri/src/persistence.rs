@@ -63,8 +63,8 @@ fn decode_db(bytes: &[u8]) -> Result<Db> {
     Ok(db)
 }
 
-/// A stored language that no longer exists (for example the removed German
-/// value) becomes English, so the settings selector never shows a blank entry.
+/// Keeps the stored language canonical on load; see
+/// [`normalize_language_value`] for the accepted values.
 fn normalize_language(db: &mut Db) {
     db.settings.language = normalize_language_value(&db.settings.language);
 }
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_german_language_becomes_english() {
+    fn language_setting_is_canonicalized_on_load() {
         let dir = temp();
         let mut db = Db::default();
         db.settings.language = "de".into();
@@ -223,7 +223,7 @@ mod tests {
         let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
         assert_eq!(restored.settings.language, "en");
 
-        // Values that must survive a load untouched, including odd casing.
+        // Values that must load as the canonical spelling, including odd casing.
         for (stored, expected) in [("auto", "auto"), ("ru", "ru"), (" RU ", "ru"), ("En", "en")] {
             db.settings.language = stored.into();
             save(&dir, &db).unwrap();
