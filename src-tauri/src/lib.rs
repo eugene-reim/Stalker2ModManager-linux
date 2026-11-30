@@ -174,6 +174,8 @@ impl Core {
             .flatten()
             .filter(|e| e.file_type().is_file())
             .map(|e| crate::util::rel_path(&root, e.path()))
+            // VFS bookkeeping is not user-visible Overwrite content.
+            .filter(|rel| !rel.split('/').any(|part| part.starts_with(".s2mm-")))
             .collect();
         out.sort();
         out
