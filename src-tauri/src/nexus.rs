@@ -94,16 +94,16 @@ pub fn parse_nxm(url: &str) -> Result<NxmLink> {
     let rest = url
         .trim()
         .strip_prefix("nxm://")
-        .ok_or_else(|| anyhow!(tr!("Kein nxm://-Link", "Not an nxm:// link", "Это не ссылка nxm://")))?;
+        .ok_or_else(|| anyhow!(tr!("Not an nxm:// link", "Это не ссылка nxm://")))?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     if parts.len() < 5 || !parts[1].eq_ignore_ascii_case("mods") || !parts[3].eq_ignore_ascii_case("files") {
-        bail!(tr!("Ungültiger nxm-Link: {url}", "Invalid nxm link: {url}", "Недопустимая ссылка nxm: {url}", url = url));
+        bail!(tr!("Invalid nxm link: {url}", "Недопустимая ссылка nxm: {url}", url = url));
     }
     let mut link = NxmLink {
         game: parts[0].to_lowercase(),
-        mod_id: parts[2].parse().context(tr!("Ungültige Mod-ID", "Invalid mod ID", "Недопустимый ID мода"))?,
-        file_id: parts[4].parse().context(tr!("Ungültige Datei-ID", "Invalid file ID", "Недопустимый ID файла"))?,
+        mod_id: parts[2].parse().context(tr!("Invalid mod ID", "Недопустимый ID мода"))?,
+        file_id: parts[4].parse().context(tr!("Invalid file ID", "Недопустимый ID файла"))?,
         key: None,
         expires: None,
     };
@@ -127,10 +127,10 @@ pub struct Client {
 impl Client {
     pub fn new(key: &str) -> Result<Self> {
         if !ENABLED {
-            bail!(tr!("Die Nexus-Mods-Anbindung ist in dieser Version deaktiviert.", "Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
+            bail!(tr!("Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
         }
         if key.trim().is_empty() {
-            bail!(tr!("Kein Nexus-API-Schlüssel hinterlegt (Einstellungen → Nexus Mods).", "No Nexus API key set (Settings → Nexus Mods).", "Не задан API-ключ Nexus (Настройки → Nexus Mods)."));
+            bail!(tr!("No Nexus API key set (Settings → Nexus Mods).", "Не задан API-ключ Nexus (Настройки → Nexus Mods)."));
         }
         let http = reqwest::Client::builder()
             .user_agent(concat!("S2MM/", env!("CARGO_PKG_VERSION")))
@@ -147,7 +147,7 @@ impl Client {
             .header("Application-Version", env!("CARGO_PKG_VERSION"))
             .send()
             .await
-            .context(tr!("Nexus Mods nicht erreichbar", "Nexus Mods not reachable", "Nexus Mods недоступен"))?;
+            .context(tr!("Nexus Mods not reachable", "Nexus Mods недоступен"))?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -156,14 +156,14 @@ impl Client {
                 .and_then(|v| v["message"].as_str().map(|s| s.to_string()))
                 .unwrap_or(body);
             match status.as_u16() {
-                401 => bail!(tr!("Nexus-API-Schlüssel ungültig: {msg}", "Invalid Nexus API key: {msg}", "Недопустимый API-ключ Nexus: {msg}", msg = msg)),
-                403 => bail!(tr!("Nexus verweigert den Zugriff: {msg}", "Nexus denied access: {msg}", "Nexus отклонил доступ: {msg}", msg = msg)),
-                404 => bail!(tr!("Nicht auf Nexus gefunden: {msg}", "Not found on Nexus: {msg}", "Не найдено на Nexus: {msg}", msg = msg)),
-                429 => bail!(tr!("Nexus-Anfragelimit erreicht, bitte später erneut versuchen.", "Nexus rate limit reached, please try again later.", "Достигнут лимит запросов Nexus, попробуйте позже.")),
-                _ => bail!(tr!("Nexus-Fehler {status}: {msg}", "Nexus error {status}: {msg}", "Ошибка Nexus {status}: {msg}", status = status, msg = msg)),
+                401 => bail!(tr!("Invalid Nexus API key: {msg}", "Недопустимый API-ключ Nexus: {msg}", msg = msg)),
+                403 => bail!(tr!("Nexus denied access: {msg}", "Nexus отклонил доступ: {msg}", msg = msg)),
+                404 => bail!(tr!("Not found on Nexus: {msg}", "Не найдено на Nexus: {msg}", msg = msg)),
+                429 => bail!(tr!("Nexus rate limit reached, please try again later.", "Достигнут лимит запросов Nexus, попробуйте позже.")),
+                _ => bail!(tr!("Nexus error {status}: {msg}", "Ошибка Nexus {status}: {msg}", status = status, msg = msg)),
             }
         }
-        Ok(resp.json().await.context(tr!("Antwort von Nexus nicht lesbar", "Cannot read the Nexus response", "Не удалось прочитать ответ Nexus"))?)
+        Ok(resp.json().await.context(tr!("Cannot read the Nexus response", "Не удалось прочитать ответ Nexus"))?)
     }
 
     pub async fn validate(&self) -> Result<NexusUser> {
@@ -194,7 +194,7 @@ impl Client {
         }
         let links: Vec<serde_json::Value> = self.get(&path).await.map_err(|e| {
             if key.is_none() {
-                anyhow!(tr!("{e:#}\nDirekte Downloads sind nur mit Nexus Premium möglich – nutze den Button „Mod Manager Download“ auf der Nexus-Seite.", "{e:#}\nDirect downloads require Nexus Premium – use the “Mod Manager Download” button on the Nexus page.", "{e:#}\nПрямые загрузки требуют Nexus Premium — используйте кнопку «Mod Manager Download» на странице Nexus.", e = e))
+                anyhow!(tr!("{e:#}\nDirect downloads require Nexus Premium – use the “Mod Manager Download” button on the Nexus page.", "{e:#}\nПрямые загрузки требуют Nexus Premium — используйте кнопку «Mod Manager Download» на странице Nexus.", e = e))
             } else {
                 e
             }
@@ -203,7 +203,7 @@ impl Client {
             .iter()
             .find_map(|l| l["URI"].as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!(tr!("Nexus hat keinen Download-Link geliefert", "Nexus did not return a download link", "Nexus не вернул ссылку на загрузку")))
+            .ok_or_else(|| anyhow!(tr!("Nexus did not return a download link", "Nexus не вернул ссылку на загрузку")))
     }
 
     /// Streams `url` into `dest`, reporting (received, total).
@@ -216,7 +216,7 @@ impl Client {
         let mut stream = resp.bytes_stream();
         let mut last = 0u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.context(tr!("Download abgebrochen", "Download interrupted", "Загрузка прервана"))?;
+            let chunk = chunk.context(tr!("Download interrupted", "Загрузка прервана"))?;
             file.write_all(&chunk).await?;
             received += chunk.len() as u64;
             if received - last > 512 * 1024 {
@@ -258,7 +258,7 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
 pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Option<String>> {
     use winreg::enums::*;
     if enable && !ENABLED {
-        bail!(tr!("Die Nexus-Mods-Anbindung ist in dieser Version deaktiviert.", "Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
+        bail!(tr!("Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
     }
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -327,7 +327,6 @@ fn executable_path() -> Result<PathBuf> {
         }
     }
     std::env::current_exe().context(tr!(
-        "S2MM-Programmdatei nicht gefunden",
         "S2MM executable not found",
         "Исполняемый файл S2MM не найден"
     ))
@@ -356,7 +355,6 @@ fn current_handler() -> Result<Option<String>> {
         .args(["query", "default", "x-scheme-handler/nxm"])
         .output()
         .context(tr!(
-            "xdg-mime nicht gefunden. Installiere xdg-utils.",
             "xdg-mime not found. Install xdg-utils.",
             "xdg-mime не найден. Установите xdg-utils."
         ))?;
@@ -373,13 +371,11 @@ fn set_default_handler(handler: &str) -> Result<()> {
         .args(["default", handler, "x-scheme-handler/nxm"])
         .status()
         .context(tr!(
-            "xdg-mime nicht gefunden. Installiere xdg-utils.",
             "xdg-mime not found. Install xdg-utils.",
             "xdg-mime не найден. Установите xdg-utils."
         ))?;
     if !status.success() {
         bail!(tr!(
-            "xdg-mime konnte den Handler nicht setzen",
             "xdg-mime could not set the handler",
             "xdg-mime не удалось установить обработчик"
         ));
@@ -429,7 +425,6 @@ fn remove_mime_default() {
 pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Option<String>> {
     if enable && !ENABLED {
         bail!(tr!(
-            "Die Nexus-Mods-Anbindung ist in dieser Version deaktiviert.",
             "Nexus Mods integration is disabled in this version.",
             "Интеграция с Nexus Mods отключена в этой версии."
         ));
@@ -461,7 +456,6 @@ pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Opti
 #[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn set_protocol_handler(_enable: bool, _previous: Option<&str>) -> Result<Option<String>> {
     bail!(tr!(
-        "nxm-Links werden auf dieser Plattform nicht unterstützt",
         "nxm links are not supported on this platform",
         "Ссылки nxm не поддерживаются на этой платформе"
     ))

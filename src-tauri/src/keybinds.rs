@@ -127,7 +127,7 @@ pub fn scan_file(text: &str, rel: &str, mod_id: &str, mod_name: &str, enabled: b
                     } else if !pending_comment.is_empty() {
                         pending_comment.clone()
                     } else {
-                        tr!("Zeile {}", "Line {}", "Строка {}", i + 1)
+                        tr!("Line {}", "Строка {}", i + 1)
                     };
                     push("ue4ss", action, key, mods, "ue4ss");
                 }
@@ -178,17 +178,17 @@ pub fn scan_file(text: &str, rel: &str, mod_id: &str, mod_name: &str, enabled: b
 pub fn rebind(path: &Path, b: &Binding, key: &str, modifiers: &[String]) -> Result<()> {
     let ok_key = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.is_empty();
     if !ok_key {
-        bail!(tr!("Ungültiger Tastenname: {key}", "Invalid key name: {key}", "Недопустимое имя клавиши: {key}", key = key));
+        bail!(tr!("Invalid key name: {key}", "Недопустимое имя клавиши: {key}", key = key));
     }
     let text = std::fs::read_to_string(path)?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-    let line = lines.get_mut(b.line - 1).ok_or_else(|| anyhow!(tr!("Zeile {} nicht gefunden", "Line {} not found", "Строка {} не найдена", b.line)))?;
+    let line = lines.get_mut(b.line - 1).ok_or_else(|| anyhow!(tr!("Line {} not found", "Строка {} не найдена", b.line)))?;
     match (b.source.as_str(), b.style.as_str()) {
         ("ue4ss", _) => {
-            let start = line.find("RegisterKeyBind(").ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))? + "RegisterKeyBind(".len();
+            let start = line.find("RegisterKeyBind(").ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))? + "RegisterKeyBind(".len();
             let rest = &line[start..];
-            let key_start = start + rest.find("Key.").ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))?;
+            let key_start = start + rest.find("Key.").ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))?;
             let after_key = key_start + 4 + ident_at(&line[key_start + 4..]).len();
             // Drop an existing modifier table directly after the key.
             let tail = &line[after_key..];
@@ -197,7 +197,7 @@ pub fn rebind(path: &Path, b: &Binding, key: &str, modifiers: &[String]) -> Resu
             if let Some(r) = trimmed.strip_prefix(',') {
                 if r.trim_start().starts_with('{') {
                     let brace = after_key + (tail.len() - trimmed.len()) + 1 + (r.len() - r.trim_start().len());
-                    let close = line[brace..].find('}').ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))?;
+                    let close = line[brace..].find('}').ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))?;
                     tail_start = brace + close + 1;
                 }
             }
@@ -209,14 +209,14 @@ pub fn rebind(path: &Path, b: &Binding, key: &str, modifiers: &[String]) -> Resu
             *line = format!("{}Key.{key}{mods}{}", &line[..key_start], &line[tail_start..]);
         }
         (_, "ue4ss") => {
-            let pos = line.find("Key.").ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))?;
+            let pos = line.find("Key.").ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))?;
             let end = pos + 4 + ident_at(&line[pos + 4..]).len();
             *line = format!("{}Key.{key}{}", &line[..pos], &line[end..]);
         }
         _ => {
             // Replace the old value after the separator.
-            let sep = line.find(['=', ':']).ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))?;
-            let value_pos = line[sep..].find(&b.key).map(|p| p + sep).ok_or_else(|| anyhow!(tr!("Datei wurde verändert", "The file was changed", "Файл был изменён")))?;
+            let sep = line.find(['=', ':']).ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))?;
+            let value_pos = line[sep..].find(&b.key).map(|p| p + sep).ok_or_else(|| anyhow!(tr!("The file was changed", "Файл был изменён")))?;
             *line = format!("{}{key}{}", &line[..value_pos], &line[value_pos + b.key.len()..]);
         }
     }
@@ -227,13 +227,13 @@ pub fn rebind(path: &Path, b: &Binding, key: &str, modifiers: &[String]) -> Resu
 /// A small, conservative list of default game keys used for conflict hints.
 pub fn game_defaults() -> Vec<Binding> {
     [
-        (tr!("Bewegen", "Move", "Движение"), "W"), (tr!("Bewegen", "Move", "Движение"), "A"), (tr!("Bewegen", "Move", "Движение"), "S"),
-        (tr!("Bewegen", "Move", "Движение"), "D"), (tr!("Springen", "Jump", "Прыжок"), "SPACE"), (tr!("Ducken", "Crouch", "Присесть"), "C"),
-        (tr!("Sprinten", "Sprint", "Бег"), "LEFT_SHIFT"), (tr!("Nachladen", "Reload", "Перезарядка"), "R"),
-        (tr!("PDA / Inventar", "PDA / inventory", "КПК / инвентарь"), "TAB"), (tr!("Schnellspeichern", "Quick save", "Быстрое сохранение"), "F5"),
-        (tr!("Schnellladen", "Quick load", "Быстрая загрузка"), "F9"), (tr!("Menü", "Menu", "Меню"), "ESCAPE"),
-        (tr!("Waffe 1", "Weapon 1", "Оружие 1"), "ONE"), (tr!("Waffe 2", "Weapon 2", "Оружие 2"), "TWO"),
-        (tr!("Waffe 3", "Weapon 3", "Оружие 3"), "THREE"), (tr!("Waffe 4", "Weapon 4", "Оружие 4"), "FOUR"),
+        (tr!("Move", "Движение"), "W"), (tr!("Move", "Движение"), "A"), (tr!("Move", "Движение"), "S"),
+        (tr!("Move", "Движение"), "D"), (tr!("Jump", "Прыжок"), "SPACE"), (tr!("Crouch", "Присесть"), "C"),
+        (tr!("Sprint", "Бег"), "LEFT_SHIFT"), (tr!("Reload", "Перезарядка"), "R"),
+        (tr!("PDA / inventory", "КПК / инвентарь"), "TAB"), (tr!("Quick save", "Быстрое сохранение"), "F5"),
+        (tr!("Quick load", "Быстрая загрузка"), "F9"), (tr!("Menu", "Меню"), "ESCAPE"),
+        (tr!("Weapon 1", "Оружие 1"), "ONE"), (tr!("Weapon 2", "Оружие 2"), "TWO"),
+        (tr!("Weapon 3", "Оружие 3"), "THREE"), (tr!("Weapon 4", "Оружие 4"), "FOUR"),
     ]
     .iter()
     .enumerate()
@@ -241,7 +241,7 @@ pub fn game_defaults() -> Vec<Binding> {
         id: format!("game:{i}"),
         source: "game".into(),
         mod_id: None,
-        mod_name: tr!("Stalker 2 (Standard)", "Stalker 2 (default)", "Stalker 2 (по умолчанию)"),
+        mod_name: tr!("Stalker 2 (default)", "Stalker 2 (по умолчанию)"),
         enabled: true,
         file: None,
         line: 0,

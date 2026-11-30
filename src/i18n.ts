@@ -1,30 +1,27 @@
 // Key-based UI translations. Every UI string lives in the JSON dictionaries.
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
-import de from "./locales/de.json";
 
-export type Lang = "de" | "en" | "ru";
+export type Lang = "en" | "ru";
 export type MessageKey = keyof typeof en;
 /** Base key of a plural group such as `key.one` / `key.few` / `key.many` / `key.other`. */
 type PluralBase<K> = K extends `${infer Base}.other` ? Base : never;
 export type PluralKey = PluralBase<MessageKey>;
 
 export const LANGUAGES: { id: Lang; label: string }[] = [
-  { id: "de", label: "Deutsch" },
   { id: "en", label: "English" },
   { id: "ru", label: "Русский" },
 ];
 
 const canonical: Record<MessageKey, string> = en;
-const dictionaries: Record<Lang, Record<MessageKey, string>> = { de, en, ru };
+const dictionaries: Record<Lang, Record<MessageKey, string>> = { en, ru };
 
 let current: Lang = "en";
 
 /** "auto" follows the system/browser language. */
 export function resolveLang(setting: string | null | undefined): Lang {
-  if (setting === "de" || setting === "en" || setting === "ru") return setting;
+  if (setting === "en" || setting === "ru") return setting;
   const sys = (navigator.languages?.[0] || navigator.language || "en").toLowerCase();
-  if (sys.startsWith("de")) return "de";
   if (sys.startsWith("ru")) return "ru";
   return "en";
 }
@@ -63,5 +60,5 @@ export function tp(key: PluralKey, count: number, vars?: Record<string, string |
 }
 
 export function locale(): string {
-  return current === "de" ? "de-DE" : current === "ru" ? "ru-RU" : "en-GB";
+  return current === "ru" ? "ru-RU" : "en-GB";
 }

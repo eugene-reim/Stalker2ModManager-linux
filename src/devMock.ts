@@ -208,11 +208,7 @@ let mods: ModView[] = [
 
 const state = (): AppState => ({
   recoveryWarnings: params.has("recovery")
-    ? [
-        params.get("lang") === "de"
-          ? "Mod aus der Bibliothek wiederhergestellt (deaktiviert)."
-          : "Mod recovered from the library (disabled).",
-      ]
+    ? [params.get("lang") === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
     : [],
   settings: {
     gamePath: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl",

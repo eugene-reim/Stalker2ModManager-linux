@@ -133,8 +133,8 @@ impl Manifest {
         if !path.exists() {
             return Ok(Manifest::default());
         }
-        let data = std::fs::read(path).with_context(|| tr!("{} lesen", "Reading {}", "Чтение {}", path.display()))?;
-        serde_json::from_slice(&data).with_context(|| tr!("{} ist beschädigt", "{} is damaged", "{} повреждён", path.display()))
+        let data = std::fs::read(path).with_context(|| tr!("Reading {}", "Чтение {}", path.display()))?;
+        serde_json::from_slice(&data).with_context(|| tr!("{} is damaged", "{} повреждён", path.display()))
     }
 
     /// Writes the manifest atomically (unique temp file + rename, see `util::write_json`).

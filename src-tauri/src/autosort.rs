@@ -67,11 +67,11 @@ pub fn sort(mods: &[SortInput]) -> Vec<SortEntry> {
         .map(|(i, m, r, why)| {
             let _ = why;
             let reason = match r {
-                0 => tr!("Grundlage/Framework", "Framework/base", "Основа/фреймворк"),
-                1 => tr!("Skript-/DLL-Mod ohne Pak-Konflikte", "Script/DLL mod without pak conflicts", "Скриптовый/DLL-мод без конфликтов pak"),
-                3 => tr!("Patch/Kompatibilität – muss gewinnen", "Patch/compatibility – has to win", "Патч/совместимость — должен побеждать"),
-                _ if m.assets > 0 => tr!("Pak-Mod · {} Assets", "Pak mod · {} assets", "Pak-мод · {} ресурсов", m.assets),
-                _ => tr!("Pak-Mod", "Pak mod", "Pak-мод"),
+                0 => tr!("Framework/base", "Основа/фреймворк"),
+                1 => tr!("Script/DLL mod without pak conflicts", "Скриптовый/DLL-мод без конфликтов pak"),
+                3 => tr!("Patch/compatibility – has to win", "Патч/совместимость — должен побеждать"),
+                _ if m.assets > 0 => tr!("Pak mod · {} assets", "Pak-мод · {} ресурсов", m.assets),
+                _ => tr!("Pak mod", "Pak-мод"),
             };
             (i, m, reason)
         })
@@ -92,7 +92,7 @@ pub fn sort(mods: &[SortInput]) -> Vec<SortEntry> {
             let entry = order.remove(from);
             let at = order.iter().position(|(_, m, _)| m.id == parent).unwrap() + 1;
             let parent_name = mods.iter().find(|m| m.id == parent).unwrap().name.clone();
-            order.insert(at, (entry.0, entry.1, tr!("Patch für „{p}“ – direkt danach", "Patch for “{p}” – right after it", "Патч для «{p}» — сразу после него", p = parent_name)));
+            order.insert(at, (entry.0, entry.1, tr!("Patch for “{p}” – right after it", "Патч для «{p}» — сразу после него", p = parent_name)));
         }
     }
 

@@ -301,7 +301,6 @@ impl Staging {
         }
         if !game_path.is_dir() {
             return Err(BeginRunError::Staging(anyhow!(tr!(
-                "Spielordner {} existiert nicht",
                 "Game folder {} does not exist",
                 "Папка игры {} не существует",
                 game_path.display()
@@ -309,7 +308,6 @@ impl Staging {
         }
         if !deployment.game_path.is_empty() && !same_path(Path::new(&deployment.game_path), game_path) {
             return Err(BeginRunError::Staging(anyhow!(tr!(
-                "Deployment gehört zu einem anderen Spielordner: {}",
                 "Deployment belongs to a different game folder: {}",
                 "Развёртывание относится к другой папке игры: {}",
                 deployment.game_path
@@ -385,11 +383,10 @@ impl Staging {
     /// run are recorded. The baseline and created-directory list stay unchanged.
     pub fn record_deployment(&self, game_path: &Path, plan: &Plan, deployment: &Deployment) -> Result<()> {
         let Some(mut state) = self.load_run_state()? else {
-            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+            bail!(tr!("No staging run is active", "Нет активного staging-запуска"));
         };
         if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
             bail!(tr!(
-                "Staging-Lauf gehört zu einem anderen Spielordner: {}",
                 "Staging run belongs to a different game folder: {}",
                 "Staging-запуск относится к другой папке игры: {}",
                 state.game_path
@@ -453,14 +450,12 @@ impl Staging {
     pub fn begin_overlay(&self, game_path: &Path) -> Result<()> {
         if self.paths.run.exists() || self.paths.lock.exists() {
             bail!(tr!(
-                "Es läuft bereits ein S2MM-Prozess. Bitte zuerst beenden.",
                 "An S2MM-owned process is already running. Stop it first.",
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
         }
         if !game_path.is_dir() {
             bail!(tr!(
-                "Spielordner {} existiert nicht",
                 "Game folder {} does not exist",
                 "Папка игры {} не существует",
                 game_path.display()
@@ -476,7 +471,7 @@ impl Staging {
             .write(true)
             .create_new(true)
             .open(&self.paths.lock)
-            .context(tr!("Sperre anlegen", "Creating lock", "Создание блокировки"))?;
+            .context(tr!("Creating lock", "Создание блокировки"))?;
         let state = RunState {
             game_path: game_path.to_string_lossy().into_owned(),
             started_at: now(),
@@ -515,7 +510,7 @@ impl Staging {
         pid: Option<u32>,
     ) -> Result<()> {
         let Some(mut state) = self.load_run_state()? else {
-            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+            bail!(tr!("No staging run is active", "Нет активного staging-запуска"));
         };
         state.kind = kind;
         state.tool_id = tool_id;
@@ -539,12 +534,11 @@ impl Staging {
     /// Executes recovery for the current run and clears its state.
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
         let Some(state) = self.load_run_state()? else {
-            bail!(tr!("Kein Staging-Lauf aktiv", "No staging run is active", "Нет активного staging-запуска"));
+            bail!(tr!("No staging run is active", "Нет активного staging-запуска"));
         };
         ensure_state_stopped(&state, default_game_running())?;
         if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
             bail!(tr!(
-                "Staging-Lauf gehört zu einem anderen Spielordner: {}",
                 "Staging run belongs to a different game folder: {}",
                 "Staging-запуск относится к другой папке игры: {}",
                 state.game_path
@@ -571,7 +565,7 @@ impl Staging {
             // while the game is running: there is nothing to recover.
             if self.paths.lock.exists() {
                 std::fs::remove_file(&self.paths.lock)
-                    .with_context(|| tr!("Sperre {} entfernen", "Removing lock {}", "Удаление блокировки {}", self.paths.lock.display()))?;
+                    .with_context(|| tr!("Removing lock {}", "Удаление блокировки {}", self.paths.lock.display()))?;
             }
             return Ok(RecoveryOutcome::default());
         };
@@ -587,7 +581,6 @@ impl Staging {
         let game_path = PathBuf::from(&state.game_path);
         if !game_path.is_dir() {
             bail!(tr!(
-                "Spielordner {} aus dem Staging-Lauf existiert nicht",
                 "Game folder {} from the staging run does not exist",
                 "Папка игры {} из staging-запуска не существует",
                 game_path.display()
@@ -617,7 +610,6 @@ impl Staging {
     fn recover_state(&self, state: &RunState, game_path: &Path) -> Result<RecoveryOutcome> {
         if !self.paths.manifest.exists() {
             bail!(tr!(
-                "Staging-Manifest fehlt: {}",
                 "Staging manifest is missing: {}",
                 "Отсутствует staging-манифест: {}",
                 self.paths.manifest.display()
@@ -625,7 +617,6 @@ impl Staging {
         }
         if !self.paths.baseline.exists() {
             bail!(tr!(
-                "Staging-Baseline fehlt: {}",
                 "Staging baseline is missing: {}",
                 "Отсутствует staging-baseline: {}",
                 self.paths.baseline.display()
@@ -670,7 +661,7 @@ impl Staging {
             }
         }
         match first_error {
-            Some(error) => Err(error).with_context(|| tr!("Staging-Status aufräumen", "Cleaning up staging state", "Очистка staging-состояния")),
+            Some(error) => Err(error).with_context(|| tr!("Cleaning up staging state", "Очистка staging-состояния")),
             None => Ok(()),
         }
     }
@@ -690,7 +681,6 @@ fn ensure_state_stopped(state: &RunState, game_running: bool) -> Result<()> {
     if state.kind == RunKind::Tool {
         if let Some(pid) = state.pid.filter(|pid| crate::game::process_group_alive(*pid)) {
             bail!(tr!(
-                "Das Tool läuft noch (PID {pid}). Bitte warten oder „Stop“ verwenden.",
                 "The tool is still running (PID {pid}). Wait or use “Stop”.",
                 "Инструмент всё ещё работает (PID {pid}). Подождите или нажмите «Stop».",
                 pid = pid
@@ -705,7 +695,6 @@ fn ensure_state_stopped(state: &RunState, game_running: bool) -> Result<()> {
 fn ensure_game_stopped_with(running: bool) -> Result<()> {
     if running {
         bail!(tr!(
-            "Stalker 2 läuft gerade. Bitte das Spiel schließen und erneut versuchen.",
             "Stalker 2 is running. Please close the game and try again.",
             "Stalker 2 запущен. Закройте игру и попробуйте снова."
         ));
@@ -841,19 +830,18 @@ fn restore_file(game_path: &Path, target: &str, backup: &str, outcome: &mut Reco
     if path.exists() {
         if path.is_dir() {
             bail!(tr!(
-                "Ziel ist ein Ordner, kein Deployment-File: {}",
                 "Target is a folder, not a deployment file: {}",
                 "Цель является папкой, а не файлом развёртывания: {}",
                 path.display()
             ));
         }
-        std::fs::remove_file(&path).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", target))?;
+        std::fs::remove_file(&path).with_context(|| tr!("Removing {}", "Удаление {}", target))?;
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     move_path(&backup, &path)
-        .with_context(|| tr!("Original {} wiederherstellen", "Restoring original {}", "Восстановление оригинала {}", target))?;
+        .with_context(|| tr!("Restoring original {}", "Восстановление оригинала {}", target))?;
     outcome.restored += 1;
     Ok(())
 }
@@ -863,13 +851,12 @@ fn remove_file(game_path: &Path, target: &str, outcome: &mut RecoveryOutcome) ->
     if path.exists() {
         if path.is_dir() {
             bail!(tr!(
-                "Ziel ist ein Ordner, kein Deployment-File: {}",
                 "Target is a folder, not a deployment file: {}",
                 "Цель является папкой, а не файлом развёртывания: {}",
                 path.display()
             ));
         }
-        std::fs::remove_file(&path).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", target))?;
+        std::fs::remove_file(&path).with_context(|| tr!("Removing {}", "Удаление {}", target))?;
         outcome.removed += 1;
     } else {
         outcome.left_alone += 1;
@@ -885,7 +872,6 @@ fn move_to_overwrite(game_path: &Path, overwrite: &Path, target: &str, outcome: 
     }
     if source.is_dir() {
         bail!(tr!(
-            "Nur Dateien können nach Overwrite verschoben werden: {}",
             "Only files can be moved to Overwrite: {}",
             "В Overwrite можно перемещать только файлы: {}",
             target
@@ -896,7 +882,7 @@ fn move_to_overwrite(game_path: &Path, overwrite: &Path, target: &str, outcome: 
         std::fs::create_dir_all(parent)?;
     }
     move_path(&source, &destination)
-        .with_context(|| tr!("{} nach Overwrite verschieben", "Moving {} to Overwrite", "Перемещение {} в Overwrite", target))?;
+        .with_context(|| tr!("Moving {} to Overwrite", "Перемещение {} в Overwrite", target))?;
     outcome.moved_to_overwrite += 1;
     outcome.overwrite.push(OverwriteMove {
         source: target.to_string(),
@@ -931,7 +917,6 @@ fn unique_overwrite_path(overwrite: &Path, target: &str) -> Result<(PathBuf, boo
         }
     }
     bail!(tr!(
-        "Kein freier Overwrite-Name für {}",
         "No free Overwrite name for {}",
         "Нет свободного имени Overwrite для {}",
         target
@@ -981,7 +966,7 @@ fn cleanup_empty_dirs(game_path: &Path, created: &[String], manifest: &Manifest)
 fn normalize_relative(value: &str) -> Result<String> {
     let value = value.replace('\\', "/");
     if value.is_empty() || value.starts_with('/') || value.contains(':') {
-        bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+        bail!(tr!("Invalid game path: {}", "Недопустимый путь игры: {}", value));
     }
     let mut parts = Vec::new();
     for part in value.split('/') {
@@ -989,12 +974,12 @@ fn normalize_relative(value: &str) -> Result<String> {
             continue;
         }
         if part == ".." {
-            bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+            bail!(tr!("Invalid game path: {}", "Недопустимый путь игры: {}", value));
         }
         parts.push(part);
     }
     if parts.is_empty() {
-        bail!(tr!("Ungültiger Spielpfad: {}", "Invalid game path: {}", "Недопустимый путь игры: {}", value));
+        bail!(tr!("Invalid game path: {}", "Недопустимый путь игры: {}", value));
     }
     Ok(parts.join("/"))
 }

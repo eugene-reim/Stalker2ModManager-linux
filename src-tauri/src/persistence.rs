@@ -19,7 +19,6 @@ pub fn save(data: &Path, db: &Db) -> Result<()> {
         }
     }
     write_json(&primary, db).with_context(|| tr!(
-        "Speichern fehlgeschlagen; der aktuelle Stand liegt in state.recovery.json",
         "Saving failed; the current state is available in state.recovery.json", "Не удалось сохранить; текущее состояние доступно в state.recovery.json"
     ))?;
     for entry in &db.mods {
@@ -79,7 +78,6 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
     let mut db = if candidates.is_empty() {
         if !errors.is_empty() {
             bail!("{}\n{}", tr!(
-                "Kein lesbarer Datenstand gefunden. Die Dateien bleiben unverändert; bitte die Sicherung prüfen.",
                 "No readable state found. Files have been left unchanged; please check your backup.", "Читаемое состояние не найдено. Файлы не изменены; проверьте резервную копию."
             ), errors.join("\n"));
         }
@@ -93,7 +91,7 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
         let (_, _, name, db) = candidates.remove(0);
         if name != "state.json" || !errors.is_empty() {
-            warnings.push(tr!("Datenstand aus {name} wiederhergestellt. Bitte Profile und Mod-Reihenfolge prüfen.", "State restored from {name}. Please review your profiles and mod order.", "Состояние восстановлено из {name}. Проверьте профили и порядок модов.", name = name));
+            warnings.push(tr!("State restored from {name}. Please review your profiles and mod order.", "Состояние восстановлено из {name}. Проверьте профили и порядок модов.", name = name));
         }
         db
     };
@@ -124,7 +122,7 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
                     layout: analysis.layout, selection: Default::default(), excluded_files: Default::default(), dll_targets: Default::default(), forced_files: Default::default(), forced_dirs: Default::default(), generated_from: None, fixed_targets: Default::default(), update: None,
                 }
             });
-            warnings.push(tr!("Mod „{}“ aus der Bibliothek wiederhergestellt (deaktiviert).", "Mod “{}” recovered from the library (disabled).", "Мод «{}» восстановлен из библиотеки (отключён).", entry.name));
+            warnings.push(tr!("Mod “{}” recovered from the library (disabled).", "Мод «{}» восстановлен из библиотеки (отключён).", entry.name));
             db.mods.push(entry);
         }
     }

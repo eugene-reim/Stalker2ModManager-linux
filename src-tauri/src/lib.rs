@@ -204,9 +204,9 @@ impl Core {
     }
 
     fn require_game(&self) -> Result<GameInfo> {
-        let g = self.game().ok_or_else(|| anyhow!(tr!("Kein Spielordner festgelegt", "No game folder set", "Папка игры не задана")))?;
+        let g = self.game().ok_or_else(|| anyhow!(tr!("No game folder set", "Папка игры не задана")))?;
         if !g.valid {
-            bail!(tr!("Der Spielordner {} enthält keine Stalker-2-Installation", "The folder {} does not contain Stalker 2", "В папке {} нет Stalker 2", g.path));
+            bail!(tr!("The folder {} does not contain Stalker 2", "В папке {} нет Stalker 2", g.path));
         }
         Ok(g)
     }
@@ -440,7 +440,6 @@ fn normalize_downloads(list: &mut Vec<Download>) {
         if d.state == "running" {
             d.state = "failed".into();
             d.error = Some(tr!(
-                "Download durch einen Neustart unterbrochen",
                 "Download interrupted by an app restart",
                 "Загрузка прервана перезапуском приложения"
             ));
@@ -448,7 +447,6 @@ fn normalize_downloads(list: &mut Vec<Download>) {
         if matches!(d.state.as_str(), "done" | "failed") && !Path::new(&d.path).is_file() {
             d.state = "failed".into();
             d.error = Some(tr!(
-                "Datei nicht mehr vorhanden",
                 "File is no longer present",
                 "Файл больше не существует"
             ));
@@ -573,7 +571,6 @@ fn save_downloads(core: &AppCore) {
     if let Err(e) = write_json(&downloads_path(core), &list) {
         if let Ok(mut c) = core.core.try_lock() {
             c.recovery_warnings.push(tr!(
-                "Download-Verlauf konnte nicht gespeichert werden: {e:#}",
                 "Could not save download history: {e:#}",
                 "Не удалось сохранить историю загрузок: {e:#}",
                 e = e
@@ -623,7 +620,7 @@ async fn detect_lutris_games(path: Option<String>) -> Res<lutris::LutrisDiscover
 async fn set_game_path(core: State<'_, AppCore>, path: String, platform: Option<Platform>) -> Res<StateView> {
     with_core(&core, move |c| {
         let root = game::normalize_root(Path::new(&path))
-            .ok_or_else(|| anyhow!(tr!("In {path} wurde kein Stalker 2 gefunden (erwartet: Ordner mit „Stalker2\\Content\\Paks“).", "No Stalker 2 found in {path} (expected a folder containing “Stalker2\\Content\\Paks”).", "В {path} не найден Stalker 2 (ожидается папка с «Stalker2\\Content\\Paks»).", path = path)))?;
+            .ok_or_else(|| anyhow!(tr!("No Stalker 2 found in {path} (expected a folder containing “Stalker2\\Content\\Paks”).", "В {path} не найден Stalker 2 (ожидается папка с «Stalker2\\Content\\Paks»).", path = path)))?;
         c.db.settings.game_path = Some(root.to_string_lossy().into_owned());
         c.db.settings.platform = platform.unwrap_or_else(|| game::guess_platform(&root));
         c.save()?;
@@ -670,7 +667,6 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         staging.ensure_run_stopped()?;
         if !staging::launch::try_begin_run(&app_core.staging_watch) {
             bail!(tr!(
-                "Es läuft bereits ein S2MM-Prozess. Bitte zuerst beenden.",
                 "An S2MM-owned process is already running. Stop it first.",
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
@@ -689,7 +685,6 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
                     {
                         let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
                             anyhow!(tr!(
-                                "Lutris-Laufzeit nicht gefunden",
                                 "Lutris runtime not found",
                                 "Рантайм Lutris не найден"
                             ))
@@ -898,18 +893,17 @@ fn direct_spec(
         .exe
         .as_deref()
         .or_else(|| game.exe.as_deref().map(Path::new))
-        .ok_or_else(|| anyhow!(tr!("Keine Spiel-EXE gefunden", "No game executable found", "Исполняемый файл игры не найден")))?;
+        .ok_or_else(|| anyhow!(tr!("No game executable found", "Исполняемый файл игры не найден")))?;
     let runner = runtime
         .runner
         .as_deref()
-        .ok_or_else(|| anyhow!(tr!("Lutris-Runner nicht gefunden", "Lutris runner not found", "Раннер Lutris не найден")))?;
+        .ok_or_else(|| anyhow!(tr!("Lutris runner not found", "Раннер Lutris не найден")))?;
     let prefix = Path::new(&runtime.prefix);
     let proton = Path::new(runner).join("proton");
     if !proton.is_file() {
         bail!(
             "{}",
             tr!(
-                "Proton in der Lutris-Laufzeit nicht gefunden",
                 "Proton not found in the Lutris runtime",
                 "Proton не найден в рантайме Lutris"
             )
@@ -983,12 +977,11 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .iter()
             .find(|tool| tool.id == id)
             .cloned()
-            .ok_or_else(|| anyhow!(tr!("Tool nicht gefunden", "Tool not found", "Инструмент не найден")))?;
+            .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         staging.ensure_run_stopped()?;
         if !staging::launch::try_begin_run(&app_core.staging_watch) {
             bail!(tr!(
-                "Es läuft bereits ein S2MM-Prozess. Bitte zuerst beenden.",
                 "An S2MM-owned process is already running. Stop it first.",
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
@@ -1038,7 +1031,6 @@ async fn stop_run(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let Some(state) = status.run else {
             if game::is_running() {
                 bail!(tr!(
-                    "Stalker 2 wurde außerhalb von S2MM gestartet und kann hier nicht beendet werden.",
                     "Stalker 2 was started outside S2MM and cannot be stopped here.",
                     "Stalker 2 запущен вне S2MM и не может быть остановлен здесь."
                 ));
@@ -1049,7 +1041,6 @@ async fn stop_run(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
             staging::state::RunKind::Tool => {
                 let Some(pid) = state.pid else {
                     bail!(tr!(
-                        "Der Tool-Prozess ist unbekannt; der Lauf bleibt für die Wiederherstellung erhalten.",
                         "The tool process is unknown; the run is kept for recovery.",
                         "Процесс инструмента неизвестен; запуск сохранён для восстановления."
                     ));
@@ -1094,7 +1085,6 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
                     app,
                     "error",
                     tr!(
-                        "Staging beendet, aber deployment.json konnte nicht geleert werden: {error:#}",
                         "Staging finished, but deployment.json could not be cleared: {error:#}",
                         "Staging завершён, но deployment.json не удалось очистить: {error:#}",
                         error = error
@@ -1110,7 +1100,6 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
                 app,
                 "success",
                 tr!(
-                    "Staging abgeschlossen: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {captured} Konfigurationen übernommen, {dirs} Ordner aufgeräumt.",
                     "Staging finished: {removed} removed, {restored} restored, {moved} moved to Overwrite, {captured} config changes saved, {dirs} folders cleaned.",
                     "Staging завершён: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, сохранено конфигураций {captured}, очищено папок {dirs}.",
                     removed = result.removed,
@@ -1127,7 +1116,6 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
                 app,
                 "error",
                 tr!(
-                    "Staging nach dem Prozessende fehlgeschlagen: {error:#}. Der Lauf bleibt für die Wiederherstellung erhalten.",
                     "Staging after process exit failed: {error:#}. The run is kept for recovery.",
                     "Staging после завершения процесса не удался: {error:#}. Запуск сохранён для восстановления.",
                     error = error
@@ -1159,7 +1147,6 @@ fn spawn_game_watcher(app: AppHandle, app_core: AppCore, game_path: PathBuf, sta
                     &app,
                     "error",
                     tr!(
-                        "Das Spiel wurde nicht gestartet. Der Staging-Lauf bleibt für die Wiederherstellung erhalten.",
                         "The game did not start. The staging run is kept for recovery.",
                         "Игра не запустилась. Staging-запуск сохранён для восстановления."
                     ),
@@ -1171,7 +1158,6 @@ fn spawn_game_watcher(app: AppHandle, app_core: AppCore, game_path: PathBuf, sta
                     &app,
                     "error",
                     tr!(
-                        "Das Spiel läuft noch nach der maximalen Wartezeit. Der Staging-Lauf bleibt für die Wiederherstellung erhalten.",
                         "The game is still running after the maximum wait. The staging run is kept for recovery.",
                         "Игра всё ещё работает после максимального времени ожидания. Staging-запуск сохранён для восстановления."
                     ),
@@ -1199,7 +1185,6 @@ fn spawn_tool_watcher(
                     &app,
                     "error",
                     tr!(
-                        "Das Tool konnte nicht überwacht werden: {error:#}. Der Lauf bleibt für die Wiederherstellung erhalten.",
                         "The tool could not be watched: {error:#}. The run is kept for recovery.",
                         "Не удалось отследить инструмент: {error:#}. Запуск сохранён для восстановления.",
                         error = error
@@ -1224,7 +1209,6 @@ async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
         if let Some(dir) = &work_dir {
             if !dir.is_absolute() {
                 bail!(tr!(
-                    "Der Arbeitsordner muss absolut sein: {}",
                     "The working directory must be absolute: {}",
                     "Рабочая папка должна быть абсолютной: {}",
                     dir.display()
@@ -1232,7 +1216,6 @@ async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
             }
             if !dir.is_dir() {
                 bail!(tr!(
-                    "Arbeitsordner nicht gefunden: {}",
                     "Working directory not found: {}",
                     "Рабочая папка не найдена: {}",
                     dir.display()
@@ -1286,7 +1269,6 @@ fn normalized(path: &Path) -> PathBuf {
 fn migrate_library(c: &Core, target: &Path) -> Result<()> {
     if !target.is_absolute() {
         bail!(tr!(
-            "Der Bibliotheksordner muss ein absoluter Pfad sein.",
             "The library folder must be an absolute path.",
             "Папка библиотеки должна быть абсолютным путём."
         ));
@@ -1299,7 +1281,6 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
     }
     if target_n.starts_with(&old_n) || old_n.starts_with(&target_n) {
         bail!(tr!(
-            "Der Bibliotheksordner darf nicht in der bisherigen Bibliothek liegen.",
             "The library folder must not be inside the current library.",
             "Папка библиотеки не должна находиться внутри текущей библиотеки."
         ));
@@ -1308,14 +1289,12 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
         let game_root = normalized(&game.root());
         if target_n.starts_with(&game_root) || game_root.starts_with(&target_n) {
             bail!(tr!(
-                "Der Bibliotheksordner darf nicht im Spielordner liegen.",
                 "The library folder must not be inside the game folder.",
                 "Папка библиотеки не должна находиться внутри папки игры."
             ));
         }
         if game::is_running() {
             bail!(tr!(
-                "Bitte das Spiel schließen, bevor die Bibliothek verschoben wird.",
                 "Close the game before moving the library.",
                 "Закройте игру перед перемещением библиотеки."
             ));
@@ -1324,14 +1303,12 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
     if target.exists() {
         if !target.is_dir() {
             bail!(tr!(
-                "Der Zielpfad ist kein Ordner.",
                 "The target path is not a folder.",
                 "Целевой путь не является папкой."
             ));
         }
         if std::fs::read_dir(target)?.next().is_some() {
             bail!(tr!(
-                "Der Zielordner ist nicht leer. Wähle einen leeren Ordner.",
                 "The target folder is not empty. Choose an empty folder.",
                 "Целевая папка не пуста. Выберите пустую папку."
             ));
@@ -1353,7 +1330,6 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
                 let _ = util::move_path(destination, source);
             }
             bail!(tr!(
-                "Im Zielordner existiert bereits „{}“.",
                 "The target folder already contains “{}”.",
                 "В целевой папке уже есть «{}».",
                 entry.file_name().to_string_lossy()
@@ -1365,7 +1341,6 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
             }
             return Err(e).with_context(|| {
                 tr!(
-                    "Bibliothek nach {} verschieben",
                     "Moving library to {}",
                     "Перемещение библиотеки в {}",
                     target.display()
@@ -1407,22 +1382,22 @@ async fn open_location(_app: AppHandle, core: State<'_, AppCore>, what: String) 
                 std::fs::create_dir_all(&p)?;
                 p
             }
-            "config" => PathBuf::from(c.game().and_then(|g| g.config_dir).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?),
+            "config" => PathBuf::from(c.game().and_then(|g| g.config_dir).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?),
             "data" => c.paths.data.clone(),
             "library" => {
                 let p = c.mods_dir();
                 if !p.is_dir() {
-                    bail!(tr!("Bibliotheksordner nicht gefunden", "Library folder not found", "Папка библиотеки не найдена"));
+                    bail!(tr!("Library folder not found", "Папка библиотеки не найдена"));
                 }
                 p
             }
             "downloads" => c.paths.downloads.clone(),
             other => match other.strip_prefix("mod:") {
                 Some(id) => {
-                    let e = c.db.find_mod(id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+                    let e = c.db.find_mod(id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
                     util::join_rel(&plan::mod_files_dir(&c.mods_dir(), id), &e.layout.root)
                 }
-                None => bail!(tr!("Unbekannter Ort", "Unknown location", "Неизвестное расположение")),
+                None => bail!(tr!("Unknown location", "Неизвестное расположение")),
             },
         };
         std::fs::create_dir_all(&p).ok();
@@ -1435,7 +1410,7 @@ async fn open_location(_app: AppHandle, core: State<'_, AppCore>, what: String) 
 #[tauri::command]
 async fn open_url(_app: AppHandle, url: String) -> Res<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(tr!("Ungültige URL", "Invalid URL", "Недопустимый URL"));
+        return Err(tr!("Invalid URL", "Недопустимый URL"));
     }
     util::open_external(&url).map_err(|e| e.to_string())
 }
@@ -1505,12 +1480,12 @@ async fn reinstall_from_download(app: AppHandle, core: State<'_, AppCore>, id: S
             .db
             .find_mod(&id)
             .cloned()
-            .ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
         let archive_name = entry
             .archive_name
             .clone()
             .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| anyhow!(tr!("Für diesen Mod ist kein Download-Archiv vorhanden.", "No download archive is available for this mod.", "Для этого мода нет архива в загрузках.")))?;
+            .ok_or_else(|| anyhow!(tr!("No download archive is available for this mod.", "Для этого мода нет архива в загрузках.")))?;
         let listed = core
             .downloads
             .lock()
@@ -1524,7 +1499,6 @@ async fn reinstall_from_download(app: AppHandle, core: State<'_, AppCore>, id: S
         };
         if !archive.is_file() {
             bail!(tr!(
-                "Archiv „{name}“ wurde in den Downloads nicht gefunden.",
                 "Archive “{name}” was not found in the downloads.",
                 "Архив «{name}» не найден в загрузках.",
                 name = archive_name
@@ -1566,7 +1540,6 @@ fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
         if dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&dir) {
                 c.recovery_warnings.push(tr!(
-                    "Dateien von „{name}“ konnten nicht gelöscht werden: {e}",
                     "Files for “{name}” could not be deleted: {e}",
                     "Не удалось удалить файлы мода «{name}»: {e}",
                     name = name,
@@ -1634,7 +1607,7 @@ async fn reorder_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVi
 #[tauri::command]
 async fn set_selection(core: State<'_, AppCore>, id: String, selection: BTreeMap<String, Vec<String>>) -> Res<StateView> {
     with_core(&core, move |c| {
-        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
         m.selection = selection;
         m.needs_setup = false;
         c.save()?;
@@ -1676,7 +1649,6 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                     }
                     let Some(target) = plan::normalize_forced_target(target) else {
                         bail!(tr!(
-                            "Ungültiger Zielpfad: {target}",
                             "Invalid target path: {target}",
                             "Недопустимый целевой путь: {target}",
                             target = target
@@ -1698,7 +1670,6 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                     }
                     let Some(target) = plan::normalize_forced_target(&target) else {
                         bail!(tr!(
-                            "Ungültiger Zielordner: {target}",
                             "Invalid target folder: {target}",
                             "Недопустимая целевая папка: {target}",
                             target = target
@@ -1709,7 +1680,7 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                 Ok(clean)
             })
             .transpose()?;
-        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден")))?;
+        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
         if let Some(n) = patch.name.filter(|n| !n.trim().is_empty()) {
             m.name = n.trim().to_string();
         }
@@ -1742,14 +1713,12 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                 let lower = logical.to_lowercase();
                 if logical.is_empty() || !lower.ends_with(".dll") {
                     bail!(tr!(
-                        "Nur DLL-Dateien können einem Injektionsnamen zugeordnet werden.",
                         "Only DLL files can be assigned an injection name.",
                         "Имя инъекции можно задать только для DLL-файлов."
                     ));
                 }
                 let Some(name) = plan::injection_name(&name) else {
                     bail!(tr!(
-                        "Unbekannter DLL-Injektionsname: {name}",
                         "Unknown DLL injection name: {name}",
                         "Неизвестное имя инъекции DLL: {name}",
                         name = name
@@ -1764,7 +1733,6 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
             for name in clean.values() {
                 if !used.insert(name.clone()) {
                     bail!(tr!(
-                        "Der Injektionsname {name} ist innerhalb dieses Mods doppelt vergeben.",
                         "The injection name {name} is assigned twice within this mod.",
                         "Имя инъекции {name} назначено в этом моде дважды.",
                         name = name
@@ -1845,7 +1813,6 @@ fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_
     }
     if fixed.is_empty() {
         bail!(tr!(
-            "Keine Datei des generierten Mods passt zu „{}“.",
             "No file of the generated mod matches “{}”.",
             "Ни один файл сгенерированного мода не совпадает с «{}».",
             db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default()
@@ -1870,12 +1837,12 @@ fn move_after_base(db: &mut Db, generated_id: &str, base_id: &str) {
 
 fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
     if generated_id == base_id {
-        bail!(tr!("Ein Mod kann nicht sein eigener Patch sein.", "A mod cannot be its own patch.", "Мод не может быть патчем самого себя."));
+        bail!(tr!("A mod cannot be its own patch.", "Мод не может быть патчем самого себя."));
     }
     let g = c.require_game()?;
     let library = c.mods_dir();
     if c.db.find_mod(base_id).is_none() || c.db.find_mod(generated_id).is_none() {
-        bail!(tr!("Mod nicht gefunden", "Mod not found", "Мод не найден"));
+        bail!(tr!("Mod not found", "Мод не найден"));
     }
     let fixed = fixed_targets_for_generated(&c.db, &g, &library, generated_id, base_id)?;
     let base_name = c.db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default();
@@ -1896,17 +1863,17 @@ fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<Strin
     let library = c.mods_dir();
     let rel = path.replace('\\', "/");
     if !rel.starts_with(&format!("{}/", g.mods_dir)) {
-        bail!(tr!("Die Datei liegt nicht in ~mods.", "The file is not inside ~mods.", "Файл находится не в ~mods."));
+        bail!(tr!("The file is not inside ~mods.", "Файл находится не в ~mods."));
     }
     let abs = g.abs(&rel);
     if !abs.is_file() {
-        bail!(tr!("Datei nicht gefunden: {}", "File not found: {}", "Файл не найден: {}", rel));
+        bail!(tr!("File not found: {}", "Файл не найден: {}", rel));
     }
     let base_name = c
         .db
         .find_mod(base_id)
         .map(|m| m.name.clone())
-        .ok_or_else(|| anyhow!(tr!("Basis-Mod nicht gefunden", "Base mod not found", "Базовый мод не найден")))?;
+        .ok_or_else(|| anyhow!(tr!("Base mod not found", "Базовый мод не найден")))?;
     let entry = install::stage(
         &library,
         &abs,
@@ -2023,11 +1990,11 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
 fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
-        bail!(tr!("Name darf nicht leer sein", "Name must not be empty", "Имя не может быть пустым"));
+        bail!(tr!("Name must not be empty", "Имя не может быть пустым"));
     }
     let files = c.overwrite_files();
     if files.is_empty() {
-        bail!(tr!("Overwrite ist leer", "Overwrite is empty", "Overwrite пуст"));
+        bail!(tr!("Overwrite is empty", "Overwrite пуст"));
     }
     let library = c.mods_dir();
     let entry = install::stage(
@@ -2169,8 +2136,8 @@ fn capture_changed_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
             std::fs::create_dir_all(parent)?;
         }
         let tmp = src.with_extension("generated.tmp");
-        std::fs::copy(&abs, &tmp).with_context(|| tr!("Generierten Patch übernehmen", "Adopting generated patch", "Принятие сгенерированного патча"))?;
-        std::fs::rename(&tmp, &src).with_context(|| tr!("Generierten Patch ersetzen", "Replacing generated patch", "Замена сгенерированного патча"))?;
+        std::fs::copy(&abs, &tmp).with_context(|| tr!("Adopting generated patch", "Принятие сгенерированного патча"))?;
+        std::fs::rename(&tmp, &src).with_context(|| tr!("Replacing generated patch", "Замена сгенерированного патча"))?;
         if let Some(entry) = c.db.find_mod_mut(&entry_id) {
             entry.updated_at = now();
         }
@@ -2214,7 +2181,6 @@ fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
     }
     let Some(config) = crate::lutris::config_for_root(&game.root()) else {
         c.recovery_warnings.push(tr!(
-            "Lutris-Konfiguration für dieses Spiel wurde nicht gefunden; DLL-Overrides wurden nicht gesetzt.",
             "The Lutris configuration for this game was not found; DLL overrides were not set.",
             "Конфигурация Lutris для этой игры не найдена; DLL-overrides не были заданы."
         ));
@@ -2226,7 +2192,6 @@ fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
         Ok(report) => {
             for key in report.conflicts {
                 c.recovery_warnings.push(tr!(
-                    "Lutris-DLL-Override „{key}“ wurde nicht geändert, weil bereits ein anderer Wert gesetzt ist.",
                     "Lutris DLL override “{key}” was left unchanged because a different value is already set.",
                     "DLL-override Lutris «{key}» не изменён, так как уже задано другое значение.",
                     key = key
@@ -2234,7 +2199,6 @@ fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
             }
         }
         Err(e) => c.recovery_warnings.push(tr!(
-            "Lutris-DLL-Overrides konnten nicht aktualisiert werden: {e:#}",
             "Could not update Lutris DLL overrides: {e:#}",
             "Не удалось обновить DLL-overrides Lutris: {e:#}",
             e = e
@@ -2247,7 +2211,6 @@ fn cleanup_lutris_overrides(c: &mut Core) {
     let state = c.paths.data.join("lutris-overrides.json");
     if let Err(e) = crate::lutris::cleanup_overrides(&state) {
         c.recovery_warnings.push(tr!(
-            "Lutris-DLL-Overrides konnten nicht entfernt werden: {e:#}",
             "Could not remove Lutris DLL overrides: {e:#}",
             "Не удалось удалить DLL-overrides Lutris: {e:#}",
             e = e
@@ -2265,7 +2228,6 @@ fn recover_active_staging_run(c: &Core) -> Result<()> {
     }
     staging.recover_pending().with_context(|| {
         tr!(
-            "Der vorherige Staging-Lauf konnte nicht wiederhergestellt werden; der Vorgang wurde abgebrochen.",
             "The previous staging run could not be recovered; the operation was aborted.",
             "Предыдущий staging-запуск не удалось восстановить; операция прервана."
         )
@@ -2291,13 +2253,11 @@ fn apply_impl(c: &mut Core) -> Result<ApplyOutcome> {
     if let Err(error) = staging.begin_apply_run(Path::new(&g.path), &plan, &c.deployment) {
         match error {
             staging::state::BeginRunError::Recovery(error) => bail!(tr!(
-                "Der vorherige Staging-Lauf konnte nicht wiederhergestellt werden: {error:#}. Bitte zuerst „staging recover“ ausführen.",
                 "The previous staging run could not be recovered: {error:#}. Run `staging recover` first.",
                 "Предыдущий staging-запуск не удалось восстановить: {error:#}. Сначала выполните «staging recover».",
                 error = error
             )),
             staging::state::BeginRunError::AlreadyRunning { .. } => bail!(tr!(
-                "Ein Staging-Lauf ist bereits aktiv. Bitte zuerst „staging recover“ ausführen.",
                 "A staging run is already active. Run `staging recover` first.",
                 "Staging-запуск уже активен. Сначала выполните «staging recover»."
             )),
@@ -2447,7 +2407,7 @@ async fn open_folder(_app: AppHandle, core: State<'_, AppCore>, path: String) ->
     // Only folders inside S2MM's data directory.
     let p = PathBuf::from(&path);
     if !p.starts_with(&core.paths.data) || !p.is_dir() {
-        return Err(tr!("Ordner nicht erlaubt", "Folder not allowed", "Папка не разрешена"));
+        return Err(tr!("Folder not allowed", "Папка не разрешена"));
     }
     util::open_external(&path).map_err(|e| e.to_string())
 }
@@ -2662,9 +2622,9 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
 fn safe_mod_path(c: &Core, id: &str, rel: &str) -> Result<PathBuf> {
     let library = c.mods_dir();
     let base = plan::mod_files_dir(&library, id).canonicalize()?;
-    let p = util::join_rel(&base, rel).canonicalize().context(tr!("Datei nicht gefunden", "File not found", "Файл не найден"))?;
+    let p = util::join_rel(&base, rel).canonicalize().context(tr!("File not found", "Файл не найден"))?;
     if !p.starts_with(&base) {
-        bail!(tr!("Ungültiger Pfad", "Invalid path", "Недопустимый путь"));
+        bail!(tr!("Invalid path", "Недопустимый путь"));
     }
     Ok(p)
 }
@@ -2756,7 +2716,7 @@ async fn create_profile(core: State<'_, AppCore>, name: String, copy_current: bo
 async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
     with_core(&core, move |c| {
         if id == model::VANILLA_ID {
-            bail!(tr!("Das Vanilla-Profil kann nicht umbenannt werden", "The Vanilla profile cannot be renamed", "Профиль Vanilla нельзя переименовать"));
+            bail!(tr!("The Vanilla profile cannot be renamed", "Профиль Vanilla нельзя переименовать"));
         }
         if let Some(p) = c.db.profiles.iter_mut().find(|p| p.id == id) {
             p.name = name.trim().to_string();
@@ -2771,10 +2731,10 @@ async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> R
 async fn delete_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
         if id == model::VANILLA_ID {
-            bail!(tr!("Das Vanilla-Profil kann nicht gelöscht werden", "The Vanilla profile cannot be deleted", "Профиль Vanilla нельзя удалить"));
+            bail!(tr!("The Vanilla profile cannot be deleted", "Профиль Vanilla нельзя удалить"));
         }
         if c.db.profiles.len() <= 2 {
-            bail!(tr!("Das letzte eigene Profil kann nicht gelöscht werden", "Your last own profile cannot be deleted", "Нельзя удалить ваш последний собственный профиль"));
+            bail!(tr!("Your last own profile cannot be deleted", "Нельзя удалить ваш последний собственный профиль"));
         }
         c.db.profiles.retain(|p| p.id != id);
         c.db.normalize();
@@ -2811,7 +2771,7 @@ async fn get_tweaks(core: State<'_, AppCore>) -> Res<tweaks::TweakState> {
 #[tauri::command]
 async fn set_tweaks(core: State<'_, AppCore>, changes: BTreeMap<String, Option<String>>) -> Res<tweaks::TweakState> {
     with_core(&core, move |c| {
-        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?;
         tweaks::write(&dir, &changes, c.db.settings.protect_engine_ini)?;
         Ok(tweaks::read(Some(&dir)))
     })
@@ -2822,7 +2782,7 @@ async fn set_tweaks(core: State<'_, AppCore>, changes: BTreeMap<String, Option<S
 #[tauri::command]
 async fn set_engine_ini_protection(core: State<'_, AppCore>, protect: bool) -> Res<tweaks::TweakState> {
     with_core(&core, move |c| {
-        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?;
         tweaks::set_readonly(&dir.join("Engine.ini"), protect)?;
         c.db.settings.protect_engine_ini = protect;
         c.save()?;
@@ -2834,7 +2794,7 @@ async fn set_engine_ini_protection(core: State<'_, AppCore>, protect: bool) -> R
 #[tauri::command]
 async fn restore_tweaks(core: State<'_, AppCore>) -> Res<tweaks::TweakState> {
     with_core(&core, |c| {
-        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?;
         tweaks::restore(&dir)?;
         Ok(tweaks::read(Some(&dir)))
     })
@@ -2844,7 +2804,7 @@ async fn restore_tweaks(core: State<'_, AppCore>) -> Res<tweaks::TweakState> {
 #[tauri::command]
 async fn export_engine_ini(core: State<'_, AppCore>, path: String) -> Res<()> {
     with_core(&core, move |c| {
-        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?;
         tweaks::export(&dir, Path::new(&path))
     })
     .await
@@ -2860,7 +2820,7 @@ struct ImportOutcome {
 #[tauri::command]
 async fn import_engine_ini(core: State<'_, AppCore>, path: String, replace: bool) -> Res<ImportOutcome> {
     with_core(&core, move |c| {
-        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Konfigurationsordner unbekannt", "Config folder unknown", "Папка конфигурации неизвестна")))?;
+        let dir = config_dir(c).ok_or_else(|| anyhow!(tr!("Config folder unknown", "Папка конфигурации неизвестна")))?;
         let entries = tweaks::import(&dir, Path::new(&path), replace, c.db.settings.protect_engine_ini)?;
         Ok(ImportOutcome { entries, state: tweaks::read(Some(&dir)) })
     })
@@ -2871,7 +2831,7 @@ async fn import_engine_ini(core: State<'_, AppCore>, path: String, replace: bool
 
 fn api_key(core: &AppCore) -> Result<String> {
     core.lock().db.settings.nexus_api_key.clone().filter(|k| !k.trim().is_empty()).ok_or_else(|| {
-        anyhow!(tr!("Kein Nexus-API-Schlüssel hinterlegt (Einstellungen → Nexus Mods).", "No Nexus API key set (Settings → Nexus Mods).", "Не задан API-ключ Nexus (Настройки → Nexus Mods)."))
+        anyhow!(tr!("No Nexus API key set (Settings → Nexus Mods).", "Не задан API-ключ Nexus (Настройки → Nexus Mods)."))
     })
 }
 
@@ -2995,8 +2955,8 @@ async fn check_updates(core: State<'_, AppCore>, id: Option<String>) -> Res<Stat
 
 #[tauri::command]
 async fn nexus_update_mod(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<()> {
-    let entry = core.lock().db.find_mod(&id).cloned().ok_or_else(|| tr!("Mod nicht gefunden", "Mod not found", "Мод не найден"))?;
-    let nref = entry.nexus.clone().ok_or_else(|| tr!("Mod ist nicht mit Nexus verknüpft", "Mod is not linked to Nexus", "Мод не связан с Nexus"))?;
+    let entry = core.lock().db.find_mod(&id).cloned().ok_or_else(|| tr!("Mod not found", "Мод не найден"))?;
+    let nref = entry.nexus.clone().ok_or_else(|| tr!("Mod is not linked to Nexus", "Мод не связан с Nexus"))?;
     let premium = core.lock().nexus_user.as_ref().map(|u| u.is_premium).unwrap_or(false);
     let file_id = entry.update.as_ref().and_then(|u| u.latest_file_id);
     let url = format!("https://www.nexusmods.com/{}/mods/{}?tab=files", nref.game_domain, nref.mod_id);
@@ -3017,7 +2977,7 @@ async fn nexus_update_mod(app: AppHandle, core: State<'_, AppCore>, id: String) 
 async fn handle_nxm(app: AppHandle, core: State<'_, AppCore>, url: String) -> Res<()> {
     let link = nexus::parse_nxm(&url).map_err(|e| format!("{e:#}"))?;
     if link.game != game::NEXUS_DOMAIN {
-        return Err(tr!("Dieser Link gehört zu einem anderen Spiel ({}).", "This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game));
+        return Err(tr!("This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game));
     }
     start_download(app, core.inner().clone(), link, None);
     Ok(())
@@ -3038,7 +2998,7 @@ fn start_download(app: AppHandle, core: AppCore, link: nexus::NxmLink, replace: 
             }
             emit_downloads(&app, &core);
             save_downloads(&core);
-            notice(&app, "error", tr!("Download fehlgeschlagen: {msg}", "Download failed: {msg}", "Ошибка загрузки: {msg}", msg = msg));
+            notice(&app, "error", tr!("Download failed: {msg}", "Ошибка загрузки: {msg}", msg = msg));
         }
     });
 }
@@ -3101,7 +3061,7 @@ async fn download_task(app: &AppHandle, core: &AppCore, id: &str, link: nexus::N
     }
     emit_downloads(app, core);
     save_downloads(core);
-    notice(app, "info", tr!("Download gestartet: {}", "Download started: {}", "Загрузка начата: {}", meta.name.clone().unwrap_or(file_name.clone())));
+    notice(app, "info", tr!("Download started: {}", "Загрузка начата: {}", meta.name.clone().unwrap_or(file_name.clone())));
 
     client
         .download(&url, &dest, |received, total| {
@@ -3145,7 +3105,7 @@ async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Re
         .iter()
         .find(|d| d.id == id)
         .cloned()
-        .ok_or_else(|| anyhow!(tr!("Download nicht gefunden", "Download not found", "Загрузка не найдена")))?;
+        .ok_or_else(|| anyhow!(tr!("Download not found", "Загрузка не найдена")))?;
     let c2 = core.clone();
     let meta: InstallMeta = d.meta.clone().map(Into::into).unwrap_or_default();
     let path = PathBuf::from(&d.path);
@@ -3162,9 +3122,9 @@ async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Re
     let _ = app.emit("state-changed", ());
     emit_needs_setup(app, &entry);
     let msg = if d.replace.is_some() {
-        tr!("{} aktualisiert", "{} updated", "{} обновлено", entry.name)
+        tr!("{} updated", "{} обновлено", entry.name)
     } else {
-        tr!("{} installiert", "{} installed", "{} установлено", entry.name)
+        tr!("{} installed", "{} установлено", entry.name)
     };
     notice(app, "success", msg);
     Ok(())
@@ -3203,7 +3163,7 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
             "mcm" => tools.mcm.mod_id,
             _ => None,
         }
-        .ok_or_else(|| anyhow!(tr!("Nicht installiert", "Not installed", "Не установлено")))?;
+        .ok_or_else(|| anyhow!(tr!("Not installed", "Не установлено")))?;
         if enabled {
             c.db.leave_vanilla();
         }
@@ -3219,10 +3179,10 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
 // ---------------------------------------------------------------- MCM / SaveGame settings
 
 fn checked_save_path(path: &str) -> Result<PathBuf> {
-    let dir = gvas::save_dir().ok_or_else(|| anyhow!(tr!("SaveGames-Ordner unbekannt", "SaveGames folder unknown", "Папка SaveGames неизвестна")))?.canonicalize()?;
-    let p = PathBuf::from(path).canonicalize().context(tr!("Datei nicht gefunden", "File not found", "Файл не найден"))?;
+    let dir = gvas::save_dir().ok_or_else(|| anyhow!(tr!("SaveGames folder unknown", "Папка SaveGames неизвестна")))?.canonicalize()?;
+    let p = PathBuf::from(path).canonicalize().context(tr!("File not found", "Файл не найден"))?;
     if !p.starts_with(&dir) || util::ext_lower(path) != "sav" {
-        bail!(tr!("Nur .sav-Dateien im SaveGames-Ordner können bearbeitet werden", "Only .sav files in the SaveGames folder can be edited", "Можно редактировать только .sav-файлы в папке SaveGames"));
+        bail!(tr!("Only .sav files in the SaveGames folder can be edited", "Можно редактировать только .sav-файлы в папке SaveGames"));
     }
     Ok(p)
 }
@@ -3251,7 +3211,7 @@ async fn read_save(path: String) -> Res<gvas::SaveView> {
 async fn write_save(path: String, edits: Vec<gvas::Edit>) -> Res<gvas::SaveView> {
     tauri::async_runtime::spawn_blocking(move || -> Result<gvas::SaveView> {
         if game::is_running() {
-            bail!(tr!("Bitte das Spiel schließen – es überschreibt die Einstellungen sonst beim Beenden.", "Please close the game first – it would overwrite the settings when it exits.", "Сначала закройте игру — иначе она перезапишет настройки при выходе."));
+            bail!(tr!("Please close the game first – it would overwrite the settings when it exits.", "Сначала закройте игру — иначе она перезапишет настройки при выходе."));
         }
         let p = checked_save_path(&path)?;
         gvas::apply_edits(&p, &edits)?;
@@ -3332,13 +3292,13 @@ async fn rebind_key(core: State<'_, AppCore>, binding: keybinds::Binding, key: S
     with_core(&core, move |c| {
         if binding.source == "mcm" {
             if game::is_running() {
-                bail!(tr!("Bitte das Spiel schließen, bevor MCM-Tasten geändert werden.", "Please close the game before changing MCM keys.", "Закройте игру перед изменением клавиш MCM."));
+                bail!(tr!("Please close the game before changing MCM keys.", "Закройте игру перед изменением клавиш MCM."));
             }
             let p = checked_save_path(binding.file.as_deref().unwrap_or(""))?;
             gvas::apply_edits(&p, &[gvas::Edit { pointer: binding.style.clone(), value: serde_json::Value::String(key) }])?;
         } else {
-            let id = binding.mod_id.as_deref().ok_or_else(|| anyhow!(tr!("Nicht änderbar", "Not editable", "Недоступно для редактирования")))?;
-            let rel = binding.file.as_deref().ok_or_else(|| anyhow!(tr!("Nicht änderbar", "Not editable", "Недоступно для редактирования")))?;
+            let id = binding.mod_id.as_deref().ok_or_else(|| anyhow!(tr!("Not editable", "Недоступно для редактирования")))?;
+            let rel = binding.file.as_deref().ok_or_else(|| anyhow!(tr!("Not editable", "Недоступно для редактирования")))?;
             let p = safe_mod_path(c, id, rel)?;
             keybinds::rebind(&p, &binding, &key, &modifiers)?;
         }
@@ -3366,13 +3326,13 @@ fn data_dir(app: &AppHandle) -> PathBuf {
 fn forward_nxm(app: &AppHandle, args: &[String]) {
     if let Some(url) = args.iter().find(|a| a.to_lowercase().starts_with("nxm://")) {
         if !nexus::ENABLED {
-            notice(app, "error", tr!("Die Nexus-Mods-Anbindung ist in dieser Version deaktiviert.", "Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
+            notice(app, "error", tr!("Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
             return;
         }
         let core = app.state::<AppCore>().inner().clone();
         match nexus::parse_nxm(url) {
             Ok(link) if link.game == game::NEXUS_DOMAIN => start_download(app.clone(), core, link, None),
-            Ok(link) => notice(app, "error", tr!("Dieser Link gehört zu einem anderen Spiel ({}).", "This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game)),
+            Ok(link) => notice(app, "error", tr!("This link belongs to another game ({}).", "Эта ссылка относится к другой игре ({}).", link.game)),
             Err(e) => notice(app, "error", format!("{e:#}")),
         }
     }
@@ -4041,7 +4001,6 @@ pub fn run() {
                     }
                     if outcome.actions > 0 {
                         recovery_warnings.push(tr!(
-                            "Staging-Wiederherstellung: {removed} entfernt, {restored} wiederhergestellt, {moved} nach Overwrite, {dirs} Ordner aufgeräumt.",
                             "Staging recovery: {removed} removed, {restored} restored, {moved} moved to Overwrite, {dirs} folders cleaned.",
                             "Восстановление staging: удалено {removed}, восстановлено {restored}, перемещено в Overwrite {moved}, очищено папок {dirs}.",
                             removed = outcome.removed,
@@ -4052,7 +4011,6 @@ pub fn run() {
                     }
                 }
                 Err(e) => recovery_warnings.push(tr!(
-                    "Staging-Wiederherstellung fehlgeschlagen: {e:#}",
                     "Staging recovery failed: {e:#}",
                     "Не удалось восстановить staging: {e:#}",
                     e = e
@@ -4066,7 +4024,6 @@ pub fn run() {
                         Ok(Some(previous)) => db.settings.nxm_previous = Some(previous),
                         Ok(None) => {}
                         Err(e) => recovery_warnings.push(tr!(
-                            "nxm://-Handler konnte nicht registriert werden: {e:#}",
                             "Could not register the nxm:// handler: {e:#}",
                             "Не удалось зарегистрировать обработчик nxm://: {e:#}",
                             e = e
@@ -4091,7 +4048,6 @@ pub fn run() {
             if !downloads.is_empty() || downloads_file.is_file() {
                 if let Err(e) = write_json(&downloads_file, &downloads) {
                     recovery_warnings.push(tr!(
-                        "Download-Verlauf konnte nicht gespeichert werden: {e:#}",
                         "Could not save download history: {e:#}",
                         "Не удалось сохранить историю загрузок: {e:#}",
                         e = e
@@ -4117,9 +4073,9 @@ pub fn run() {
                 forward_nxm(&handle, &args);
                 if check_updates {
                     match check_updates_inner(&app_core, None).await {
-                        Ok(n) if n > 0 => notice(&handle, "info", tr!("{n} Mod-Update(s) auf Nexus verfügbar", "{n} mod update(s) available on Nexus", "Доступно обновлений модов на Nexus: {n}", n = n)),
+                        Ok(n) if n > 0 => notice(&handle, "info", tr!("{n} mod update(s) available on Nexus", "Доступно обновлений модов на Nexus: {n}", n = n)),
                         Ok(_) => {}
-                        Err(e) => notice(&handle, "error", tr!("Update-Prüfung: {e:#}", "Update check: {e:#}", "Проверка обновлений: {e:#}", e = e)),
+                        Err(e) => notice(&handle, "error", tr!("Update check: {e:#}", "Проверка обновлений: {e:#}", e = e)),
                     }
                     let _ = handle.emit("state-changed", ());
                 }

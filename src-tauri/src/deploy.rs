@@ -20,7 +20,7 @@ pub struct ApplyResult {
 
 fn ensure_not_running() -> Result<()> {
     if !cfg!(test) && game::is_running() {
-        bail!(tr!("Stalker 2 läuft gerade. Bitte das Spiel schließen und erneut versuchen.", "Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
+        bail!(tr!("Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
     }
     Ok(())
 }
@@ -47,7 +47,7 @@ fn prune_dirs(game: &GameInfo, target: &Path) {
 fn remove_deployed(game: &GameInfo, f: &DeployedFile) -> Result<()> {
     let target = game.abs(&f.target);
     if target.exists() {
-        std::fs::remove_file(&target).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", f.target))?;
+        std::fs::remove_file(&target).with_context(|| tr!("Removing {}", "Удаление {}", f.target))?;
     }
     if let Some(backup) = &f.backup {
         let b = PathBuf::from(backup);
@@ -56,7 +56,7 @@ fn remove_deployed(game: &GameInfo, f: &DeployedFile) -> Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             crate::util::move_path(&b, &target)
-                .with_context(|| tr!("Original {} wiederherstellen", "Restoring original {}", "Восстановление оригинала {}", f.target))?;
+                .with_context(|| tr!("Restoring original {}", "Восстановление оригинала {}", f.target))?;
             return Ok(());
         }
     }
@@ -71,7 +71,7 @@ fn place(src: &Path, target: &Path, hardlink: bool) -> Result<()> {
     if hardlink && std::fs::hard_link(src, target).is_ok() {
         return Ok(());
     }
-    std::fs::copy(src, target).with_context(|| tr!("{} kopieren", "Copying {}", "Копирование {}", target.display()))?;
+    std::fs::copy(src, target).with_context(|| tr!("Copying {}", "Копирование {}", target.display()))?;
     Ok(())
 }
 
@@ -84,7 +84,7 @@ pub fn apply(
 ) -> Result<ApplyResult> {
     ensure_not_running()?;
     if !game.valid {
-        bail!(tr!("Spielordner ist ungültig", "Invalid game folder", "Недопустимая папка игры"));
+        bail!(tr!("Invalid game folder", "Недопустимая папка игры"));
     }
     let same_game = old.game_path.eq_ignore_ascii_case(&game.path);
     let mut old_by_target: HashMap<String, &DeployedFile> = HashMap::new();
@@ -125,7 +125,7 @@ pub fn apply(
             // Replaced by another mod file: drop ours but keep the original's backup.
             let target = game.abs(&f.target);
             if target.exists() {
-                std::fs::remove_file(&target).with_context(|| tr!("{} entfernen", "Removing {}", "Удаление {}", f.target))?;
+                std::fs::remove_file(&target).with_context(|| tr!("Removing {}", "Удаление {}", f.target))?;
             }
             keep.insert(key, DeployedFile { size: u64::MAX, ..f.clone() });
             removed += 1;
@@ -182,10 +182,10 @@ pub fn apply(
                 std::fs::remove_file(&b)?;
             }
             // The backup folder usually lives on another drive than the game.
-            crate::util::move_path(&target, &b).with_context(|| tr!("Original {} sichern", "Backing up original {}", "Резервное копирование оригинала {}", p.target))?;
+            crate::util::move_path(&target, &b).with_context(|| tr!("Backing up original {}", "Резервное копирование оригинала {}", p.target))?;
             backup = Some(b.to_string_lossy().into_owned());
         } else if target.exists() {
-            std::fs::remove_file(&target).with_context(|| tr!("{} ersetzen", "Replacing {}", "Замена {}", p.target))?;
+            std::fs::remove_file(&target).with_context(|| tr!("Replacing {}", "Замена {}", p.target))?;
         }
         place(&p.src, &target, hardlinks)?;
         placed += 1;
@@ -212,7 +212,7 @@ pub fn apply(
         }
         let path = game.abs(&dir.target);
         if !path.exists() {
-            std::fs::create_dir_all(&path).with_context(|| tr!("Ordner {} erstellen", "Creating folder {}", "Создание папки {}", dir.target))?;
+            std::fs::create_dir_all(&path).with_context(|| tr!("Creating folder {}", "Создание папки {}", dir.target))?;
         }
         result_dirs.push(DeployedDir { target: dir.target.clone(), mod_id: dir.mod_id.clone() });
     }

@@ -25,7 +25,6 @@ pub fn validated_path(value: &str) -> Result<PathBuf> {
     let path = expand_path(value);
     if !path.is_absolute() {
         bail!(tr!(
-            "Der Pfad muss absolut sein: {}",
             "The path must be absolute: {}",
             "Путь должен быть абсолютным: {}",
             path.display()
@@ -33,7 +32,6 @@ pub fn validated_path(value: &str) -> Result<PathBuf> {
     }
     if !path.is_file() {
         bail!(tr!(
-            "Programmdatei nicht gefunden: {}",
             "Program file not found: {}",
             "Файл программы не найден: {}",
             path.display()
@@ -41,7 +39,6 @@ pub fn validated_path(value: &str) -> Result<PathBuf> {
     }
     if !matches!(extension(&path).as_str(), "exe" | "bat" | "cmd" | "sh") {
         bail!(tr!(
-            "Nur .exe, .bat, .cmd und .sh werden unterstützt.",
             "Only .exe, .bat, .cmd and .sh files are supported.",
             "Поддерживаются только файлы .exe, .bat, .cmd и .sh."
         ));
@@ -115,7 +112,6 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
         .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     if !work_dir.is_absolute() {
         bail!(tr!(
-            "Der Arbeitsordner muss absolut sein: {}",
             "The working directory must be absolute: {}",
             "Рабочая папка должна быть абсолютной: {}",
             work_dir.display()
@@ -123,7 +119,6 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
     }
     if !work_dir.is_dir() {
         bail!(tr!(
-            "Arbeitsordner nicht gefunden: {}",
             "Working directory not found: {}",
             "Рабочая папка не найдена: {}",
             work_dir.display()
@@ -141,7 +136,6 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
                 command
             }
             "sh" => bail!(tr!(
-                "Shell-Skripte werden unter Windows nicht unterstützt.",
                 "Shell scripts are not supported on Windows.",
                 "Shell-скрипты не поддерживаются в Windows."
             )),
@@ -174,20 +168,17 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
         let Some(runtime) = runtime else {
             if game.platform == Platform::Steam {
                 bail!(tr!(
-                    "Steam-Proton-Tools werden noch nicht unterstützt. Starte das Tool unter Windows oder nutze Lutris.",
                     "Steam Proton tools are not supported yet. Run the tool on Windows or use Lutris.",
                     "Инструменты Steam Proton пока не поддерживаются. Запустите инструмент в Windows или используйте Lutris."
                 ));
             }
             if settings.launch_method == LaunchMethod::Lutris {
                 bail!(tr!(
-                    "Die Lutris-Konfiguration für dieses Spiel wurde nicht gefunden.",
                     "The Lutris configuration for this game was not found.",
                     "Конфигурация Lutris для этой игры не найдена."
                 ));
             }
             bail!(tr!(
-                "Kein Wine-Präfix gefunden. Wähle in den Einstellungen „Über Lutris“ oder starte das Tool unter Windows.",
                 "No Wine prefix was found. Choose “Via Lutris” in Settings or run the tool on Windows.",
                 "Wine-префикс не найден. Выберите «Через Lutris» в настройках или запустите инструмент в Windows."
             ));
@@ -208,7 +199,6 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
             .stderr(Stdio::null());
         lutris::sanitize(&mut command);
         return spawn(command).context(tr!(
-            "Tool konnte nicht über Wine gestartet werden.",
             "Could not start the tool through Wine.",
             "Не удалось запустить инструмент через Wine."
         ));
@@ -225,7 +215,6 @@ fn spawn(mut command: Command) -> Result<Child> {
         command.process_group(0);
     }
     command.spawn().context(tr!(
-        "Tool konnte nicht gestartet werden.",
         "Could not start the tool.",
         "Не удалось запустить инструмент."
     ))

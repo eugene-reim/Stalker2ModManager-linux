@@ -123,7 +123,6 @@ pub fn installed_games() -> Result<Vec<LutrisGame>> {
     match errors.into_iter().next() {
         Some(e) => Err(e),
         None => bail!(tr!(
-            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
             "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
         )),
     }
@@ -134,7 +133,7 @@ fn list_games(backend: Backend) -> Result<Vec<LutrisGame>> {
         .command()
         .args(["--list-games", "--installed", "--json"])
         .output()
-        .map_err(|e| anyhow!(tr!("Lutris konnte nicht gestartet werden: {e}", "Could not start Lutris: {e}", "Не удалось запустить Lutris: {e}", e = e)))?;
+        .map_err(|e| anyhow!(tr!("Could not start Lutris: {e}", "Не удалось запустить Lutris: {e}", e = e)))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     // Older Lutris versions print log lines around the JSON array.
     parse_json(&stdout).or_else(|_| parse_table(&stdout))
@@ -554,7 +553,6 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
     let Some(config_path) = config_for_root(root) else { return Ok(None) };
     let text = std::fs::read_to_string(&config_path).with_context(|| {
         tr!(
-            "Lutris-Konfiguration lesen: {}",
             "Reading Lutris config: {}",
             "Чтение конфигурации Lutris: {}",
             config_path.display()
@@ -568,14 +566,12 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
         .or_else(|| prefix_from_root(root))
         .ok_or_else(|| {
             anyhow!(tr!(
-                "Kein Wine-Präfix für dieses Spiel gefunden.",
                 "No Wine prefix was found for this game.",
                 "Не найден Wine-префикс для этой игры."
             ))
         })?;
     if !prefix.is_dir() {
         bail!(tr!(
-            "Wine-Präfix nicht gefunden: {}",
             "Wine prefix not found: {}",
             "Wine-префикс не найден: {}",
             prefix.display()
@@ -589,7 +585,6 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
         .or_else(|| command_in_path("wine").then(|| PathBuf::from("wine")))
         .ok_or_else(|| {
             anyhow!(tr!(
-                "Der Wine-Runner aus der Lutris-Konfiguration wurde nicht gefunden.",
                 "The Wine runner from the Lutris configuration was not found.",
                 "Wine-раннер из конфигурации Lutris не найден."
             ))
@@ -634,7 +629,6 @@ fn backup_once(config: &Path) -> Result<()> {
     if !backup.exists() {
         std::fs::copy(config, &backup).with_context(|| {
             tr!(
-                "Lutris-Konfiguration sichern",
                 "Backing up Lutris configuration",
                 "Резервное копирование конфигурации Lutris"
             )
@@ -828,7 +822,6 @@ fn remove_managed(path: &Path, added: &BTreeMap<String, String>) -> Result<()> {
         backup_once(path)?;
         crate::util::write_bytes(path, text.as_bytes()).with_context(|| {
             tr!(
-                "Lutris-Konfiguration schreiben",
                 "Writing Lutris configuration",
                 "Запись конфигурации Lutris"
             )
@@ -843,7 +836,6 @@ fn remove_managed(path: &Path, added: &BTreeMap<String, String>) -> Result<()> {
 pub fn sync_overrides(config: &Path, desired: &BTreeMap<String, String>, state_path: &Path) -> Result<OverrideReport> {
     if !config.is_file() {
         bail!(tr!(
-            "Lutris-Konfiguration nicht gefunden: {path}",
             "Lutris configuration not found: {path}",
             "Конфигурация Lutris не найдена: {path}",
             path = config.display()
@@ -863,7 +855,6 @@ pub fn sync_overrides(config: &Path, desired: &BTreeMap<String, String>, state_p
 
     let mut text = std::fs::read_to_string(config).with_context(|| {
         tr!(
-            "Lutris-Konfiguration lesen",
             "Reading Lutris configuration",
             "Чтение конфигурации Lutris"
         )
@@ -899,7 +890,6 @@ pub fn sync_overrides(config: &Path, desired: &BTreeMap<String, String>, state_p
         backup_once(config)?;
         crate::util::write_bytes(config, text.as_bytes()).with_context(|| {
             tr!(
-                "Lutris-Konfiguration schreiben",
                 "Writing Lutris configuration",
                 "Запись конфигурации Lutris"
             )
@@ -930,11 +920,9 @@ pub fn launch(id: u64) -> Result<()> {
     match cmd.spawn() {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(tr!(
-            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
             "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
         )),
         Err(e) => Err(anyhow!(tr!(
-            "Lutris konnte nicht gestartet werden: {e}",
             "Could not start Lutris: {e}", "Не удалось запустить Lutris: {e}",
             e = e
         ))),
@@ -948,7 +936,6 @@ fn launch_backend(id: u64) -> Result<Backend> {
         .collect();
     match backends.as_slice() {
         [] => bail!(tr!(
-            "Lutris wurde nicht gefunden. Installiere Lutris oder wähle eine andere Startmethode.",
             "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
         )),
         [only] => Ok(*only),

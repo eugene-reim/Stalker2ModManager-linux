@@ -70,7 +70,7 @@ try {
   mkdirSync(out, { recursive: true });
   for (const [lang, nav, label] of [
     ["en", "Game tweaks", "Protect Engine.ini from being overwritten"],
-    ["de", "Spiel-Tweaks", "Engine.ini vor Überschreiben schützen"],
+    ["ru", "Твики игры", "Защитить Engine.ini от перезаписи"],
   ]) {
     await open(`lang=${lang}`);
     await clickNav(nav);
@@ -270,9 +270,9 @@ try {
   await page.waitForSelector(language);
   await page.click(language);
   await page.waitForSelector('[role="listbox"]');
-  assert.equal(await page.$$eval('[role="option"]', (nodes) => nodes.length), 4, "language select should list four choices");
-  await page.evaluate(() => [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "Deutsch").click());
-  await page.waitForFunction(() => document.querySelector("h1")?.textContent.trim() === "Einstellungen");
+  assert.equal(await page.$$eval('[role="option"]', (nodes) => nodes.length), 3, "language select should list three choices");
+  await page.evaluate(() => [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "Русский").click());
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent.trim() === "Настройки");
   console.log("PASS custom select applies the chosen language");
 
   assert.deepEqual(errors, [], "Unexpected page errors");

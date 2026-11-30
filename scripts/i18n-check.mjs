@@ -6,7 +6,7 @@ import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
 const localesDir = path.join(root, "src", "locales");
-const locales = ["en", "ru", "de"];
+const locales = ["en", "ru"];
 const dicts = Object.fromEntries(locales.map((lang) => [lang, JSON.parse(fs.readFileSync(path.join(localesDir, `${lang}.json`), "utf8"))]));
 
 const keys = new Set(Object.keys(dicts.en));
