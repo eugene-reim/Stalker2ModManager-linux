@@ -44,6 +44,9 @@ All notable changes to the Linux build of S2MM.
   runtime changes it to its own mount directory, so the game started from
   `/tmp/.mount_*` and reported that its DLCs were not installed. This also
   affected passthrough launches while the wrapper was configured.
+- Direct launches strip the AppImage runtime environment (`PYTHONHOME`,
+  `PATH`, `LD_LIBRARY_PATH`, module paths) before starting `umu-run`, so the
+  app no longer hits `ModuleNotFoundError: No module named 'encodings'`.
 - Overlay mode no longer leaks the AppImage runtime environment
   (`PYTHONHOME`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PATH`, `GTK_*`, …) into the
   game launch. `umu-run`/Proton previously aborted before the game started
