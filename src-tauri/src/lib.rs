@@ -3379,7 +3379,7 @@ fn load_headless_core() -> Result<Core> {
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "overlay" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "overlay" | "help" | "--help" | "-h")
     )
 }
 
@@ -3403,6 +3403,9 @@ fn cli_usage() {
            s2mm mod list\n\
            s2mm mod enable <mod-id>\n\
            s2mm mod disable <mod-id>\n\
+           s2mm profile list [--json]\n\
+           s2mm profile import <lutris-id> [--json]\n\
+           s2mm profile show [--json]\n\
            s2mm overlay farm [--json]\n\
            s2mm overlay run -- <command> [args...]\n\
            s2mm overlay launch [--dry-run]\n\
@@ -3820,6 +3823,74 @@ pub fn run_cli() -> Result<()> {
                     println!("{} {}", if enabled { "enabled" } else { "disabled" }, id);
                 }
                 _ => bail!("unknown mod command: {sub}"),
+            }
+        }
+        "profile" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("show");
+            match sub {
+                "list" => {
+                    let root = core.game().map(|game| game.root());
+                    let discovery = lutris::discover(root.as_deref())?;
+                    let rows: Vec<serde_json::Value> = discovery
+                        .games
+                        .iter()
+                        .map(|game| {
+                            serde_json::json!({
+                                "id": game.id,
+                                "name": game.name,
+                                "runner": game.runner,
+                                "directory": game.directory,
+                                "matched": discovery.matched_id == Some(game.id),
+                            })
+                        })
+                        .collect();
+                    json_or(json, serde_json::json!({ "games": rows, "matchedId": discovery.matched_id }), || {
+                        for game in &discovery.games {
+                            println!(
+                                "{} {:>9}  {}  [{}]{}",
+                                if discovery.matched_id == Some(game.id) { "*" } else { " " },
+                                game.id,
+                                game.name,
+                                game.runner,
+                                game.directory.as_deref().map(|dir| format!("  {dir}")).unwrap_or_default()
+                            );
+                        }
+                    });
+                }
+                "import" => {
+                    let Some(id) = args.get(2).and_then(|value| value.parse::<u64>().ok()) else {
+                        bail!("usage: profile import <lutris-id>");
+                    };
+                    let profile = lutris::import_profile(id, now())?;
+                    let proton = Path::new(&profile.runner).join("proton").is_file();
+                    if core.db.settings.game_path.as_deref().unwrap_or_default().is_empty() {
+                        core.db.settings.game_path = Some(profile.root.clone());
+                    }
+                    core.db.settings.game_profile = Some(profile.clone());
+                    core.save()?;
+                    json_or(json, serde_json::json!({ "profile": profile, "proton": proton }), || {
+                        println!("prefix: {}", profile.prefix);
+                        println!("runner: {}", profile.runner);
+                        println!("exe:    {}", profile.exe);
+                        println!("proton: {}", if proton { "yes" } else { "no (this runner cannot launch)" });
+                    });
+                }
+                "show" => {
+                    let profile = core.db.settings.game_profile.clone();
+                    let proton = profile
+                        .as_ref()
+                        .is_some_and(|profile| Path::new(&profile.runner).join("proton").is_file());
+                    json_or(json, serde_json::json!({ "profile": profile, "proton": proton }), || match &profile {
+                        Some(profile) => {
+                            println!("prefix: {}", profile.prefix);
+                            println!("runner: {}", profile.runner);
+                            println!("exe:    {}", profile.exe);
+                            println!("proton: {}", if proton { "yes" } else { "no" });
+                        }
+                        None => println!("no profile imported; use `s2mm profile list` then `s2mm profile import <id>`"),
+                    });
+                }
+                _ => bail!("unknown profile command: {sub}"),
             }
         }
         "overlay" => {
