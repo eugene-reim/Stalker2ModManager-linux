@@ -21,6 +21,8 @@ pub mod launch;
 #[cfg(target_os = "linux")]
 pub mod ns;
 pub mod session;
+#[cfg(target_os = "linux")]
+pub mod vfs;
 
 /// One mod's contribution to the overlay, in ascending load order.
 #[derive(Debug, Clone)]

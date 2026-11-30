@@ -42,6 +42,10 @@ pub struct OverlaySession {
     /// overlaid (the executable lives there).
     #[serde(default)]
     pub deployed: Vec<crate::overlay::DeployedFile>,
+    /// True when the run used the LD_PRELOAD VFS: writes are already in
+    /// Overwrite and must not be written back into the mod library.
+    #[serde(default)]
+    pub vfs: bool,
 }
 
 #[derive(Default, Debug, Serialize, PartialEq, Eq)]
@@ -132,67 +136,70 @@ pub fn finish(data: &Path, upper: &Path) -> Result<FinishReport> {
     let mut captured = Vec::new();
 
     // Files deployed into the executable directory: write config changes back
-    // to the owning mod, then restore the original game files.
+    // to the owning mod, then restore the original game files. VFS sessions keep
+    // every change in Overwrite, so there is nothing to commit or restore.
     let game = Path::new(&session.game);
-    for file in &session.deployed {
-        let target = crate::util::join_rel(game, &file.target);
-        let ext = crate::util::ext_lower(&file.target);
-        if crate::util::CONFIG_EXTS.contains(&ext.as_str()) && target.is_file() {
-            if let Some(origin) = session.origins.get(&file.target.to_lowercase()) {
-                match crate::util::copy_atomic(&target, Path::new(&origin.source)) {
-                    Ok(()) => report.captured += 1,
-                    Err(error) => eprintln!("overlay: could not write {} back to mod {}: {error:#}", file.target, origin.mod_id),
+    if !session.vfs {
+        for file in &session.deployed {
+            let target = crate::util::join_rel(game, &file.target);
+            let ext = crate::util::ext_lower(&file.target);
+            if crate::util::CONFIG_EXTS.contains(&ext.as_str()) && target.is_file() {
+                if let Some(origin) = session.origins.get(&file.target.to_lowercase()) {
+                    match crate::util::copy_atomic(&target, Path::new(&origin.source)) {
+                        Ok(()) => report.captured += 1,
+                        Err(error) => eprintln!("overlay: could not write {} back to mod {}: {error:#}", file.target, origin.mod_id),
+                    }
                 }
             }
         }
-    }
-    crate::overlay::restore_deployed(game, &session.deployed);
+        crate::overlay::restore_deployed(game, &session.deployed);
 
-    if upper.is_dir() {
-        for entry in walkdir::WalkDir::new(&upper).into_iter().flatten() {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let rel = crate::util::rel_path(&upper, entry.path()).replace('\\', "/");
-            if rel.is_empty() {
-                continue;
-            }
-            let ext = crate::util::ext_lower(&rel);
-            if !crate::util::CONFIG_EXTS.contains(&ext.as_str()) {
-                report.kept += 1;
-                continue;
-            }
-            if session.upper_before.contains(&rel.to_lowercase()) {
-                // A pre-existing Overwrite file keeps winning over the mod.
-                report.kept += 1;
-                continue;
-            }
-            let Some(origin) = session.origins.get(&rel.to_lowercase()) else {
-                report.kept += 1;
-                continue;
-            };
-            let source = Path::new(&origin.source);
-            // Never write back into Overwrite or into the game folder itself.
-            if source.starts_with(&upper) {
-                report.kept += 1;
-                continue;
-            }
-            match crate::util::copy_atomic(entry.path(), source) {
-                Ok(()) => {
-                    report.captured += 1;
-                    captured.push(entry.path().to_path_buf());
+        if upper.is_dir() {
+            for entry in walkdir::WalkDir::new(&upper).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
                 }
-                Err(error) => {
-                    eprintln!("overlay: could not write {} back to mod {}: {error:#}", rel, origin.mod_id);
+                let rel = crate::util::rel_path(&upper, entry.path()).replace('\\', "/");
+                if rel.is_empty() {
+                    continue;
+                }
+                let ext = crate::util::ext_lower(&rel);
+                if !crate::util::CONFIG_EXTS.contains(&ext.as_str()) {
                     report.kept += 1;
+                    continue;
+                }
+                if session.upper_before.contains(&rel.to_lowercase()) {
+                    // A pre-existing Overwrite file keeps winning over the mod.
+                    report.kept += 1;
+                    continue;
+                }
+                let Some(origin) = session.origins.get(&rel.to_lowercase()) else {
+                    report.kept += 1;
+                    continue;
+                };
+                let source = Path::new(&origin.source);
+                // Never write back into Overwrite or into the game folder itself.
+                if source.starts_with(&upper) {
+                    report.kept += 1;
+                    continue;
+                }
+                match crate::util::copy_atomic(entry.path(), source) {
+                    Ok(()) => {
+                        report.captured += 1;
+                        captured.push(entry.path().to_path_buf());
+                    }
+                    Err(error) => {
+                        eprintln!("overlay: could not write {} back to mod {}: {error:#}", rel, origin.mod_id);
+                        report.kept += 1;
+                    }
                 }
             }
         }
-    }
 
-    for path in &captured {
-        if fs::remove_file(path).is_ok() {
-            report.removed += 1;
+        for path in &captured {
+            if fs::remove_file(path).is_ok() {
+                report.removed += 1;
+            }
         }
     }
     prune_empty_dirs(&upper);
@@ -296,6 +303,7 @@ mod tests {
             upper_before: std::collections::BTreeSet::new(),
             mounts: vec![],
             deployed: vec![],
+            vfs: false,
         };
         session.save(&data).unwrap();
 
@@ -309,6 +317,45 @@ mod tests {
         assert!(upper.join("New.cfg").exists());
         assert!(!upper.join("Stalker2/Config").exists(), "empty copied-up folders are pruned");
         assert!(!work.exists());
+        assert!(OverlaySession::load(&data).unwrap().is_none());
+    }
+
+    #[test]
+    fn vfs_session_keeps_changes_in_overwrite() {
+        let root = temp("vfs-finish");
+        let data = root.join("data");
+        let upper = root.join("overwrite");
+        let source = root.join("mods/m/files/Stalker2/Config/engine.ini");
+        write(&upper.join("Stalker2/Config/engine.ini"), "runtime");
+        write(&source, "original");
+
+        let session = OverlaySession {
+            game: root.join("game").to_string_lossy().into_owned(),
+            upper: upper.to_string_lossy().into_owned(),
+            work: String::new(),
+            layers: vec![],
+            started_at: 1,
+            origins: BTreeMap::from([(
+                "stalker2/config/engine.ini".to_string(),
+                Origin {
+                    mod_id: "m".into(),
+                    source: source.to_string_lossy().into_owned(),
+                },
+            )]),
+            upper_before: Default::default(),
+            mounts: vec![],
+            deployed: vec![],
+            vfs: true,
+        };
+        session.save(&data).unwrap();
+
+        let report = finish(&data, &upper).unwrap();
+        assert_eq!(report.captured, 0);
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(upper.join("Stalker2/Config/engine.ini")).unwrap(),
+            "runtime"
+        );
         assert!(OverlaySession::load(&data).unwrap().is_none());
     }
 
@@ -337,6 +384,7 @@ mod tests {
             upper_before: crate::overlay::session::upper_files(&upper),
             mounts: vec![],
             deployed: vec![],
+            vfs: false,
         };
         session.save(&data).unwrap();
 

@@ -64,6 +64,8 @@ fn exec(spec: &ExecSpec) -> Result<()> {
         bail!("overlay exec: upper directory does not exist: {}", spec.upper);
     }
 
+    // The LD_PRELOAD VFS needs no namespace; only overlayfs mounts do.
+    if !spec.mounts.is_empty() {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
 
@@ -119,6 +121,7 @@ fn exec(spec: &ExecSpec) -> Result<()> {
             }
             Err(error) => return Err(error).with_context(|| format!("mount overlay over {}", target.display())),
         }
+    }
     }
 
     // No setuid helpers from here on; capabilities are gone after exec anyway.

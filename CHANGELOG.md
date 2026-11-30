@@ -6,21 +6,19 @@ All notable changes to the Linux build of S2MM.
 
 ### Added
 
-- Headless overlay commands for the P3 preview: `s2mm overlay farm` builds a
-  hardlink layer from the resolved plan and `s2mm overlay run -- <cmd>` runs a
-  command with the game folder overlaid in a private user+mount namespace
-  (Overwrite is the writable upper layer). The real game folder is untouched.
-- Experimental overlay mode (Settings → Launch, Linux): Run builds a
-  per-process overlay and starts the game **directly** through the Lutris
-  Wine/Proton runtime (`umu-run`) inside the namespace, without
-  `system.prefix_command`. The prefix, runner, environment and DLL overrides
-  are read from the Lutris game config. Falls back to the Lutris wrapper, and
-  then to normal deployment, when parts are unavailable.
-- Overlay sessions: `s2mm overlay session` shows the active run and
-  `s2mm overlay finish` writes changed mod-owned configs back into the mod
-  library, removes them from Overwrite, prunes empty copy-up folders and
-  clears the work directory. Files that were already in Overwrite before the
-  run stay there and keep winning over the mod.
+- MO2-style virtual filesystem for overlay runs (Settings → Launch, Linux).
+  A small `LD_PRELOAD` shim intercepts the game's libc file calls and resolves
+  paths below the game folder as Overwrite > merged mod layer > real folder.
+  Nothing is mounted over the game and no mod files are copied into it, so GOG
+  keeps seeing the real volume and DLC ownership while paks, UE4SS DLLs,
+  native mods and runtime-created files all work.
+- Writes are copied up into Overwrite, deletions become whiteouts, and logs or
+  crash dumps (`*.log`, `*.dmp`) pass through to the real folder. Reads merge
+  the mod layer, Overwrite and the untouched game files.
+- Overlay runs start GE-Proton directly with `proton run` from the Lutris
+  runtime, without the pressure-vessel container, so the shim is inherited by
+  every Wine process. `s2mm overlay launch` uses the same path; `overlay farm`,
+  `overlay session` and `overlay finish` remain for headless checks.
 - Right-click context menu on mod rows, MO2-style: open, enable/disable,
   install options, files/exclusions, configs, load-order moves, per-mod update
   check and Nexus update, reinstall from archive or download, open mod folder
@@ -36,13 +34,13 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
-- Overlay runs keep the executables' directory out of the overlay. Mounting
-  union files over `Stalker2/Binaries/Win64` made GOG report missing DLC (and
-  broke the game drive). The overlay now covers only the mod directories
-  (`Content/Paks`, `Mods`, `ue4ss`, custom folders); DLL/ASI/config files that
-  live directly in `Win64` are deployed with a backup and restored on exit.
-  Direct launches also keep the game on drive `C:` by passing the host mount
-  point as `STEAM_COMPAT_LIBRARY_PATHS`.
+- Overlay runs keep GOG DLC ownership: the real executable directory is never
+  mounted over or replaced, so the game stays on `C:`, the main menu reports
+  “DLC КУПЛЕНО” and DLC saves load with mods active. The executable directory
+  is part of the same VFS, but unchanged files are served from the real path.
+- The old overlayfs mode is gone from the Run path. Leftover
+  `system.prefix_command` wrappers are removed from the Lutris config, so
+  launching the game from Lutris stays vanilla.
 - A second S2MM instance no longer panics when forwarding its arguments to the
   running instance fails; it exits quietly instead.
 - Stopping a running game now warns that a forced stop may make the game ask
@@ -62,6 +60,11 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- Overlay sessions no longer write runtime config changes back into the mod
+  library: with the VFS they already live in Overwrite and stay there, as in
+  MO2. The legacy write-back only runs for old overlayfs sessions.
+- `s2mm overlay finish` now only cleans the session and work directory for VFS
+  runs; it no longer copies Overwrite files into mods.
 - Menus and dropdowns size themselves to their content instead of fixed
   widths: the mod context menu, the profile switcher, the Run menu and every
   form select.

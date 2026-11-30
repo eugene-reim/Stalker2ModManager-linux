@@ -508,8 +508,6 @@ pub struct Runtime {
     pub exe: Option<PathBuf>,
     /// Lutris runner directory (used as `PROTONPATH` by umu-run).
     pub runner: Option<PathBuf>,
-    /// Lutris' umu-run launcher, when installed.
-    pub umu: Option<PathBuf>,
     /// DLL overrides configured for this game in Lutris.
     pub overrides: BTreeMap<String, String>,
     /// Extra environment variables from `system.env`.
@@ -584,7 +582,6 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
         ));
     }
     let runner = config.wine_version.as_deref().and_then(runner_dir);
-    let umu = runner.as_deref().and_then(runner_umu);
     let wine = config
         .wine_version
         .as_deref()
@@ -602,7 +599,6 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
         wine,
         exe: resolve_exe(&config),
         runner,
-        umu,
         overrides: config.overrides,
         env: config.env,
     }))
@@ -617,18 +613,6 @@ fn runner_dir(version: &str) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Lutris' umu-run next to the selected runner.
-#[cfg(not(windows))]
-fn runner_umu(runner: &Path) -> Option<PathBuf> {
-    let lutris = runner.ancestors().find(|path| path.file_name().is_some_and(|name| name == "runners"))?.parent()?;
-    for relative in ["runtime/umu/umu-run", "runtime/umu/umu_run.py"] {
-        let path = lutris.join(relative);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    None
-}
 
 #[derive(Serialize, Deserialize, Default)]
 struct OverrideState {

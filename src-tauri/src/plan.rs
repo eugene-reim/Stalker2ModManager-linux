@@ -369,6 +369,13 @@ fn overwrite_kind(target: &str) -> TargetKind {
 }
 
 fn overwrite_ignored(path: &Path) -> bool {
+    // VFS bookkeeping (whiteouts) lives inside Overwrite but is not a mod file.
+    if path
+        .components()
+        .any(|part| part.as_os_str().to_string_lossy().starts_with(".s2mm-"))
+    {
+        return true;
+    }
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if name == ".ds_store" || name == "thumbs.db" {
         return true;
