@@ -50,6 +50,21 @@ pub fn env_snapshot_path(data: &Path) -> PathBuf {
     data.join("overlay").join("original-env")
 }
 
+/// The caller's working directory, captured by the wrapper before the
+/// AppImage runtime changes it to its own mount directory.
+pub fn cwd_snapshot_path(data: &Path) -> PathBuf {
+    data.join("overlay").join("original-cwd")
+}
+
+/// Reads and consumes the working-directory snapshot, if it is still valid.
+pub fn take_cwd_snapshot(data: &Path) -> Option<std::path::PathBuf> {
+    let path = cwd_snapshot_path(data);
+    let text = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let dir = std::path::PathBuf::from(text.trim());
+    dir.is_dir().then_some(dir)
+}
+
 /// Rewrites the wrapper script so it always points at the current executable.
 pub fn write_wrapper(data: &Path) -> Result<PathBuf> {
     let path = wrapper_path(data);
@@ -65,8 +80,10 @@ pub fn write_wrapper(data: &Path) -> Result<PathBuf> {
          # caller's environment so Wine, umu-run and mangohud start normally.\n\
          umask 077\n\
          env -0 > {}\n\
+         pwd -P > {} 2>/dev/null || true\n\
          S2MM_DATA={} exec {} overlay-session-exec \"$@\"\n",
         shell_quote(&env_snapshot_path(data).to_string_lossy()),
+        shell_quote(&cwd_snapshot_path(data).to_string_lossy()),
         shell_quote(&data.to_string_lossy()),
         shell_quote(&app.to_string_lossy())
     );
@@ -93,6 +110,7 @@ pub fn session_active(session: &OverlaySession, now: u64) -> bool {
 /// executes it unchanged (this is what makes the Lutris prefix safe to keep).
 pub fn exec_session() -> Result<()> {
     let data = crate::portable_data_dir();
+    let cwd = take_cwd_snapshot(&data);
     restore_environment(&data);
     let argv: Vec<String> = std::env::args().skip(2).collect();
     if argv.is_empty() {
@@ -100,10 +118,11 @@ pub fn exec_session() -> Result<()> {
     }
     let session = OverlaySession::load(&data)?.filter(|session| session_active(session, crate::util::now()));
     if let Some(session) = session {
-        // Lutris sets a working directory for the game; keep it.
-        let cwd = std::env::current_dir()
+        // Lutris starts the game from the executable's directory; the AppImage
+        // runtime replaces it with its own mount, so use the snapshot.
+        let cwd = cwd
             .map(|dir| dir.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| session.game.clone());
+            .unwrap_or_else(|| session.game.clone());
         let spec = ExecSpec {
             game: session.game.clone(),
             upper: session.upper,
@@ -118,6 +137,9 @@ pub fn exec_session() -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        if let Some(dir) = cwd {
+            let _ = std::env::set_current_dir(dir);
+        }
         let error = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
         return Err(error).with_context(|| format!("exec {}", argv[0]));
     }
@@ -289,6 +311,7 @@ mod tests {
         let path = write_wrapper(&dir).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("env -0 >"));
+        assert!(text.contains("pwd -P >"));
         assert!(text.contains("umask 077"));
         assert!(text.contains(&format!("S2MM_DATA='{}'", dir.display())));
     }
