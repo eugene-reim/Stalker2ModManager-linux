@@ -1,9 +1,9 @@
-//! Launching the game through Lutris on Linux.
+//! Importing the game profile and launching with Proton on Linux.
 //!
-//! The manager imports the game profile once (prefix, runner, executable,
-//! environment and DLL overrides) and then runs `<runner>/proton run` itself.
-//! Lutris keeps owning the prefix; S2MM never writes its configuration after
-//! the import.
+//! The profile (prefix, runner, executable, environment and DLL overrides) is
+//! imported from one Lutris entry so that a Run no longer depends on Lutris;
+//! the import itself only reads. The launcher switch lands in 0.4.0-b PR2 —
+//! until then the run path still resolves through `runtime_for_root`.
 
 use crate::model::GameProfile;
 use crate::tr;
@@ -70,9 +70,18 @@ pub(crate) fn sanitize(cmd: &mut Command) {
 }
 
 fn command_in_path(program: &str) -> bool {
+    wine_in_path_for(program).is_some()
+}
+
+/// Absolute path of a program on `PATH`.
+fn wine_in_path_for(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
-        .unwrap_or(false)
+        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join(program)).find(|path| path.is_file()))
+}
+
+/// Absolute `wine` from `PATH`, used only when Lutris configured no runner.
+fn wine_in_path() -> Option<PathBuf> {
+    wine_in_path_for("wine")
 }
 
 fn flatpak_app_installed() -> bool {
@@ -586,11 +595,20 @@ fn runtime_from_config(config: GameConfig, root: Option<&Path>) -> Result<Runtim
         ));
     }
     let runner = config.wine_version.as_deref().and_then(runner_dir);
+    if let Some(version) = config.wine_version.as_deref() {
+        if runner.is_none() {
+            bail!(tr!(
+                "The configured runner \"{version}\" is not installed.",
+                "Настроенный раннер \"{version}\" не установлен.",
+                version = version
+            ));
+        }
+    }
     let wine = config
         .wine_version
         .as_deref()
         .and_then(runner_wine)
-        .or_else(|| command_in_path("wine").then(|| PathBuf::from("wine")))
+        .or_else(wine_in_path)
         .ok_or_else(|| {
             anyhow!(tr!(
                 "The Wine runner from the Lutris configuration was not found.",
@@ -607,14 +625,25 @@ fn runtime_from_config(config: GameConfig, root: Option<&Path>) -> Result<Runtim
     })
 }
 
-/// Runtime of a specific Lutris library entry, used to import a profile the
-/// user picked. The CLI id is a database row, not the config file name, so the
-/// entry is matched by its Wine prefix (or the game folder inside it).
+/// True when the runner directory contains an executable `proton` script.
 #[cfg(not(windows))]
-pub fn runtime_for_game(id: u64) -> Result<Option<Runtime>> {
-    let games = installed_games()?;
-    let Some(game) = games.iter().find(|game| game.id == id) else { return Ok(None) };
-    let Some(directory) = game.directory.as_deref().map(expand_home) else { return Ok(None) };
+pub fn proton_script_ready(runner: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(runner.join("proton"))
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// True when this profile can be launched with `proton run`.
+#[cfg(not(windows))]
+pub fn profile_proton_ready(profile: &GameProfile) -> bool {
+    !profile.runner.is_empty() && proton_script_ready(Path::new(&profile.runner))
+}
+
+/// Reads every Lutris game config that parses.
+#[cfg(not(windows))]
+fn read_configs() -> Vec<(PathBuf, GameConfig)> {
+    let mut configs = Vec::new();
     for dir in config_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -627,35 +656,102 @@ pub fn runtime_for_game(id: u64) -> Result<Option<Runtime>> {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let Some(config) = parse_game_config(&text) else { continue };
-            if !config_belongs_to(&config, &directory) {
-                continue;
+            if let Some(config) = parse_game_config(&text) {
+                configs.push((path, config));
             }
-            let root = resolve_exe(&config).and_then(|exe| root_from_exe(&exe));
-            return runtime_from_config(config, root.as_deref()).map(Some);
         }
     }
-    Ok(None)
+    configs
 }
 
-/// True when a parsed Lutris entry describes the game installed in `directory`.
-fn config_belongs_to(config: &GameConfig, directory: &Path) -> bool {
+/// How well a config matches a library entry. Higher is better; `None` means it
+/// does not match at all.
+fn config_score(config: &GameConfig, directory: &Path, slug: &str, path: &Path) -> Option<u8> {
+    let directory = canonical(directory);
+    let mut score = 0u8;
+    let mut matched = false;
+    if !slug.is_empty() && stem_matches_slug(path, slug) {
+        score += 4;
+        matched = true;
+    }
     if let Some(prefix) = config.prefix.as_deref().map(expand_home) {
-        if same_path(&prefix, directory) {
-            return true;
+        let prefix = canonical(&prefix);
+        if prefix == directory {
+            score += 2;
+            matched = true;
+        } else if prefix.starts_with(&directory) || directory.starts_with(&prefix) {
+            score += 1;
+            matched = true;
         }
     }
     if let Some(root) = resolve_exe(config).and_then(|exe| root_from_exe(&exe)) {
-        return same_path(&root, directory) || root.starts_with(directory) || directory.starts_with(&root);
+        let root = canonical(&root);
+        if root == directory {
+            score += 2;
+            matched = true;
+        } else if root.starts_with(&directory) || directory.starts_with(&root) {
+            score += 1;
+            matched = true;
+        }
     }
-    false
+    matched.then_some(score)
 }
 
-/// Compares two paths, tolerating one of them not existing yet.
-fn same_path(a: &Path, b: &Path) -> bool {
-    let left = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
-    let right = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
-    left == right
+/// `stalker-2-1795280954` and `stalker-2` both belong to the slug `stalker-2`.
+fn stem_matches_slug(path: &Path, slug: &str) -> bool {
+    let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()) else { return false };
+    stem == slug || stem.starts_with(&format!("{slug}-")) || stem.starts_with(&format!("{slug}_"))
+}
+
+/// Picks the config that describes this library entry. Several equally good
+/// matches are an error: the user picked an entry, and readdir order must not
+/// decide which prefix gets imported.
+#[cfg(not(windows))]
+fn select_config(game: &LutrisGame, configs: Vec<(PathBuf, GameConfig)>) -> Result<(PathBuf, GameConfig)> {
+    let Some(directory) = game.directory.as_deref().map(expand_home) else {
+        bail!(tr!(
+            "The Lutris entry has no install directory; open it once in Lutris first.",
+            "У записи Lutris нет каталога установки; откройте игру один раз в Lutris."
+        ));
+    };
+    let mut scored: Vec<(PathBuf, GameConfig, u8)> = configs
+        .into_iter()
+        .filter_map(|(path, config)| config_score(&config, &directory, &game.slug, &path).map(|score| (path, config, score)))
+        .collect();
+    let Some(best) = scored.iter().map(|(_, _, score)| *score).max() else {
+        bail!(tr!(
+            "No Lutris configuration matches {}. Import from a different entry or create one in Lutris.",
+            "Ни одна конфигурация Lutris не подходит к {}. Импортируйте другую запись или создайте её в Lutris.",
+            directory.display()
+        ));
+    };
+    let mut top: Vec<(PathBuf, GameConfig, u8)> = scored.drain(..).filter(|(_, _, score)| *score == best).collect();
+    if top.len() > 1 {
+        let names: Vec<String> = top.iter().map(|(path, _, _)| path.display().to_string()).collect();
+        bail!(tr!(
+            "Several Lutris configurations match this game: {}. Remove or rename the extra one.",
+            "Несколько конфигураций Lutris подходят к этой игре: {}. Удалите или переименуйте лишнюю.",
+            names.join(", ")
+        ));
+    }
+    let (path, config, _) = top.remove(0);
+    Ok((path, config))
+}
+
+/// Canonicalises a path when possible, so symlinked and real paths compare.
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Runtime of a specific Lutris library entry, used to import a profile the
+/// user picked.
+#[cfg(not(windows))]
+pub fn runtime_for_game(id: u64) -> Result<Option<Runtime>> {
+    let games = installed_games()?;
+    let Some(game) = games.iter().find(|game| game.id == id) else { return Ok(None) };
+    let (_, config) = select_config(game, read_configs())?;
+    let root = resolve_exe(&config).and_then(|exe| root_from_exe(&exe));
+    runtime_from_config(config, root.as_deref()).map(Some)
 }
 
 /// Maps a resolved Lutris runtime into the manager's own profile.
@@ -1206,12 +1302,115 @@ mod tests {
         assert!(profile.exe.is_empty());
     }
 
+    #[cfg(not(windows))]
+    fn entry(id: u64, slug: &str, directory: Option<&str>) -> LutrisGame {
+        LutrisGame {
+            id,
+            slug: slug.into(),
+            name: "STALKER 2".into(),
+            runner: "wine".into(),
+            directory: directory.map(Into::into),
+            flatpak: false,
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn config(prefix: &str) -> GameConfig {
+        GameConfig { prefix: Some(prefix.into()), ..GameConfig::default() }
+    }
+
+    #[cfg(not(windows))]
     #[test]
-    fn a_config_belongs_to_the_game_it_points_at() {
-        let config = GameConfig { prefix: Some("/games/x".into()), ..GameConfig::default() };
-        assert!(config_belongs_to(&config, Path::new("/games/x")));
-        assert!(!config_belongs_to(&config, Path::new("/games/other")));
-        assert!(!config_belongs_to(&GameConfig::default(), Path::new("/games/x")));
+    fn selects_the_config_that_matches_the_entry() {
+        let game = entry(7, "stalker-2", Some("/games/x"));
+        let configs = vec![
+            (PathBuf::from("/cfg/other-1.yml"), config("/games/y")),
+            (PathBuf::from("/cfg/stalker-2-42.yml"), config("/games/x")),
+        ];
+        let (path, _) = select_config(&game, configs).unwrap();
+        assert_eq!(path, PathBuf::from("/cfg/stalker-2-42.yml"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn refuses_to_guess_between_two_equally_good_configs() {
+        let game = entry(9, "unknown", Some("/games/x"));
+        let configs = vec![
+            (PathBuf::from("/cfg/a.yml"), config("/games/x")),
+            (PathBuf::from("/cfg/b.yml"), config("/games/x")),
+        ];
+        let error = select_config(&game, configs).unwrap_err().to_string();
+        assert!(error.contains("Several"), "{error}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_slug_match_breaks_the_tie() {
+        let game = entry(9, "stalker-2", Some("/games/x"));
+        let configs = vec![
+            (PathBuf::from("/cfg/other.yml"), config("/games/x")),
+            (PathBuf::from("/cfg/stalker-2-9.yml"), config("/games/x")),
+        ];
+        let (path, _) = select_config(&game, configs).unwrap();
+        assert_eq!(path, PathBuf::from("/cfg/stalker-2-9.yml"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_entry_without_a_directory_or_a_match_is_an_error() {
+        let configs = || vec![(PathBuf::from("/cfg/a.yml"), config("/games/x"))];
+        let error = select_config(&entry(1, "x", None), configs()).unwrap_err().to_string();
+        assert!(error.contains("install directory"), "{error}");
+
+        let error = select_config(&entry(1, "x", Some("/games/nowhere")), configs()).unwrap_err().to_string();
+        assert!(error.contains("No Lutris configuration"), "{error}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn proton_readiness_requires_an_executable_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("s2mm-proton-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = dir.join("runner");
+        std::fs::create_dir_all(&runner).unwrap();
+        let profile = |runner: &Path| GameProfile {
+            runner: runner.to_string_lossy().into_owned(),
+            ..GameProfile::default()
+        };
+
+        assert!(!profile_proton_ready(&profile(Path::new(""))), "no runner is not Proton");
+        assert!(!profile_proton_ready(&profile(&runner)), "missing script");
+
+        std::fs::write(runner.join("proton"), b"#!/bin/sh\n").unwrap();
+        assert!(!profile_proton_ready(&profile(&runner)), "not executable");
+
+        let mut permissions = std::fs::metadata(runner.join("proton")).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(runner.join("proton"), permissions).unwrap();
+        assert!(profile_proton_ready(&profile(&runner)));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_survives_a_json_round_trip() {
+        let profile = GameProfile {
+            root: "/games/x".into(),
+            prefix: "/prefix".into(),
+            runner: "/runner".into(),
+            wine: "/runner/wine".into(),
+            exe: "/games/x/game.exe".into(),
+            env: BTreeMap::from([("A".into(), "1".into())]),
+            overrides: BTreeMap::from([("dwmapi".into(), "n,b".into())]),
+            lutris_id: Some(3),
+            imported_at: 7,
+        };
+        let json = serde_json::to_string(&profile).unwrap();
+        let back: GameProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(profile, back);
+        let empty: GameProfile = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, GameProfile::default());
     }
 
     #[cfg(not(windows))]

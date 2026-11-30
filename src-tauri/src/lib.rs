@@ -638,6 +638,8 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
         let manage_overrides_before = c.db.settings.manage_lutris_overrides;
         // The library is moved by `set_mod_library`, never by a generic settings save.
         settings.library_dir = c.db.settings.library_dir.clone();
+        // The profile is imported explicitly by the user, not by a settings save.
+        settings.game_profile = c.db.settings.game_profile.clone();
         // Keep the stored language inside the supported set so the selector and
         // the backend cannot disagree for the rest of the session.
         settings.language = crate::persistence::normalize_language_value(&settings.language);
@@ -741,12 +743,7 @@ enum LaunchKind {
 /// deployment has already been removed.
 #[cfg(target_os = "linux")]
 fn proton_runner_ready(runner: Option<&Path>, prefix: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = runner
-        .map(|runner| runner.join("proton"))
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
-    executable && prefix.is_dir()
+    runner.is_some_and(lutris::proton_script_ready) && prefix.is_dir()
 }
 
 /// Decides whether a Run uses the overlay or falls back to deployment.
@@ -3825,6 +3822,7 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown mod command: {sub}"),
             }
         }
+        #[cfg(not(windows))]
         "profile" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("show");
             match sub {
@@ -3862,13 +3860,14 @@ pub fn run_cli() -> Result<()> {
                         bail!("usage: profile import <lutris-id>");
                     };
                     let profile = lutris::import_profile(id, now())?;
-                    let proton = Path::new(&profile.runner).join("proton").is_file();
+                    let proton = lutris::profile_proton_ready(&profile);
                     if core.db.settings.game_path.as_deref().unwrap_or_default().is_empty() {
                         core.db.settings.game_path = Some(profile.root.clone());
                     }
                     core.db.settings.game_profile = Some(profile.clone());
                     core.save()?;
                     json_or(json, serde_json::json!({ "profile": profile, "proton": proton }), || {
+                        println!("root:   {}", profile.root);
                         println!("prefix: {}", profile.prefix);
                         println!("runner: {}", profile.runner);
                         println!("exe:    {}", profile.exe);
@@ -3877,11 +3876,10 @@ pub fn run_cli() -> Result<()> {
                 }
                 "show" => {
                     let profile = core.db.settings.game_profile.clone();
-                    let proton = profile
-                        .as_ref()
-                        .is_some_and(|profile| Path::new(&profile.runner).join("proton").is_file());
+                    let proton = profile.as_ref().is_some_and(lutris::profile_proton_ready);
                     json_or(json, serde_json::json!({ "profile": profile, "proton": proton }), || match &profile {
                         Some(profile) => {
+                            println!("root:   {}", profile.root);
                             println!("prefix: {}", profile.prefix);
                             println!("runner: {}", profile.runner);
                             println!("exe:    {}", profile.exe);
@@ -3893,6 +3891,8 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown profile command: {sub}"),
             }
         }
+        #[cfg(windows)]
+        "profile" => bail!("profiles are only supported on Linux"),
         "overlay" => {
             let game = core.require_game()?;
             let library = core.mods_dir();

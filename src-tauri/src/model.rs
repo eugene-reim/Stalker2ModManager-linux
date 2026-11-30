@@ -31,7 +31,7 @@ fn yes() -> bool {
 /// Everything a Run needs, imported from one Lutris entry. After the import the
 /// manager never reads or writes the Lutris configuration again.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GameProfile {
     /// Game folder (`.../STALKER2`).
     pub root: String,
