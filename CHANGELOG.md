@@ -10,12 +10,12 @@ All notable changes to the Linux build of S2MM.
   hardlink layer from the resolved plan and `s2mm overlay run -- <cmd>` runs a
   command with the game folder overlaid in a private user+mount namespace
   (Overwrite is the writable upper layer). The real game folder is untouched.
-- Experimental overlay mode (Settings → Launch, Linux + Lutris): Run builds a
-  per-process overlay and starts the game through a stable wrapper in
-  `system.prefix_command` instead of copying mods into the game folder. Falls
-  back to normal deployment when user namespaces, Lutris or a free
-  `prefix_command` are unavailable; the wrapper passes commands through when no
-  session is active.
+- Experimental overlay mode (Settings → Launch, Linux): Run builds a
+  per-process overlay and starts the game **directly** through the Lutris
+  Wine/Proton runtime (`umu-run`) inside the namespace, without
+  `system.prefix_command`. The prefix, runner, environment and DLL overrides
+  are read from the Lutris game config. Falls back to the Lutris wrapper, and
+  then to normal deployment, when parts are unavailable.
 - Overlay sessions: `s2mm overlay session` shows the active run and
   `s2mm overlay finish` writes changed mod-owned configs back into the mod
   library, removes them from Overwrite, prunes empty copy-up folders and
@@ -36,6 +36,10 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- A second S2MM instance no longer panics when forwarding its arguments to the
+  running instance fails; it exits quietly instead.
+- Stopping a running game now warns that a forced stop may make the game ask
+  whether to load mods on the next start.
 - The Lutris wrapper now restores the caller's working directory. The AppImage
   runtime changes it to its own mount directory, so the game started from
   `/tmp/.mount_*` and reported that its DLCs were not installed. This also

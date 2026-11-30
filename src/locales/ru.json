@@ -685,6 +685,7 @@
   "shell.topbar.runGame": "Запустить игру",
   "shell.topbar.stop": "Остановить",
   "shell.topbar.stopConfirm": "Остановить {label}? S2MM завершит дерево процессов и восстановит папку игры.",
+  "shell.topbar.stopWarning": "Принудительная остановка может привести к тому, что при следующем запуске игра спросит, загружать ли моды. По возможности выходите через меню игры.",
   "shell.topbar.externalGame": "Stalker 2 запущен вне S2MM. S2MM не может его остановить.",
   "shell.topbar.externalShort": "Внешняя игра",
   "tools.runWhileBusy": "Сначала остановите запущенную игру или инструмент.",

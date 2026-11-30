@@ -287,7 +287,8 @@ export function TopBar() {
 
   const stop = async () => {
     const label = runState.kind === "owned" ? runState.label : "Stalker 2";
-    if (!(await confirmDialog(t("shell.topbar.stopConfirm", { label }), t("shell.topbar.stop")))) return;
+    const message = `${t("shell.topbar.stopConfirm", { label })}\n\n${t("shell.topbar.stopWarning")}`;
+    if (!(await confirmDialog(message, t("shell.topbar.stop")))) return;
     const next = await run(() => api.stopRun(), { busy: t("common.state.stopping") });
     if (next) setState(next);
     else await refresh();

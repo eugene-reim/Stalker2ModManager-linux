@@ -68,6 +68,7 @@ fn overlay_is_private_and_writes_go_to_upper() {
              printf new > created.txt"
                 .into(),
         ],
+        env: Vec::new(),
     };
 
     let output = helper(&spec).output().unwrap();
@@ -118,6 +119,7 @@ fn overlays_of_separate_processes_are_isolated() {
                 "-c".into(),
                 format!("sleep 0.2; printf run-{index} > file.txt; sleep 0.2"),
             ],
+            env: Vec::new(),
         };
         let child = helper(&spec).spawn().unwrap();
         runs.push((index, upper, child));
@@ -301,5 +303,33 @@ fn session_exec_uses_the_callers_working_directory_inside_the_overlay() {
         fs::canonicalize(&caller).unwrap(),
         "the game must start from the caller's directory, not the AppImage mount"
     );
+    assert!(remove_root(&root));
+}
+
+#[test]
+fn overlay_exec_applies_the_spec_environment() {
+    if !ns::user_namespaces_available() {
+        eprintln!("skipped: unprivileged user namespaces are unavailable");
+        return;
+    }
+    let root = temp("spec-env");
+    let game = root.join("game");
+    fs::create_dir_all(&game).unwrap();
+    let upper = root.join("overwrite");
+    fs::create_dir_all(&upper).unwrap();
+    let data = root.join("data");
+    let work = make_work(&data, "env").unwrap();
+    let spec = ExecSpec {
+        game: game.to_string_lossy().into_owned(),
+        upper: upper.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: vec![],
+        cwd: game.to_string_lossy().into_owned(),
+        argv: vec!["sh".into(), "-c".into(), "printf %s \"$S2MM_TEST_VAR\"".into()],
+        env: vec![("S2MM_TEST_VAR".into(), "hello".into())],
+    };
+    let output = helper(&spec).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello");
     assert!(remove_root(&root));
 }

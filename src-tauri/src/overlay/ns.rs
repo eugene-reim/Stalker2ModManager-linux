@@ -43,6 +43,15 @@ pub fn execute(spec: &ExecSpec) -> Result<ExitStatus> {
     command(spec)?.status().context("start the overlay helper")
 }
 
+/// Starts the command without blocking; the helper is reaped in the background.
+pub fn spawn(spec: &ExecSpec) -> Result<()> {
+    let mut child = command(spec)?.spawn().context("start the overlay helper")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn exec(spec: &ExecSpec) -> Result<()> {
     if spec.argv.is_empty() {
         bail!("overlay exec: empty command");
@@ -98,6 +107,9 @@ fn exec(spec: &ExecSpec) -> Result<()> {
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
 
+    for (key, value) in &spec.env {
+        std::env::set_var(key, value);
+    }
     std::env::set_current_dir(&spec.cwd).with_context(|| format!("chdir {}", spec.cwd))?;
     let program = CString::new(spec.argv[0].as_str())?;
     let args: Vec<CString> = spec
