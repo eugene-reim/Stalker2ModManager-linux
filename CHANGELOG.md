@@ -36,6 +36,13 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- Overlay runs keep the executables' directory out of the overlay. Mounting
+  union files over `Stalker2/Binaries/Win64` made GOG report missing DLC (and
+  broke the game drive). The overlay now covers only the mod directories
+  (`Content/Paks`, `Mods`, `ue4ss`, custom folders); DLL/ASI/config files that
+  live directly in `Win64` are deployed with a backup and restored on exit.
+  Direct launches also keep the game on drive `C:` by passing the host mount
+  point as `STEAM_COMPAT_LIBRARY_PATHS`.
 - A second S2MM instance no longer panics when forwarding its arguments to the
   running instance fails; it exits quietly instead.
 - Stopping a running game now warns that a forced stop may make the game ask

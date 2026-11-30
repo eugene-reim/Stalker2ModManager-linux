@@ -35,6 +35,13 @@ pub struct OverlaySession {
     /// into a mod.
     #[serde(default)]
     pub upper_before: std::collections::BTreeSet<String>,
+    /// Game-relative roots that were overlaid for this run.
+    #[serde(default)]
+    pub mounts: Vec<String>,
+    /// Files copied into the game folder because their directory cannot be
+    /// overlaid (the executable lives there).
+    #[serde(default)]
+    pub deployed: Vec<crate::overlay::DeployedFile>,
 }
 
 #[derive(Default, Debug, Serialize, PartialEq, Eq)]
@@ -123,6 +130,23 @@ pub fn finish(data: &Path, upper: &Path) -> Result<FinishReport> {
     let upper = if session.upper.is_empty() { upper.to_path_buf() } else { PathBuf::from(&session.upper) };
     let mut report = FinishReport::default();
     let mut captured = Vec::new();
+
+    // Files deployed into the executable directory: write config changes back
+    // to the owning mod, then restore the original game files.
+    let game = Path::new(&session.game);
+    for file in &session.deployed {
+        let target = crate::util::join_rel(game, &file.target);
+        let ext = crate::util::ext_lower(&file.target);
+        if crate::util::CONFIG_EXTS.contains(&ext.as_str()) && target.is_file() {
+            if let Some(origin) = session.origins.get(&file.target.to_lowercase()) {
+                match crate::util::copy_atomic(&target, Path::new(&origin.source)) {
+                    Ok(()) => report.captured += 1,
+                    Err(error) => eprintln!("overlay: could not write {} back to mod {}: {error:#}", file.target, origin.mod_id),
+                }
+            }
+        }
+    }
+    crate::overlay::restore_deployed(game, &session.deployed);
 
     if upper.is_dir() {
         for entry in walkdir::WalkDir::new(&upper).into_iter().flatten() {
@@ -270,6 +294,8 @@ mod tests {
                 },
             )]),
             upper_before: std::collections::BTreeSet::new(),
+            mounts: vec![],
+            deployed: vec![],
         };
         session.save(&data).unwrap();
 
@@ -309,6 +335,8 @@ mod tests {
                 },
             )]),
             upper_before: crate::overlay::session::upper_files(&upper),
+            mounts: vec![],
+            deployed: vec![],
         };
         session.save(&data).unwrap();
 
