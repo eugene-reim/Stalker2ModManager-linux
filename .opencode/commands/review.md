@@ -16,4 +16,8 @@ range from the working tree.
    `Ready to merge: With fixes`
    `Ready to merge: No`
 
+Only `Ready to merge: Yes` authorizes a merge. `Ready to merge: With fixes`
+requires a scoped re-review of the fix commit and a new verdict before any
+merge; `No` blocks the merge.
+
 A canceled review is not a passing review; record what remains unchecked.

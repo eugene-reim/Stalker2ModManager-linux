@@ -68,6 +68,8 @@ changes do not need a rebuild.
 
 - Never merge a PR without `requesting-code-review` on the exact `base..head`
   range, and quote the verdict in the PR or WORKLOG.
+- Only `Ready to merge: Yes` authorizes a merge. `With fixes` requires a scoped
+  re-review of the fix commit and a new verdict; `No` blocks the merge.
 - Workflow, instruction and documentation changes follow the same gate.
 - Name the line from the verdict you deferred and why. Silent drops are
   forbidden.

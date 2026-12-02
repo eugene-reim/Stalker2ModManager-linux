@@ -33,10 +33,11 @@ else
 fi
 ```
 
-For the AppImage path (version-independent glob):
+For the AppImage path, pick the newest build (the glob can match several
+versions):
 
 ```sh
-release/S2MM_*_amd64.AppImage overlay launch
+"$(ls -1t release/S2MM_*_amd64.AppImage | head -1)" overlay launch
 ```
 
 Wait for the window:

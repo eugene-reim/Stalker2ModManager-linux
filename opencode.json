@@ -25,6 +25,11 @@
     },
     {
       "action": "edit",
+      "resource": "*/Stalker2/*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
       "resource": "~/.local/share/lutris/**",
       "effect": "ask"
     }

@@ -1,8 +1,8 @@
 # S2MM — Agent Notes
 
 Persistent context for coding agents. Read this before starting work.
-Chronological history lives in [`docs/WORKLOG.md`](docs/WORKLOG.md) when present
-in a local checkout.
+Chronological history lives in `docs/WORKLOG.md` when present in a local
+checkout.
 
 S2MM is a Stalker 2 mod manager built with Tauri 2, React 18, TypeScript,
 Tailwind CSS v4 and Rust.
@@ -20,7 +20,8 @@ Tailwind CSS v4 and Rust.
 - Project commands: use `/start` to bootstrap and `/check`/`/verify` before
   done. The full canonical list is in
   [OpenCode tooling](#opencode-tooling).
-- Agent helper: `.opencode/tools/s2mm` (`state`, `logs`, `vfs resolve`, `vfs ls`).
+- Agent helper: `.opencode/tools/s2mm` (local-only, may be absent; `state`,
+  `logs`, `vfs resolve`, `vfs ls`).
 - Do not ask where the project lives; read these files.
 - Superpowers process skills are mandatory; the global
   `~/.config/opencode/AGENTS.md` lists the workflow.
@@ -79,6 +80,10 @@ Do not reintroduce filename/`_P` guessing into core logic.
 
 Run from the repository root unless noted otherwise.
 
+Orientation only: `/check` (`.opencode/commands/check.md`) is the single
+verification standard. This section is a map of the commands, not a competing
+checklist; if they differ, `/check` wins.
+
 ```bash
 npm run check                    # tsc, build, i18n, node tests, version check
 npm run dev                      # Vite preview with dev mock data
@@ -132,6 +137,8 @@ branch.
 
 - Never merge a PR without `requesting-code-review` on the exact `base..head`
   range, and quote the verdict in the PR or WORKLOG.
+- Only `Ready to merge: Yes` authorizes a merge. `With fixes` requires a scoped
+  re-review of the fix commit and a new verdict; `No` blocks the merge.
 - Workflow, instruction and documentation changes follow the same gate.
 - Name every deferred finding and why. Silent drops are forbidden.
 - A canceled review is not a passing review. Record what remains unchecked.
@@ -269,6 +276,9 @@ stale; treat it as local context, not as repository documentation.
 - Never delete game files without explicit user confirmation.
   Quarantine them into a dated folder in the S2MM data directory first,
   and back up any config file you modify.
+- The OpenCode `edit` guard does not cover shell mutations (`rm`, `cp`,
+  `sed -i`, ...). Never edit the game folder or the Lutris config through the
+  shell either.
 - Lutris DLL overrides (legacy path): the YAML override path described here is
   removed by 0.4.0-b PR2. When that code lands, update or delete this section
   in the same PR; do not preserve stale instructions. Until then:
@@ -318,8 +328,9 @@ stale; treat it as local context, not as repository documentation.
 - Live Map and UE4SS management were removed. UE4SS is still a deployment
   target for Lua mods, but must be installed manually.
 
-- After changing exclusions or DLL target names the user must click
-  “Anwenden” / Apply. Previously deployed files are removed on the next apply.
+- After changing exclusions or DLL target names the user must click Apply
+  (Russian UI: «Применить»). Previously deployed files are removed on the next
+  apply.
 - The `nxm://` handler preference is persistent. A build without the Nexus
   feature unregisters the OS association but keeps the setting; a Nexus build
   re-registers it on startup and refreshes the AppImage path in the desktop file.
@@ -349,8 +360,9 @@ stale; treat it as local context, not as repository documentation.
   folders on Linux; some Nexus ZIPs store FOMOD and pak paths that way.
 - When a freshly installed or reinstalled mod has FOMOD/option groups, the
   options dialog opens automatically (`mod-needs-setup` event). Mods with a
-  download archive can be reinstalled from it via
-  `reinstall_from_download` (`Aus Download neu installieren`).
+  download archive can be reinstalled from it via `reinstall_from_download`
+  (English UI: “Reinstall from download”, Russian UI: «Переустановить из
+  загрузки»).
 - Root DLLs provided by multiple mods are reported as `dllConflicts` in
   `StateView`; the mod lower in load order wins.
 - Update checks only report a version when it is actually newer than the

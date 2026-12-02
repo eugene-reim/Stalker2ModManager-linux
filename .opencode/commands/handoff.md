@@ -13,7 +13,8 @@ Close out the current session.
 3. If work completed, add a dated entry at the top of `docs/WORKLOG.md` with
    what changed, decisions, files touched, verification and follow-ups.
 4. Update `AGENTS.md` if conventions, commands or architecture changed.
-5. Run read-only checks only (`git status`, `git log`, `git diff`, file reads).
-   Do not run builds, tests, installs or anything that changes the tree.
+5. Run only read-only checks (`git status`, `git log`, `git diff`, file reads);
+   do not run builds, tests or installs. The edits in steps 1–4 are the only
+   allowed writes.
 6. Do not commit, stage, push or merge anything.
 7. Report the exact files changed and the checks you used.
