@@ -31,8 +31,9 @@ then UI.
 ### 0.4.0-a Localization: drop German — DONE (PR #39, PR #40)
 
 - `tr!(de, en, ru)` → `tr!(en, ru)`; 281 sites in `src-tauri/src`.
-- `src/locales/de.json` deleted (695 keys), language list → "Auto /
-  English / Русский", `npm run i18n:check` for two locales.
+- `src/locales/de.json` deleted (695 keys), language list → "Automatic /
+  English / Русский" ("Automatic" is «Автоматически» in the Russian UI),
+  `npm run i18n:check` for two locales.
 - Language policy in `AGENTS.md`; fallback `selected → en → key`.
 - PR #40 follow-up: a stored `language: "de"` is normalized to `en` on load,
   so the language selector does not stay empty.
@@ -126,7 +127,7 @@ Late review findings for PR #41 (arrived after the merge, part of PR2):
 - Changed-mod detection (`tree.json`), Merge/Replace/Backup.
 - Full Data/Conflicts UI with origin and alternatives.
 
-## Current defects (outside versions, take as they block)
+## Defects by readiness (outside versions, take as they block)
 
 1. `s2mm overlay run` passes `mounts: []` and `env: []` — it does not apply
    mods.
