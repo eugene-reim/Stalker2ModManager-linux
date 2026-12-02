@@ -26,7 +26,8 @@ Key code:
 
 ## First commands
 
-Use the local helper before ad-hoc shell:
+The helper `.opencode/tools/s2mm` is local-only. It is not tracked and may be
+absent in a fresh clone; if it exists, prefer it:
 
 ```sh
 .opencode/tools/s2mm state
@@ -36,18 +37,30 @@ Use the local helper before ad-hoc shell:
 .opencode/tools/s2mm vfs ls 'Stalker2/Content/Paks/~mods'
 ```
 
-`state` must show whether `GameThread` and `session.json` exist before any test.
+Direct fallback when the helper is absent (`<data>` is the S2MM data directory
+from `AGENTS.md`):
+
+```sh
+pgrep -x GameThread
+test -f <data>/overlay/session.json && cat <data>/overlay/session.json
+ls <data>/overlay/layers/merged <data>/overwrite
+grep merged /proc/<GameThread>/maps
+ls <data>/overlay/layers/merged/Stalker2/Content/Paks/~mods
+```
+
+`state` (or the direct checks) must show whether `GameThread` and
+`session.json` exist before any test.
 
 ## Triage order
 
-1. `s2mm state` — game/session/farm/Overwrite.
+1. `s2mm state` (or the direct fallback checks above) — game/session/farm/Overwrite.
 2. Screenshot the window; menu or loading screen.
 3. `UE4SS.log` — mods started, hooks registered.
 4. `/proc/<GameThread>/maps | grep merged` — native DLLs/ASI from the farm.
 5. Real game folder: `find <game> -newermt '-10 minutes' -type f ! -name '*.log'`.
 6. Overwrite: new files under `<data>/overwrite`.
-7. Only if needed, enable `S2MM_VFS_LOG=/tmp/s2mm-vfs.log` for one run, grep,
-   then remove it. Never leave verbose logging on.
+7. Only if needed, enable `S2MM_VFS_LOG=<scratch>/s2mm-vfs.log` for one run,
+   grep, then remove it. Never leave verbose logging on.
 
 ## Known failure modes
 

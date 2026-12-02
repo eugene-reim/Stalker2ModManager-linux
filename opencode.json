@@ -12,11 +12,15 @@
       }
     }
   },
-  "instructions": ["docs/STATE.md"],
   "permissions": [
     {
       "action": "edit",
-      "resource": "**/Stalker2/**",
+      "resource": "*Stalker 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*STALKER2*",
       "effect": "ask"
     },
     {

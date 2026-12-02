@@ -7,10 +7,16 @@ description: Use when verifying S2MM in the real Stalker 2 game: launch, DLC own
 
 ## Pre-flight
 
-1. `.opencode/tools/s2mm state` — no `GameThread`, no active session.
+1. If the local-only helper `.opencode/tools/s2mm` exists (it is not tracked),
+   run `.opencode/tools/s2mm state`. Otherwise run the direct checks:
+   `pgrep -x GameThread`, read `<data>/overlay/session.json`, and check whether
+   `<data>/overlay/layers/merged` exists. There must be no `GameThread` and no
+   active session.
 2. If a previous test is still open, close it with
-   `xwin close "S.T.A.L.K.E.R."` and wait. Do not kill wineserver while the
-   game is running.
+   `$XWIN close "S.T.A.L.K.E.R."` and wait. `XWIN` is a local X11 helper
+   (path supplied by the maintainer, not part of the repo). If it is
+   unavailable, skip UI automation and ask the user. Do not kill wineserver
+   while the game is running.
 3. Note the current real-folder state and the `UE4SS.log` mtime.
 
 ## Launch
@@ -18,25 +24,34 @@ description: Use when verifying S2MM in the real Stalker 2 game: launch, DLC own
 Preferred: the CLI path, which uses the same `direct_spec` as the GUI:
 
 ```sh
-scripts/s2mm-cli.sh overlay launch
+if [ -x scripts/s2mm-cli.sh ]; then
+  scripts/s2mm-cli.sh overlay launch
+else
+  # Fresh clone: build the binary or use an existing AppImage.
+  cargo build --locked --features nexus --manifest-path src-tauri/Cargo.toml
+  src-tauri/target/debug/stalker2mm overlay launch
+fi
 ```
 
-For the AppImage path:
+For the AppImage path (version-independent glob):
 
 ```sh
-release/S2MM_0.3.1_amd64.AppImage overlay launch
+release/S2MM_*_amd64.AppImage overlay launch
 ```
 
 Wait for the window:
 
 ```sh
-/tmp/opencode/xwin/xwin list | grep 'S.T.A.L.K.E.R.'
+"$XWIN" list | grep 'S.T.A.L.K.E.R.'
 ```
 
-Screenshot it:
+If `XWIN` is unset or missing, ask the user to confirm the game window
+instead.
+
+Screenshot it (set `SHOTS` to a local scratch directory):
 
 ```sh
-DISPLAY=:0 import -window <id> /tmp/opencode/shots/<name>.png
+DISPLAY=:0 import -window <id> "$SHOTS/<name>.png"
 ```
 
 ## Checks
@@ -53,8 +68,10 @@ DISPLAY=:0 import -window <id> /tmp/opencode/shots/<name>.png
 ## Close
 
 ```sh
-/tmp/opencode/xwin/xwin close "S.T.A.L.K.E.R."
+"$XWIN" close "S.T.A.L.K.E.R."
 ```
+
+If `XWIN` is unavailable, ask the user to close the game normally.
 
 Wait for the process to exit, then verify:
 
