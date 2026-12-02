@@ -20,6 +20,7 @@ release/SHA256SUMS.txt
 
 # AI / development support
 # Stable workflow files are tracked; dynamic state and local tools stay out.
+.superpowers/
 .opencode/tools/
 docs/STATE.md
 docs/WORKLOG.md

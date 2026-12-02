@@ -1,17 +1,25 @@
 # S2MM — Agent Notes
 
 Persistent context for coding agents. Read this before starting work.
-Chronological history lives in [`docs/WORKLOG.md`](docs/WORKLOG.md).
+Chronological history lives in [`docs/WORKLOG.md`](docs/WORKLOG.md) when present
+in a local checkout.
 
 S2MM is a Stalker 2 mod manager built with Tauri 2, React 18, TypeScript,
 Tailwind CSS v4 and Rust.
 
 ## Start here
 
-- `docs/STATE.md` — current branch/PR, active work, next steps. Read it first.
-- `docs/WORKLOG.md` — chronological history (read the top two entries).
-- `docs/architecture/README.md` — architecture; `05-BACKLOG.md` — ordered work.
-- Project commands: `/check`, `/rebuild`, `/release`, `/worklog`, `/start`, `/handoff`.
+- `docs/STATE.md` — current branch/PR, active work, next steps. Read it first
+  when present (local checkout).
+- `docs/WORKLOG.md` — chronological history (read the top two entries) when
+  present (local checkout).
+- `docs/architecture/README.md` — document map and reading order;
+  `05-BACKLOG.md` — ordered work.
+- In a fresh public clone `STATE.md` and `WORKLOG.md` do not exist: start from
+  `docs/architecture/README.md` and `05-BACKLOG.md` instead.
+- Project commands: use `/start` to bootstrap and `/check`/`/verify` before
+  done. The full canonical list is in
+  [OpenCode tooling](#opencode-tooling).
 - Agent helper: `.opencode/tools/s2mm` (`state`, `logs`, `vfs resolve`, `vfs ls`).
 - Do not ask where the project lives; read these files.
 - Superpowers process skills are mandatory; the global
@@ -100,8 +108,8 @@ branch.
 `main` is protected and CI runs there. Never push directly to `main`.
 
 - Work in a branch: `feat/…`, `fix/…`, `chore/…`, `docs/…`, `release/…`.
-- Push the branch, open a PR, wait for `check` and `Linux bundles`, then squash
-  merge with branch deletion:
+- Push the branch, open a PR, wait for `check` to pass, then squash merge with
+  branch deletion:
   ```bash
   git push -u origin feat/<topic>
   gh pr create --fill --base main
@@ -172,15 +180,23 @@ work is safe. Skip rebuilding entirely for docs-only changes (`AGENTS.md`,
 ## OpenCode tooling
 
 Project commands live in `.opencode/commands/`:
+`/start`, `/check`, `/verify`, `/rebuild`, `/rebuild-status`, `/release`,
+`/review`, `/worklog`, `/handoff`, `/audit`, `/mcp-status`.
 
-- `/check` — typecheck, frontend build, Rust tests;
+- `/start` — load STATE, WORKLOG and BACKLOG, then show the next step;
+- `/check` — canonical checks: `npm run check`, Rust tests, `cargo check`;
+- `/verify` — the same checks, delegated to `/check` (do not duplicate them);
 - `/rebuild` — background Nexus AppImage rebuild + restart;
 - `/rebuild-status` — worker status and log tail;
 - `/release` — full public release packages;
 - `/review` — Superpowers code review;
 - `/worklog` — add a dated worklog entry;
+- `/handoff` — close the session: update STATE, BACKLOG and WORKLOG;
 - `/audit` — `cargo audit` + production `npm audit`;
 - `/mcp-status` — MCP and plugin status.
+
+Use `/start` at session start and `/handoff` at session end. Do not keep a
+second command list elsewhere in this file.
 
 `opencode.json` enables built-in formatters and ignores build output in the
 watcher. Prettier settings are in `.prettierrc.json`; Rust uses `rustfmt`.
@@ -253,7 +269,9 @@ stale; treat it as local context, not as repository documentation.
 - Never delete game files without explicit user confirmation.
   Quarantine them into a dated folder in the S2MM data directory first,
   and back up any config file you modify.
-- Lutris DLL overrides:
+- Lutris DLL overrides (legacy path): the YAML override path described here is
+  removed by 0.4.0-b PR2. When that code lands, update or delete this section
+  in the same PR; do not preserve stale instructions. Until then:
   - only manage them when the launch method is Lutris and
     `manage_lutris_overrides` is enabled;
   - only add missing `n,b` values, never overwrite a different existing value;
