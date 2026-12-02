@@ -3,7 +3,6 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 *.log
-.claude/
 .local/
 .playwright-mcp/
 docs/media/nexus/*.zip
@@ -25,7 +24,4 @@ release/SHA256SUMS.txt
 docs/STATE.md
 docs/WORKLOG.md
 docs/superpowers/
-docs/architecture/*
-!docs/architecture/README.md
-!docs/architecture/05-BACKLOG.md
 scripts/s2mm-cli.sh

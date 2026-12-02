@@ -13,12 +13,11 @@ Tailwind CSS v4 and Rust.
   when present (local checkout).
 - `docs/WORKLOG.md` — chronological history (read the top two entries) when
   present (local checkout).
-- `docs/architecture/README.md` — document map and reading order;
-  `05-BACKLOG.md` — ordered work.
-- `docs/ai-workflow/README.md` — AI artifact standard: tracked vs local files,
-  lifecycle, naming and language policy.
+- `docs/README.md` — document map, reading order and the AI artifact standard:
+  tracked vs local files, lifecycle, naming and language policy.
+- `docs/BACKLOG.md` — ordered work, the only list of future work.
 - In a fresh public clone `STATE.md` and `WORKLOG.md` do not exist: start from
-  `docs/architecture/README.md` and `05-BACKLOG.md` instead.
+  `docs/README.md` and `docs/BACKLOG.md` instead.
 - Project commands: use `/start` to bootstrap and `/check`/`/verify` before
   done. The full canonical list is in
   [OpenCode tooling](#opencode-tooling).
@@ -32,18 +31,11 @@ Tailwind CSS v4 and Rust.
 
 Tracked and canonical:
 
-- [`docs/architecture/README.md`](docs/architecture/README.md) — document map
-  and reading order;
-- [`docs/architecture/05-BACKLOG.md`](docs/architecture/05-BACKLOG.md) — the
-  only list of future work and priorities;
-- [`docs/ai-workflow/README.md`](docs/ai-workflow/README.md) — the AI artifact
-  standard: where every AI-facing file lives, tracked vs local, and lifecycle.
-
-Local historical/research docs (not in Git, only on the developer's machine):
-`00-CONTEXT.md`, `01-MO2-ARCHITECTURE.md`, `02-TARGET-ARCHITECTURE.md`,
-`03-DEBUG-VERIFICATION.md`, `04-GIT-WORKFLOW.md`, `06-HANDOFF.md`,
-`07-FORK-I18N-RELEASES.md`, `08-OTA-UPDATES.md`. Read them only on demand for
-background; they are not current priorities and not project memory.
+- [`docs/README.md`](docs/README.md) — document map, reading order and the AI
+  artifact standard: where every AI-facing file lives, tracked vs local, and
+  lifecycle;
+- [`docs/BACKLOG.md`](docs/BACKLOG.md) — the only list of future work and
+  priorities.
 
 The long-term direction is MO2 parity on Linux: staging stays outside the game,
 an overlay resolves priorities, Overwrite captures runtime/tool writes, and
@@ -52,7 +44,7 @@ Do not reintroduce filename/`_P` guessing into core logic.
 
 ## Planning and session lifecycle
 
-- `docs/architecture/05-BACKLOG.md` is the only backlog. `docs/STATE.md` is the
+- `docs/BACKLOG.md` is the only backlog. `docs/STATE.md` is the
   current snapshot; `docs/WORKLOG.md` is history.
 - In Plan mode keep a cumulative checklist. Classify each follow-up as
   clarification, replan or new task, and show retained/changed/added/removed
@@ -139,8 +131,7 @@ branch.
 - Local commit identity: `eugene-reim <eugene.reim@gmail.com>`.
 - Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
   `.opencode/skills/*/SKILL.md`, `.opencode/plugins/state-context.js`,
-  `opencode.json`, `docs/architecture/README.md`,
-  `docs/architecture/05-BACKLOG.md` and `docs/ai-workflow/README.md`.
+  `opencode.json`, `docs/README.md` and `docs/BACKLOG.md`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
   `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
   `~/.opencode/plan/`, and machine paths or environment notes. Never commit
@@ -406,7 +397,7 @@ stale; treat it as local context, not as repository documentation.
    - verification performed;
    - open follow-ups.
 4. Update `docs/STATE.md` (current snapshot) and
-   `docs/architecture/05-BACKLOG.md` (status and next step).
+   `docs/BACKLOG.md` (status and next step).
 5. Update this file if conventions, commands or architecture changed.
 6. For app-affecting changes, run `scripts/rebuild-restart-appimage.sh` and
    confirm the AppImage restarted if it was open.

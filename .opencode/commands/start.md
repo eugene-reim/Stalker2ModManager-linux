@@ -3,10 +3,10 @@ description: Load S2MM state and show the next step
 ---
 
 Read `docs/STATE.md`, the top two entries of `docs/WORKLOG.md` and
-`docs/architecture/05-BACKLOG.md`.
+`docs/BACKLOG.md`.
 
 If `docs/STATE.md` or `docs/WORKLOG.md` is absent (fresh public clone), read
-`docs/architecture/README.md` and `docs/architecture/05-BACKLOG.md` instead and
+`docs/README.md` and `docs/BACKLOG.md` instead and
 continue with the same brief; mark the missing local files as unavailable.
 
 Then print a short brief:

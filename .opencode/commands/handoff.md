@@ -7,7 +7,7 @@ Close out the current session.
 1. Update `docs/STATE.md` as the current snapshot: branch and HEAD, active
    work, decisions, what was verified, next steps and gotchas. Set its
    `Updated:` line to the current local date and time.
-2. In `docs/architecture/05-BACKLOG.md`, mark completed items DONE and move the
+2. In `docs/BACKLOG.md`, mark completed items DONE and move the
    next step to the top of the remaining work. This is the only future-work
    list; do not create another.
 3. If work completed, add a dated entry at the top of `docs/WORKLOG.md` with

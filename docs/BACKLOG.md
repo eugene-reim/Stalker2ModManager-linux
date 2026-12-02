@@ -120,6 +120,27 @@ Late review findings for PR #41 (arrived after the merge, part of PR2):
 - UI details: remove auto-sorting and "Add folder" from the mods page; a custom
   Stop modal instead of the system `confirm`.
 
+## OTA updates (AppImage) — later, after the launcher line
+
+- AppImage OTA is realistic via `tauri-plugin-updater` +
+  `@tauri-apps/plugin-process`: minisign `.AppImage.sig`, the updater
+  verifies and replaces the file at `APPIMAGE`; a Gear Lever desktop entry
+  keeps working.
+- `.deb`: no OTA (`dpkg -i` needs root; an APT repository is a separate
+  project) — show "update available" plus a link to the release.
+- Needs: `bundle.createUpdaterArtifacts` in a release-only
+  `tauri.release.conf.json`; minisign pubkey in `tauri.conf.json`; private
+  key in GitHub Secrets (`TAURI_SIGNING_PRIVATE_KEY[_PASSWORD]`), kept
+  offline — losing it breaks updates for installed copies; CI builds
+  `.AppImage` + `.AppImage.sig` + `latest.json` with only the
+  `linux-x86_64-appimage` entry (no deb entry, or deb clients try to
+  install the AppImage).
+- UI: startup check + "Check for updates" button; banner/progress/install/
+  relaunch; blocked while an overlay session/run is active; dev guard
+  `S2MM_DISABLE_UPDATER=1` in `scripts/rebuild-restart-appimage.sh`.
+- Estimate: ~2–3 PRs + one live test release (install old, update to new,
+  verify Gear Lever relaunch).
+
 ## 1.0.0 — MO2 parity
 
 - Root union, tool folders, saves.
@@ -165,15 +186,16 @@ to action.
 
 - `git init`, `.gitignore`, first commit, tag `baseline-2026-11-29`.
 - Criterion: `git status` clean; `target`/`node_modules` not in the index.
-- Document: `04-GIT-WORKFLOW.md`.
 
 ### P0.2 Move these documents into the repo — DONE
 
-- `docs/architecture/` + a link from `AGENTS.md`.
+- Documents moved into the repo + a link from `AGENTS.md`.
 - Criterion: documents in Git, available after a context reset.
 - Historical remark (2026-12-02): later only `README.md` and `05-BACKLOG.md`
-  stayed in Git, the other documents are local. This clarifies rather than
-  cancels the entry: at the time of P0.2 the documents really were moved.
+  stayed in Git, the other documents are local; the folder was then collapsed
+  to `docs/README.md` and `docs/BACKLOG.md` at the docs root. This clarifies
+  rather than cancels the entry: at the time of P0.2 the documents really were
+  moved.
 
 ### P0.3 Remove the ISL heuristic from the UI
 
@@ -199,7 +221,7 @@ Status (2026-12-02): still open; tracked in the current defects section as item 
 
 ### P1.2 `s2mm-cli` — MVP DONE
 
-Commands from `03-DEBUG-VERIFICATION.md`:
+Commands:
 
 - `state`, `plan`, `apply --dry-run`, `apply --yes`, `verify`, `doctor`.
 - Criterion: plan/deploy can be checked in seconds without the AppImage.
