@@ -1,0 +1,114 @@
+# S2MM AI workflow standard
+
+## Purpose
+
+S2MM is developed with AI assistance. This document is the canonical map of
+every AI-facing artifact: where it lives, whether it is tracked in Git or local,
+how it moves through the workflow, and which language it uses. `AGENTS.md`
+remains the entry point for rules and gates; this document is the reference for
+artifact locations, tracked/local status and lifecycle.
+
+## Canonical entry points
+
+| Path                              | Role                                             |
+| --------------------------------- | ------------------------------------------------ |
+| `AGENTS.md`                       | Project rules and gates for every agent          |
+| `docs/architecture/05-BACKLOG.md` | The only list of future work and priorities      |
+| `docs/STATE.md`                   | Current local snapshot (branch, work, next step) |
+| `docs/WORKLOG.md`                 | Local chronological history                      |
+| `docs/architecture/README.md`     | Architecture document map and reading order      |
+| `docs/ai-workflow/README.md`      | This standard: artifact map and lifecycle        |
+
+`STATE` is now, `BACKLOG` is next, `WORKLOG` is history. Start with `STATE`
+when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
+
+## Artifact matrix
+
+### Tracked and reviewed in Git
+
+| Path                              | Purpose                                                |
+| --------------------------------- | ------------------------------------------------------ |
+| `AGENTS.md`                       | Agent rules, planning protocol, review and merge gate  |
+| `opencode.json`                   | OpenCode project configuration                         |
+| `.opencode/commands/*.md`         | Project commands such as `/start`, `/check`, `/review` |
+| `.opencode/skills/*/SKILL.md`     | Project skills, including the definition of done       |
+| `docs/architecture/README.md`     | Architecture document map                              |
+| `docs/architecture/05-BACKLOG.md` | Canonical future-work list and priorities              |
+| `docs/ai-workflow/README.md`      | This AI workflow standard                              |
+
+Tracked files are public, sanitized and reviewed through the normal pull
+request gate. They never contain machine paths, process IDs, tokens or other
+local state.
+
+### Local and ignored
+
+| Path                      | Purpose                                            |
+| ------------------------- | -------------------------------------------------- |
+| `docs/STATE.md`           | Current snapshot; machine-specific and short-lived |
+| `docs/WORKLOG.md`         | Chronological history of completed work            |
+| `docs/architecture/00-08` | Historical research and earlier decision snapshots |
+| `docs/superpowers/specs/` | Accepted local specs                               |
+| `docs/superpowers/plans/` | Accepted local implementation plans                |
+| `.superpowers/sdd/`       | Subagent task reports and local review evidence    |
+| `.opencode/tools/s2mm`    | Optional local agent helper; may be absent         |
+| `scripts/s2mm-cli.sh`     | Optional local convenience wrapper; may be absent  |
+| `~/.opencode/plan/`       | Ephemeral plan drafts only; not project memory     |
+
+Local artifacts are not project memory for other checkouts. Never cite them as
+current priorities, and never commit them.
+
+## Lifecycle
+
+1. `/start` reads the declared state, history and backlog: `docs/STATE.md` when
+   present, the top two `docs/WORKLOG.md` entries, then
+   `docs/architecture/05-BACKLOG.md`.
+2. In Plan mode keep a cumulative checklist. Classify every follow-up as a
+   clarification, a replan or a new task, and show retained, changed, added and
+   removed items. A task is removed only when the user explicitly asks.
+3. Accepted specs and plans go to `docs/superpowers/specs/` and
+   `docs/superpowers/plans/`. They are local implementation evidence, not
+   canonical project memory.
+4. Implementation follows `test-driven-development` and `executing-plans`.
+   Run `/check` before claiming completion.
+5. Request review with `requesting-code-review` on the exact `base..head`
+   range, then run `/review`. No file edits during review.
+6. A merge requires `Ready to merge: Yes`. `With fixes` requires a scoped
+   re-review of the fix commit and a new verdict. `No` blocks the merge.
+7. `/handoff` closes the session: update `docs/STATE.md`, mark completed
+   `docs/architecture/05-BACKLOG.md` items and their next step, and add a dated
+   `docs/WORKLOG.md` entry when work is complete.
+8. One major roadmap item or pull request per session. A material scope change
+   ends with `/handoff`, a new session and `/start`.
+
+## Language policy
+
+- All AI-facing documentation, instructions, skills, commands, plans, backlog
+  entries, STATE entries, WORKLOG entries and commit messages are English.
+- Quoted localized UI strings are the only exception: Russian button labels,
+  game menu text and similar user-facing strings may appear verbatim inside
+  English prose.
+- Product and user-facing localized strings keep their normal localized form;
+  this policy governs AI artifacts, not the shipped UI or its dictionaries.
+- Code identifiers, file names, folder names and comments remain English.
+
+## Naming and archival
+
+- Specs and plans use `YYYY-MM-DD-<topic>-{design,plan}.md`, for example
+  `2026-12-02-ai-workflow-baseline-design.md`.
+- Keep one canonical source per plan. A local plan archive is marked historical
+  and never treated as current project memory.
+- Completed backlog items are marked `DONE` with their pull request reference;
+  they do not stay in the active work order.
+- Superseded local research is archived with a historical banner, not silently
+  deleted.
+- The global OpenCode configuration stays generic. Project-specific commands,
+  instructions, agents and plugins live in this repository.
+
+## Review rules
+
+- Review the exact `base..head` range; never a summary or a partial diff.
+- Record the reviewer verdict in the pull request or the worklog.
+- Name every deferred finding, the line of the verdict it came from, and why it
+  is deferred. Silent drops are forbidden.
+- A canceled review is not a passing review. Record what remains unchecked.
+- Workflow, instruction and documentation changes follow the same gate as code.

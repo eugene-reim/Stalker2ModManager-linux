@@ -59,7 +59,8 @@ changes do not need a rebuild.
 - Never push to `main`; open a PR and wait for `check` before squash merge.
 - Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
   `.opencode/skills/*/SKILL.md`, `opencode.json`,
-  `docs/architecture/README.md` and `docs/architecture/05-BACKLOG.md`.
+  `docs/architecture/README.md`, `docs/architecture/05-BACKLOG.md` and
+  `docs/ai-workflow/README.md`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
   `.opencode/tools/`, `~/.opencode/plan/`, and machine paths or environment
   notes. Never commit machine-specific state.

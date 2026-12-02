@@ -15,6 +15,8 @@ Tailwind CSS v4 and Rust.
   present (local checkout).
 - `docs/architecture/README.md` — document map and reading order;
   `05-BACKLOG.md` — ordered work.
+- `docs/ai-workflow/README.md` — AI artifact standard: tracked vs local files,
+  lifecycle, naming and language policy.
 - In a fresh public clone `STATE.md` and `WORKLOG.md` do not exist: start from
   `docs/architecture/README.md` and `05-BACKLOG.md` instead.
 - Project commands: use `/start` to bootstrap and `/check`/`/verify` before
@@ -33,7 +35,9 @@ Tracked and canonical:
 - [`docs/architecture/README.md`](docs/architecture/README.md) — document map
   and reading order;
 - [`docs/architecture/05-BACKLOG.md`](docs/architecture/05-BACKLOG.md) — the
-  only list of future work and priorities.
+  only list of future work and priorities;
+- [`docs/ai-workflow/README.md`](docs/ai-workflow/README.md) — the AI artifact
+  standard: where every AI-facing file lives, tracked vs local, and lifecycle.
 
 Local historical/research docs (not in Git, only on the developer's machine):
 `00-CONTEXT.md`, `01-MO2-ARCHITECTURE.md`, `02-TARGET-ARCHITECTURE.md`,
@@ -62,6 +66,12 @@ Do not reintroduce filename/`_P` guessing into core logic.
 
 ## Language policy
 
+- All AI-facing artifacts are English: documentation, instructions, skills,
+  commands, specs, plans, backlog entries, STATE and WORKLOG entries, and
+  commit messages. Quoted localized UI strings (Russian labels, game menu text)
+  are the only exception.
+- Product and user-facing localized strings keep their normal localized form;
+  this rule governs AI artifacts, not the shipped UI or its dictionaries.
 - Two languages: **English (primary)** and **Russian**. German was removed on
   2026-11-30; do not add a third dictionary without asking the user first.
 - UI strings use explicit dotted keys stored in `src/locales/en.json` and
@@ -128,7 +138,8 @@ branch.
 - Local commit identity: `eugene-reim <eugene.reim@gmail.com>`.
 - Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
   `.opencode/skills/*/SKILL.md`, `opencode.json`,
-  `docs/architecture/README.md` and `docs/architecture/05-BACKLOG.md`.
+  `docs/architecture/README.md`, `docs/architecture/05-BACKLOG.md` and
+  `docs/ai-workflow/README.md`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
   `.opencode/tools/`, `~/.opencode/plan/`, and machine paths or environment
   notes. Never commit machine-specific state.

@@ -12,6 +12,10 @@
 `.opencode/commands/`, `.opencode/skills/`, `opencode.json`) тоже канонический,
 но это правила работы, а не архитектурная память.
 
+The AI workflow standard is `docs/ai-workflow/README.md`: it maps every
+AI-facing artifact, the tracked/local split, lifecycle, naming and language
+policy.
+
 ## Локальные (не в git) — состояние и исследование
 
 - `docs/STATE.md` — текущий снимок: ветка, HEAD, активная работа, следующий шаг.
