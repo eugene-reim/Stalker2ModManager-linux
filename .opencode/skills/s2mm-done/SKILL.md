@@ -1,0 +1,87 @@
+---
+name: S2MM definition of done
+description: Use before claiming an S2MM change is complete, before a commit or PR, and when deciding which checks a Rust, frontend, AppImage or overlay change needs.
+---
+
+# S2MM definition of done
+
+Do not claim done without running the checks and quoting the result lines.
+
+## Verification standard
+
+`.opencode/commands/check.md` (`/check`) is the single verification standard:
+read it and run exactly the commands it defines. Do not add, skip or replace a
+check. Report the exact result lines. The Rust and Frontend sections below
+explain parts of that standard; they are not an alternative checklist.
+
+## Rust / backend
+
+```sh
+cd src-tauri
+cargo check --locked --features nexus
+cargo test --locked
+```
+
+- Add or update tests when behavior changes.
+- Do not leave new warnings in touched code.
+- For overlay/VFS changes also run the real-game smoke check; unit tests alone
+  are not enough.
+
+## Frontend
+
+```sh
+npx tsc --noEmit
+npm run build
+npm run i18n:check
+```
+
+- Every UI key exists in `en.json` and `ru.json` with identical placeholders.
+- Check the Russian text, not only English.
+- Use explicit dotted keys; no new German fallback strings.
+
+## App-affecting changes
+
+Any change to frontend, Rust or Tauri config needs a fresh AppImage:
+
+```sh
+scripts/rebuild-restart-appimage.sh
+```
+
+Check `--status` and confirm the app restarted if it was running. Docs-only
+changes do not need a rebuild.
+
+## Overlay / VFS
+
+- `plan_layout`/session behavior unchanged unless intended.
+- Real game folder unchanged except passthrough logs.
+- DLC menu, DLC save, UE4SS and native DLLs verified in the real game.
+- Whiteouts and Overwrite writes behave as expected.
+- `cargo test --locked` includes the VFS integration test.
+
+## Git
+
+- Work in a `feat/…`, `fix/…`, `chore/…`, `docs/…` or `release/…` branch.
+- Conventional commit message; PR title is the squash message.
+- Never push to `main`; open a PR and wait for `check` before squash merge.
+- Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
+  `.opencode/skills/*/SKILL.md`, `opencode.json`,
+  `docs/architecture/README.md` and `docs/architecture/05-BACKLOG.md`.
+- Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
+  `.opencode/tools/`, `~/.opencode/plan/`, and machine paths or environment
+  notes. Never commit machine-specific state.
+
+## Review and merge gate
+
+- Never merge a PR without `requesting-code-review` on the exact `base..head`
+  range, and quote the verdict in the PR or WORKLOG.
+- Workflow, instruction and documentation changes follow the same gate.
+- Name every deferred finding and why. Silent drops are forbidden.
+- A canceled review is not a passing review. Record what remains unchecked.
+- A small, mechanical or docs-only change is not an exemption from the gate.
+
+## Documentation
+
+- Add a dated entry at the top of `docs/WORKLOG.md` when work completed.
+- Hand off: update `docs/STATE.md` (snapshot) and `docs/architecture/05-BACKLOG.md`
+  (completed items and next step). Include the `Updated:` timestamp in STATE.
+- Update `AGENTS.md` if conventions, commands or architecture changed.
