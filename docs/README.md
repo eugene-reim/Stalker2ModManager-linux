@@ -13,10 +13,10 @@ artifact locations, tracked/local status and lifecycle.
 | Path                              | Role                                             | Status  |
 | --------------------------------- | ------------------------------------------------ | ------- |
 | `AGENTS.md`                       | Project rules and gates for every agent          | Tracked |
-| `docs/BACKLOG.md`                  | The only list of future work and priorities      | Tracked |
+| `docs/BACKLOG.md`                 | The only list of future work and priorities      | Tracked |
 | `docs/STATE.md`                   | Current local snapshot (branch, work, next step) | Local   |
 | `docs/WORKLOG.md`                 | Local chronological history                      | Local   |
-| `docs/README.md`                   | Document map, reading order and this standard    | Tracked |
+| `docs/README.md`                  | Document map, reading order and this standard    | Tracked |
 
 `STATE` is now, `BACKLOG` is next, `WORKLOG` is history. Start with `STATE`
 when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
@@ -33,7 +33,7 @@ when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
 | `.opencode/skills/*/SKILL.md`        | Project skills, including the definition of done       |
 | `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction       |
 | `docs/BACKLOG.md`                    | Canonical future-work list and priorities              |
-| `docs/README.md`                     | AI workflow standard and artifact map                   |
+| `docs/README.md`                     | AI workflow standard and artifact map                  |
 
 Tracked files are public, sanitized and reviewed through the normal pull
 request gate. They contain no personal absolute paths, process IDs or token
@@ -98,8 +98,8 @@ current priorities, and never commit them.
   and never treated as current project memory.
 - Completed backlog items are marked `DONE` with their pull request reference;
   they are not part of the remaining work order.
-- Superseded local research is archived with a historical banner, not silently
-  deleted.
+- Superseded local research is deleted only with explicit user approval;
+  otherwise it is archived with a historical banner.
 - The global OpenCode configuration stays generic. Project-specific commands,
   instructions, agents and plugins live in this repository.
 
