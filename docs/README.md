@@ -13,11 +13,10 @@ artifact locations, tracked/local status and lifecycle.
 | Path                              | Role                                             | Status  |
 | --------------------------------- | ------------------------------------------------ | ------- |
 | `AGENTS.md`                       | Project rules and gates for every agent          | Tracked |
-| `docs/architecture/05-BACKLOG.md` | The only list of future work and priorities      | Tracked |
+| `docs/BACKLOG.md`                  | The only list of future work and priorities      | Tracked |
 | `docs/STATE.md`                   | Current local snapshot (branch, work, next step) | Local   |
 | `docs/WORKLOG.md`                 | Local chronological history                      | Local   |
-| `docs/architecture/README.md`     | Architecture document map and reading order      | Tracked |
-| `docs/ai-workflow/README.md`      | This standard: artifact map and lifecycle        | Tracked |
+| `docs/README.md`                   | Document map, reading order and this standard    | Tracked |
 
 `STATE` is now, `BACKLOG` is next, `WORKLOG` is history. Start with `STATE`
 when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
@@ -33,9 +32,8 @@ when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
 | `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review` |
 | `.opencode/skills/*/SKILL.md`        | Project skills, including the definition of done       |
 | `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction       |
-| `docs/architecture/README.md`        | Architecture document map                              |
-| `docs/architecture/05-BACKLOG.md`    | Canonical future-work list and priorities              |
-| `docs/ai-workflow/README.md`         | This AI workflow standard                              |
+| `docs/BACKLOG.md`                    | Canonical future-work list and priorities              |
+| `docs/README.md`                     | AI workflow standard and artifact map                   |
 
 Tracked files are public, sanitized and reviewed through the normal pull
 request gate. They contain no personal absolute paths, process IDs or token
@@ -47,7 +45,6 @@ values. Home-relative tool paths such as `~/.config/opencode/` are allowed.
 | ---------------------------------- | ---------------------------------------------------- |
 | `docs/STATE.md`                    | Current snapshot; machine-specific and short-lived   |
 | `docs/WORKLOG.md`                  | Chronological history of completed work              |
-| `docs/architecture/0[0-46-8]-*.md` | Historical research and earlier decision snapshots   |
 | `docs/superpowers/specs/`          | Accepted local specs                                 |
 | `docs/superpowers/plans/`          | Accepted local implementation plans                  |
 | `.superpowers/sdd/`                | Subagent task reports and local review evidence      |
@@ -61,8 +58,7 @@ current priorities, and never commit them.
 ## Lifecycle
 
 1. `/start` reads the declared state, history and backlog: `docs/STATE.md` when
-   present, the top two `docs/WORKLOG.md` entries, then
-   `docs/architecture/05-BACKLOG.md`.
+   present, the top two `docs/WORKLOG.md` entries, then `docs/BACKLOG.md`.
 2. In Plan mode keep a cumulative checklist. Classify every follow-up as a
    clarification, a replan or a new task, and show retained, changed, added and
    removed items. A task is removed only when the user explicitly asks.
@@ -76,7 +72,7 @@ current priorities, and never commit them.
 6. A merge requires `Ready to merge: Yes`. `With fixes` requires a scoped
    re-review of the fix commit and a new verdict. `No` blocks the merge.
 7. `/handoff` closes the session: update `docs/STATE.md`, mark completed
-   `docs/architecture/05-BACKLOG.md` items and their next step, and add a dated
+   `docs/BACKLOG.md` items and their next step, and add a dated
    `docs/WORKLOG.md` entry when work is complete.
 8. One major roadmap item or pull request per session. A material scope change
    ends with `/handoff`, a new session and `/start`.

@@ -63,12 +63,11 @@ changes do not need a rebuild.
   - `.opencode/commands/*.md` — project commands;
   - `.opencode/skills/*/SKILL.md` — project skills, including this one;
   - `.opencode/plugins/state-context.js` — project-local STATE injection;
-  - `docs/architecture/README.md` — architecture document map;
-  - `docs/architecture/05-BACKLOG.md` — canonical future-work list;
-  - `docs/ai-workflow/README.md` — the AI workflow standard (artifact map and
-    lifecycle).
+  - `docs/README.md` — document map and AI workflow standard (artifact map and
+    lifecycle);
+  - `docs/BACKLOG.md` — canonical future-work list.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`,
-  `docs/architecture/0[0-46-8]-*.md`, `docs/superpowers/`, `.superpowers/`,
+  `docs/superpowers/`, `.superpowers/`,
   `.opencode/tools/`, `scripts/s2mm-cli.sh`, `~/.opencode/plan/` (draft plans
   kept across sessions, not project memory), and machine paths or environment
   notes. Never commit machine-specific state.
@@ -88,6 +87,6 @@ changes do not need a rebuild.
 ## Documentation
 
 - Add a dated entry at the top of `docs/WORKLOG.md` when work completed.
-- Hand off: update `docs/STATE.md` (snapshot) and `docs/architecture/05-BACKLOG.md`
+- Hand off: update `docs/STATE.md` (snapshot) and `docs/BACKLOG.md`
   (completed items and next step). Include the `Updated:` timestamp in STATE.
 - Update `AGENTS.md` if conventions, commands or architecture changed.
