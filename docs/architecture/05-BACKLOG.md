@@ -62,7 +62,7 @@
 - `GameProfile` в `Settings.game_profile` (сделано в PR #41), импорт только по
   кнопке, с выбором записи.
 - Единый `launch_spec`: `<runner>/proton run <exe>`, `WINEDLLOVERRIDES` из плана
-  - импортированные оверрайды; overlay добавляет `LD_PRELOAD` и `S2MM_VFS_*`.
+  плюс импортированные оверрайды; overlay добавляет `LD_PRELOAD` и `S2MM_VFS_*`.
 - Удалить `sync_lutris_overrides`, `manage_lutris_overrides`, запись YAML из
   потока применения и вызовы при выключении настройки.
 - Состояние «профиль не настроен»: Run неактивен, объяснение и переход в
