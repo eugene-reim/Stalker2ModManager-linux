@@ -57,13 +57,19 @@ changes do not need a rebuild.
 - Work in a `feat/…`, `fix/…`, `chore/…`, `docs/…` or `release/…` branch.
 - Conventional commit message; PR title is the squash message.
 - Never push to `main`; open a PR and wait for `check` before squash merge.
-- Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
-  `.opencode/skills/*/SKILL.md`, `opencode.json`,
-  `docs/architecture/README.md`, `docs/architecture/05-BACKLOG.md` and
-  `docs/ai-workflow/README.md`.
+- Tracked stable workflow files:
+  - `AGENTS.md` — agent rules, planning protocol, review and merge gate;
+  - `opencode.json` — OpenCode project configuration;
+  - `.opencode/commands/*.md` — project commands;
+  - `.opencode/skills/*/SKILL.md` — project skills, including this one;
+  - `docs/architecture/README.md` — architecture document map;
+  - `docs/architecture/05-BACKLOG.md` — canonical future-work list;
+  - `docs/ai-workflow/README.md` — the AI workflow standard (artifact map and
+    lifecycle).
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
-  `.opencode/tools/`, `~/.opencode/plan/`, and machine paths or environment
-  notes. Never commit machine-specific state.
+  `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
+  `~/.opencode/plan/`, and machine paths or environment notes. Never commit
+  machine-specific state.
 
 ## Review and merge gate
 

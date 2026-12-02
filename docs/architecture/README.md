@@ -1,42 +1,43 @@
 # S2MM plan / architecture docs
 
-Это внешняя память проекта. Важно различать два вида документов.
+This is the project's external memory. Two kinds of documents must be kept
+apart.
 
-## Отслеживаемые (в git) — каноническая память проекта
+## Tracked (in Git) — canonical project memory
 
-- `README.md` — этот файл: карта документов и порядок чтения.
-- `05-BACKLOG.md` — единственный список будущих работ и приоритетов.
+- `README.md` — this file: document map and reading order.
+- `05-BACKLOG.md` — the only list of future work and priorities.
 
-Только эти два документа являются канонической архитектурной памятью проекта
-в публичном репозитории. Отслеживаемый workflow-базис (`AGENTS.md`,
-`.opencode/commands/`, `.opencode/skills/`, `opencode.json`) тоже канонический,
-но это правила работы, а не архитектурная память.
+Only these two documents are canonical architectural project memory in the
+public repository. The tracked workflow baseline (`AGENTS.md`,
+`.opencode/commands/`, `.opencode/skills/`, `opencode.json`) is canonical too,
+but it is working rules, not architectural memory.
 
 The AI workflow standard is `docs/ai-workflow/README.md`: it maps every
 AI-facing artifact, the tracked/local split, lifecycle, naming and language
 policy.
 
-## Локальные (не в git) — состояние и исследование
+## Local (not in Git) — state and research
 
-- `docs/STATE.md` — текущий снимок: ветка, HEAD, активная работа, следующий шаг.
-- `docs/WORKLOG.md` — хронология завершённых работ.
+- `docs/STATE.md` — current snapshot: branch, HEAD, active work, next step.
+- `docs/WORKLOG.md` — chronological record of completed work.
 - `00-CONTEXT.md`, `01-MO2-ARCHITECTURE.md`, `02-TARGET-ARCHITECTURE.md`,
   `03-DEBUG-VERIFICATION.md`, `04-GIT-WORKFLOW.md`, `06-HANDOFF.md`,
-  `07-FORK-I18N-RELEASES.md`, `08-OTA-UPDATES.md` — историческое исследование
-  и снимки прошлых решений.
+  `07-FORK-I18N-RELEASES.md`, `08-OTA-UPDATES.md` — historical research and
+  snapshots of earlier decisions.
 
-Эти файлы существуют только на машине разработчика. Они не являются
-руководством к действию, пока их отдельно не вычистят и не перенесут в git.
+These files exist only on the developer's machine. They are not a guide to
+action until they are separately sanitized and moved into Git.
 
-## Порядок чтения при возобновлении работы
+## Reading order when resuming work
 
-В локальном клоне:
+In a local checkout:
 
-1. `docs/STATE.md` — где мы сейчас.
-2. Две последние записи `docs/WORKLOG.md` — что только что произошло.
-3. `docs/architecture/05-BACKLOG.md` — что делать дальше.
+1. `docs/STATE.md` — where we are now.
+2. The top two `docs/WORKLOG.md` entries — what just happened.
+3. `docs/architecture/05-BACKLOG.md` — what to do next.
 
-В свежем публичном клоне `STATE.md` и `WORKLOG.md` отсутствуют: начните с
-этого `README.md`, затем читайте `05-BACKLOG.md`.
+In a fresh public clone `STATE.md` and `WORKLOG.md` do not exist: start with
+this `README.md`, then read `05-BACKLOG.md`.
 
-`STATE` — это «сейчас», `BACKLOG` — «дальше», `WORKLOG` — «история».
+`STATE` is "now", `BACKLOG` is "next", `WORKLOG` is "history".

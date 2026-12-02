@@ -141,8 +141,9 @@ branch.
   `docs/architecture/README.md`, `docs/architecture/05-BACKLOG.md` and
   `docs/ai-workflow/README.md`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
-  `.opencode/tools/`, `~/.opencode/plan/`, and machine paths or environment
-  notes. Never commit machine-specific state.
+  `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
+  `~/.opencode/plan/`, and machine paths or environment notes. Never commit
+  machine-specific state.
 
 ## Review and merge gate
 

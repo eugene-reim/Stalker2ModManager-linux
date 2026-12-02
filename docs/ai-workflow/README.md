@@ -42,17 +42,17 @@ local state.
 
 ### Local and ignored
 
-| Path                      | Purpose                                            |
-| ------------------------- | -------------------------------------------------- |
-| `docs/STATE.md`           | Current snapshot; machine-specific and short-lived |
-| `docs/WORKLOG.md`         | Chronological history of completed work            |
-| `docs/architecture/00-08` | Historical research and earlier decision snapshots |
-| `docs/superpowers/specs/` | Accepted local specs                               |
-| `docs/superpowers/plans/` | Accepted local implementation plans                |
-| `.superpowers/sdd/`       | Subagent task reports and local review evidence    |
-| `.opencode/tools/s2mm`    | Optional local agent helper; may be absent         |
-| `scripts/s2mm-cli.sh`     | Optional local convenience wrapper; may be absent  |
-| `~/.opencode/plan/`       | Ephemeral plan drafts only; not project memory     |
+| Path                            | Purpose                                              |
+| ------------------------------- | ---------------------------------------------------- |
+| `docs/STATE.md`                 | Current snapshot; machine-specific and short-lived   |
+| `docs/WORKLOG.md`               | Chronological history of completed work              |
+| `docs/architecture/0[0-8]-*.md` | Historical research and earlier decision snapshots   |
+| `docs/superpowers/specs/`       | Accepted local specs                                 |
+| `docs/superpowers/plans/`       | Accepted local implementation plans                  |
+| `.superpowers/sdd/`             | Subagent task reports and local review evidence      |
+| `.opencode/tools/s2mm`          | Optional local agent helper; may be absent           |
+| `scripts/s2mm-cli.sh`           | Optional local convenience wrapper; may be absent    |
+| `~/.opencode/plan/`             | Draft plans kept across sessions; not project memory |
 
 Local artifacts are not project memory for other checkouts. Never cite them as
 current priorities, and never commit them.
@@ -98,7 +98,7 @@ current priorities, and never commit them.
 - Keep one canonical source per plan. A local plan archive is marked historical
   and never treated as current project memory.
 - Completed backlog items are marked `DONE` with their pull request reference;
-  they do not stay in the active work order.
+  they are not part of the remaining work order.
 - Superseded local research is archived with a historical banner, not silently
   deleted.
 - The global OpenCode configuration stays generic. Project-specific commands,
