@@ -1,5 +1,5 @@
 ---
-description: Hand off the session with STATE, BACKLOG and WORKLOG up to date
+description: Hand off the session with STATE and BACKLOG up to date
 ---
 
 Close out the current session.
@@ -12,7 +12,8 @@ Close out the current session.
    list; do not create another.
 3. If work completed, add a dated entry at the top of `docs/WORKLOG.md` with
    what changed, decisions, files touched, verification and follow-ups.
-4. Run read-only checks only (`git status`, `git log`, `git diff`, file reads).
+4. Update `AGENTS.md` if conventions, commands or architecture changed.
+5. Run read-only checks only (`git status`, `git log`, `git diff`, file reads).
    Do not run builds, tests, installs or anything that changes the tree.
-5. Do not commit, stage, push or merge anything.
-6. Report the exact files changed and the checks you used.
+6. Do not commit, stage, push or merge anything.
+7. Report the exact files changed and the checks you used.

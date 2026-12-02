@@ -11,16 +11,13 @@ Do not claim done without running the checks and quoting the result lines.
 
 `.opencode/commands/check.md` (`/check`) is the single verification standard:
 read it and run exactly the commands it defines. Do not add, skip or replace a
-check. Report the exact result lines. The Rust and Frontend sections below
-explain parts of that standard; they are not an alternative checklist.
+check. Report the exact result lines. If any section below and `check.md`
+differ, `check.md` wins.
 
 ## Rust / backend
 
-```sh
-cd src-tauri
-cargo check --locked --features nexus
-cargo test --locked
-```
+`/check` is authoritative for Rust: it runs the Nexus `cargo check` and
+`cargo test`.
 
 - Add or update tests when behavior changes.
 - Do not leave new warnings in touched code.
@@ -29,11 +26,8 @@ cargo test --locked
 
 ## Frontend
 
-```sh
-npx tsc --noEmit
-npm run build
-npm run i18n:check
-```
+`/check` is authoritative for the frontend through `npm run check`, which covers
+typecheck, build, i18n, node tests and the version check.
 
 - Every UI key exists in `en.json` and `ru.json` with identical placeholders.
 - Check the Russian text, not only English.
@@ -75,7 +69,8 @@ changes do not need a rebuild.
 - Never merge a PR without `requesting-code-review` on the exact `base..head`
   range, and quote the verdict in the PR or WORKLOG.
 - Workflow, instruction and documentation changes follow the same gate.
-- Name every deferred finding and why. Silent drops are forbidden.
+- Name the line from the verdict you deferred and why. Silent drops are
+  forbidden.
 - A canceled review is not a passing review. Record what remains unchecked.
 - A small, mechanical or docs-only change is not an exemption from the gate.
 

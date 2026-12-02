@@ -11,7 +11,9 @@ range from the working tree.
 3. Report findings in severity order: Critical, Important, Minor. Name every
    deferred finding and why.
 4. Do not edit files and do not commit.
-5. End with exactly one verdict line:
-   `Ready to merge: Yes | With fixes | No`
+5. End with exactly one of these three complete lines:
+   `Ready to merge: Yes`
+   `Ready to merge: With fixes`
+   `Ready to merge: No`
 
 A canceled review is not a passing review; record what remains unchecked.
