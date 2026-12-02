@@ -141,6 +141,9 @@ Late review findings for PR #41 (arrived after the merge, part of PR2):
    ours.
 6. `scripts/ui-regression.mjs` does not start without Chrome/Chromium; it needs
    either a found browser or a headless dependency in the project.
+7. ISL Configurator output in the root of `~mods` is still offered as a regular
+   unmanaged mod: the `generated_from`/`fixed_targets` heuristic is not replaced
+   yet (archive P0.3). Target: Overwrite + explicit target path.
 
 ## Work order
 
@@ -183,6 +186,8 @@ Needed:
 
 Criterion: an ISL pak in the root is not offered as a regular mod; it can be
 attached to the base pak without a second entry.
+
+Status (2026-12-02): still open; tracked in the current defects section as item 7.
 
 ## P1 — headless CLI and a fast loop
 

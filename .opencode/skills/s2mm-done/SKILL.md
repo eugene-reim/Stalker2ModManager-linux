@@ -62,14 +62,16 @@ changes do not need a rebuild.
   - `opencode.json` — OpenCode project configuration;
   - `.opencode/commands/*.md` — project commands;
   - `.opencode/skills/*/SKILL.md` — project skills, including this one;
+  - `.opencode/plugins/state-context.js` — project-local STATE injection;
   - `docs/architecture/README.md` — architecture document map;
   - `docs/architecture/05-BACKLOG.md` — canonical future-work list;
   - `docs/ai-workflow/README.md` — the AI workflow standard (artifact map and
     lifecycle).
-- Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
-  `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
-  `~/.opencode/plan/`, and machine paths or environment notes. Never commit
-  machine-specific state.
+- Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`,
+  `docs/architecture/0[0-46-8]-*.md`, `docs/superpowers/`, `.superpowers/`,
+  `.opencode/tools/`, `scripts/s2mm-cli.sh`, `~/.opencode/plan/` (draft plans
+  kept across sessions, not project memory), and machine paths or environment
+  notes. Never commit machine-specific state.
 
 ## Review and merge gate
 

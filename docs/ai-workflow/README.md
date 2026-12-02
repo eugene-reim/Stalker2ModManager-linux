@@ -10,14 +10,14 @@ artifact locations, tracked/local status and lifecycle.
 
 ## Canonical entry points
 
-| Path                              | Role                                             |
-| --------------------------------- | ------------------------------------------------ |
-| `AGENTS.md`                       | Project rules and gates for every agent          |
-| `docs/architecture/05-BACKLOG.md` | The only list of future work and priorities      |
-| `docs/STATE.md`                   | Current local snapshot (branch, work, next step) |
-| `docs/WORKLOG.md`                 | Local chronological history                      |
-| `docs/architecture/README.md`     | Architecture document map and reading order      |
-| `docs/ai-workflow/README.md`      | This standard: artifact map and lifecycle        |
+| Path                              | Role                                             | Status  |
+| --------------------------------- | ------------------------------------------------ | ------- |
+| `AGENTS.md`                       | Project rules and gates for every agent          | Tracked |
+| `docs/architecture/05-BACKLOG.md` | The only list of future work and priorities      | Tracked |
+| `docs/STATE.md`                   | Current local snapshot (branch, work, next step) | Local   |
+| `docs/WORKLOG.md`                 | Local chronological history                      | Local   |
+| `docs/architecture/README.md`     | Architecture document map and reading order      | Tracked |
+| `docs/ai-workflow/README.md`      | This standard: artifact map and lifecycle        | Tracked |
 
 `STATE` is now, `BACKLOG` is next, `WORKLOG` is history. Start with `STATE`
 when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
@@ -26,19 +26,20 @@ when it exists, then the top two `WORKLOG` entries, then `BACKLOG`.
 
 ### Tracked and reviewed in Git
 
-| Path                              | Purpose                                                |
-| --------------------------------- | ------------------------------------------------------ |
-| `AGENTS.md`                       | Agent rules, planning protocol, review and merge gate  |
-| `opencode.json`                   | OpenCode project configuration                         |
-| `.opencode/commands/*.md`         | Project commands such as `/start`, `/check`, `/review` |
-| `.opencode/skills/*/SKILL.md`     | Project skills, including the definition of done       |
-| `docs/architecture/README.md`     | Architecture document map                              |
-| `docs/architecture/05-BACKLOG.md` | Canonical future-work list and priorities              |
-| `docs/ai-workflow/README.md`      | This AI workflow standard                              |
+| Path                                 | Purpose                                                |
+| ------------------------------------ | ------------------------------------------------------ |
+| `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate  |
+| `opencode.json`                      | OpenCode project configuration                         |
+| `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review` |
+| `.opencode/skills/*/SKILL.md`        | Project skills, including the definition of done       |
+| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction       |
+| `docs/architecture/README.md`        | Architecture document map                              |
+| `docs/architecture/05-BACKLOG.md`    | Canonical future-work list and priorities              |
+| `docs/ai-workflow/README.md`         | This AI workflow standard                              |
 
 Tracked files are public, sanitized and reviewed through the normal pull
-request gate. They never contain machine paths, process IDs, tokens or other
-local state.
+request gate. They contain no personal absolute paths, process IDs or token
+values. Home-relative tool paths such as `~/.config/opencode/` are allowed.
 
 ### Local and ignored
 
@@ -71,7 +72,7 @@ current priorities, and never commit them.
 4. Implementation follows `test-driven-development` and `executing-plans`.
    Run `/check` before claiming completion.
 5. Request review with `requesting-code-review` on the exact `base..head`
-   range, then run `/review`. No file edits during review.
+   range, then run `/review <base>..<head>`. No file edits during review.
 6. A merge requires `Ready to merge: Yes`. `With fixes` requires a scoped
    re-review of the fix commit and a new verdict. `No` blocks the merge.
 7. `/handoff` closes the session: update `docs/STATE.md`, mark completed
@@ -93,8 +94,10 @@ current priorities, and never commit them.
 
 ## Naming and archival
 
-- Specs and plans use `YYYY-MM-DD-<topic>-{design,plan}.md`, for example
-  `2026-12-02-ai-workflow-baseline-design.md`.
+- Specs use `YYYY-MM-DD-<topic>-design.md`; plans use
+  `YYYY-MM-DD-<topic>.md` or `YYYY-MM-DD-<topic>-plan.md`. Examples:
+  `2026-12-02-ai-workflow-baseline-design.md` and
+  `2026-12-02-ai-workflow-baseline.md`.
 - Keep one canonical source per plan. A local plan archive is marked historical
   and never treated as current project memory.
 - Completed backlog items are marked `DONE` with their pull request reference;

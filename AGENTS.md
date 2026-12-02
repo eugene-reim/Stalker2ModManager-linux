@@ -57,8 +57,9 @@ Do not reintroduce filename/`_P` guessing into core logic.
 - In Plan mode keep a cumulative checklist. Classify each follow-up as
   clarification, replan or new task, and show retained/changed/added/removed
   items. A task is removed only when the user explicitly asks.
-- Durable drafts live in `~/.opencode/plan/`. Accepted local plans live in
-  `docs/superpowers/plans/`; they are not canonical project memory.
+- Draft plans kept across sessions live in `~/.opencode/plan/`; they are not
+  project memory. Accepted local plans live in `docs/superpowers/plans/`; they
+  are not canonical project memory.
 - One major roadmap item or PR per session. Material scope changes end with
   `/handoff`, a new session and `/start`.
 - `/handoff` updates STATE, BACKLOG status/next step, and WORKLOG when work is
@@ -137,9 +138,9 @@ branch.
 - Linux only: Steam and Lutris. No Windows packaging, no `nsis`.
 - Local commit identity: `eugene-reim <eugene.reim@gmail.com>`.
 - Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
-  `.opencode/skills/*/SKILL.md`, `opencode.json`,
-  `docs/architecture/README.md`, `docs/architecture/05-BACKLOG.md` and
-  `docs/ai-workflow/README.md`.
+  `.opencode/skills/*/SKILL.md`, `.opencode/plugins/state-context.js`,
+  `opencode.json`, `docs/architecture/README.md`,
+  `docs/architecture/05-BACKLOG.md` and `docs/ai-workflow/README.md`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
   `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
   `~/.opencode/plan/`, and machine paths or environment notes. Never commit
@@ -220,6 +221,12 @@ second command list elsewhere in this file.
 `opencode.json` enables built-in formatters and ignores build output in the
 watcher. Prettier settings are in `.prettierrc.json`; Rust uses `rustfmt`.
 Do not reformat unrelated files just to satisfy a formatter.
+
+The project-local plugin `.opencode/plugins/state-context.js` injects
+`docs/STATE.md` (or a root `STATE.md`) into `context`, `compaction` and
+`generate` requests, with a small cache and a no-op when the file is absent.
+It replaces the removed global `project-state` plugin and keeps the current
+state available after compaction. It is tracked; do not add a global copy.
 
 Global MCP servers: `mcpmarket` (Context7) and `github` (GitHub API). The
 GitHub token is stored separately in `~/.config/opencode/github-token` with

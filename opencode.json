@@ -20,6 +20,16 @@
     },
     {
       "action": "edit",
+      "resource": "*STALKER 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*stalker 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
       "resource": "*STALKER2*",
       "effect": "ask"
     },
