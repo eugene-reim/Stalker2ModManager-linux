@@ -18,10 +18,14 @@ release/*.dmg
 release/*.msi
 release/SHA256SUMS.txt
 
-# AI / development support (kept locally, not in git)
-AGENTS.md
-.opencode/
-opencode.json
-docs/architecture/
+# AI / development support
+# Stable workflow files are tracked; dynamic state and local tools stay out.
+.superpowers/
+.opencode/tools/
+docs/STATE.md
 docs/WORKLOG.md
+docs/superpowers/
+docs/architecture/*
+!docs/architecture/README.md
+!docs/architecture/05-BACKLOG.md
 scripts/s2mm-cli.sh

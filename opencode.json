@@ -1,0 +1,47 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+  "watcher": {
+    "ignore": ["dist/**", "src-tauri/target/**", "src-tauri/gen/**", "node_modules/**", ".playwright-mcp/**"]
+  },
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "type": "local",
+        "command": ["npx", "-y", "@playwright/mcp@latest", "--headless", "--browser", "firefox"]
+      }
+    }
+  },
+  "permissions": [
+    {
+      "action": "edit",
+      "resource": "*Stalker 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*STALKER 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*stalker 2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*STALKER2*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "*/Stalker2/*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.local/share/lutris/**",
+      "effect": "ask"
+    }
+  ]
+}
