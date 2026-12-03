@@ -10,5 +10,5 @@ groma:
       file: src/pages/ModsPage.tsx
     - scanner: typescript
       file: src/pages/ModsPage.tsx
-description: 'Mods list page: enable/disable, order, apply'
+description: 'Mods list page: add/install, enable/disable, order (drag, move, autosort), filters and update checks; changes are deployed on Run'
 ---

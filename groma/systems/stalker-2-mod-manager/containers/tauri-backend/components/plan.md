@@ -15,4 +15,4 @@ description: 'Builds the active plan: conflicts, fingerprints, DLL target names'
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [src-tauri/src/plan.rs](../../../../../../src-tauri/src/plan.rs) | [src-tauri/src/deploy.rs](../../../../../../src-tauri/src/deploy.rs) | The built plan is applied to the game folder and the overlay farm | Rust module call |
+| [src-tauri/src/plan.rs](../../../../../../src-tauri/src/plan.rs) | [src-tauri/src/deploy.rs](../../../../../../src-tauri/src/deploy.rs) | Applies the plan to the game folder | Rust module call |

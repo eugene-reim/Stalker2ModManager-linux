@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: rust
       file: src-tauri/src/game.rs
-description: Game path detection and platform-specific directories
+description: Game path detection, platform-specific directories, game launch and process stop
 ---
 
 ## Relationships

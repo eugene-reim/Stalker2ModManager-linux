@@ -11,5 +11,5 @@ groma:
     - scanner: typescript
       file: src/pages/DownloadsPage.tsx
       symbol: DownloadsPage
-description: Downloads and update-history page
+description: 'Nexus downloads page: account/NXM status, nxm:// link input and the download list (running/done/installed/failed) with install/remove'
 ---

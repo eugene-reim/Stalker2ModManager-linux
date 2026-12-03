@@ -15,4 +15,4 @@ description: Tauri command wrappers (invoke) consumed by pages and the store
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [src/api.ts](../../../../../../src/api.ts) | [src-tauri/src/lib.rs](../../../../../../src-tauri/src/lib.rs) | Invokes Tauri commands for state, plan, apply and launch | Tauri IPC (invoke) |
+| [src/api.ts](../../../../../../src/api.ts) | [src-tauri/src/lib.rs](../../../../../../src-tauri/src/lib.rs) | Invokes Tauri commands from pages and the store | Tauri IPC (invoke) |

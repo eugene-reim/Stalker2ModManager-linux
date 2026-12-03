@@ -11,7 +11,7 @@ groma:
     - scanner: typescript
       file: src/pages/OptionsDialog.tsx
       symbol: OptionsDialog
-description: FOMOD options dialog
+description: Mod options dialog for FOMOD installers and variant groups
 ---
 
 ## Derived relationships

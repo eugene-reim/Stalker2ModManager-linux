@@ -7,4 +7,4 @@ groma:
   technology: HTTPS REST, nxm:// protocol
 ---
 
-Mod source: archive downloads, file update chains and one-click nxm:// prompts.
+Mod source: archive downloads, file_update chains and nxm:// links that start a download directly.

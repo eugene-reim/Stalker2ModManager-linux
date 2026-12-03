@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: rust
       file: src-tauri/src/gvas.rs
-description: GVAS save-file parsing
+description: GVAS save-file parsing and editing (view, JSON edits written back with a backup and restore)
 ---

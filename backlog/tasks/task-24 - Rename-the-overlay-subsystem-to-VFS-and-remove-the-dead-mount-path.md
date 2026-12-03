@@ -4,8 +4,9 @@ title: Rename the overlay subsystem to VFS and remove the dead mount path
 status: To Do
 assignee: []
 created_date: '2026-12-03T15:05:37Z'
-updated_date: '2026-12-03T15:18:08Z'
+updated_date: '2026-12-03T17:44:48Z'
 labels: []
+milestone: m-0
 dependencies:
   - TASK-23
   - TASK-1

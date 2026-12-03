@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: rust
       file: src-tauri/src/pak.rs
-description: Pak-file classification and ~mods handling
+description: Pak/utoc index readers (UE5 pak v10/v11, IoStore) that list asset paths for conflict detection
 ---

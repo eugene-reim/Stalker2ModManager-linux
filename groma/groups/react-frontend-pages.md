@@ -1,7 +1,7 @@
 ---
 type: Groma Group
 title: Pages
-description: Full-page views
+description: 'Page-layer views: the full-page screens plus the dialogs they open'
 groma:
   id: react-frontend-pages
 ---
