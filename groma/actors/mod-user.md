@@ -6,7 +6,7 @@ groma:
   id: mod-user
 ---
 
-Installs mods from Nexus archives, arranges the load order, configures the game profile, applies the plan and launches the game. Expects the real game folder to stay untouched outside runs.
+Installs mods from local archives and folders (and from Nexus in builds with the nexus feature), arranges the load order, configures the game profile, applies the plan and launches the game. Expects the real game folder to stay untouched during overlay runs; deployment mode and the CLI apply write into it.
 
 ## Relationships
 

@@ -15,4 +15,4 @@ description: Archive extraction and staging, updates, mod entry creation
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [src-tauri/src/install.rs](../../../../../../src-tauri/src/install.rs) | [src-tauri/src/layout.rs](../../../../../../src-tauri/src/layout.rs) | Freshly staged mods are analyzed and classified | Rust module call |
+| [src-tauri/src/install.rs](../../../../../../src-tauri/src/install.rs) | [src-tauri/src/layout.rs](../../../../../../src-tauri/src/layout.rs) | Analyses staged mods for layout, name, author and version | Rust module call |

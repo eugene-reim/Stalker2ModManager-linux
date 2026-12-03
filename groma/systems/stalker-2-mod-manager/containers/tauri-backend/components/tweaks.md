@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: rust
       file: src-tauri/src/tweaks.rs
-description: 'Tweaks backend: game config presets'
+description: 'Tweaks backend: Engine.ini [SystemSettings] edits (read/write, import/export, restore, read-only protection)'
 ---

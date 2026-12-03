@@ -7,4 +7,4 @@ groma:
   technology: YAML game configs
 ---
 
-The Lutris game launcher: source of the imported game profile (root, Wine prefix, runner, exe, env, DLL overrides). Import is by button only. Today S2MM still writes DLL-override keys to its YAML config on the legacy Lutris launch path, managed per lutris-overrides.json with a backup; TASK-1 (0.4.0-b PR2) removes that write, after which plain Lutris launches stay vanilla and S2MM does not touch the config again.
+The Lutris game launcher: source of the imported game profile (root, Wine prefix, runner, exe, env, DLL overrides). The profile is imported explicitly with the s2mm profile import <id> CLI, never automatically. S2MM writes DLL-override keys to its YAML config on the Lutris launch path, managed per lutris-overrides.json with a backup.

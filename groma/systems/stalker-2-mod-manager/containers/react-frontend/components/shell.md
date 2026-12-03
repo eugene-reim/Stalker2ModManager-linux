@@ -10,5 +10,5 @@ groma:
       file: src/components/Shell.tsx
     - scanner: typescript
       file: src/components/Shell.tsx
-description: 'App shell and top bar: Run/Stop, language'
+description: 'App shell and top bar: sidebar nav, profile menu, game path, Run/Stop, toasts and overlays (language selector is on Settings)'
 ---

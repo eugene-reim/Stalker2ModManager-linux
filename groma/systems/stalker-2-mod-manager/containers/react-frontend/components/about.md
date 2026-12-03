@@ -10,5 +10,5 @@ groma:
       file: src/components/About.tsx
     - scanner: typescript
       file: src/components/About.tsx
-description: About dialog
+description: 'About section on the Settings page: version, license, GitHub link, credits and third-party notices'
 ---

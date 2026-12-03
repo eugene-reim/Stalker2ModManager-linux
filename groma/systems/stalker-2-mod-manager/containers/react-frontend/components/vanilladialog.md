@@ -11,7 +11,7 @@ groma:
     - scanner: typescript
       file: src/components/VanillaDialog.tsx
       symbol: VanillaDialog
-description: Vanilla backup dialog
+description: Restore-to-vanilla dialog (also the first-start welcome) with a quarantine/backup report
 ---
 
 ## Derived relationships

@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: typescript
       file: src/i18n.ts
-description: t()/tp() with explicit dotted keys; en/ru locales, fallback selected then en then key
+description: t()/tp() with explicit dotted keys; en/ru locales; missing keys fall back selected then en
 ---

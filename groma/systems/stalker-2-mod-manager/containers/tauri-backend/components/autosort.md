@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: rust
       file: src-tauri/src/autosort.rs
-description: Auto-sorting classification of UE4SS mods (removal planned in 0.6.0)
+description: Auto-sorting load-order classification for every profile mod (framework, script, pak and patch ranks)
 ---

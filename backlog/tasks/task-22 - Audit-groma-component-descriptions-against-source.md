@@ -1,12 +1,60 @@
 ---
 id: TASK-22
 title: Audit groma component descriptions against source
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-03T11:30:52Z'
-updated_date: '2026-12-03T15:05:56Z'
+updated_date: '2026-12-03T19:39:19Z'
 labels: []
 dependencies: []
+modified_files:
+  - groma/actors/mod-user.md
+  - groma/externals/lutris-app.md
+  - groma/externals/nexus-mods.md
+  - groma/externals/stalker-2-the-game.md
+  - groma/groups/react-frontend-pages.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/about.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/api.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/downloadspage.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/modspage.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/optionsdialog.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/settingspage.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/shell.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/stalker-2-mod-manager-src-i18n.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/react-frontend/components/vanilladialog.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/autosort.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/game.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/gvas.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/install.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/keybinds.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/lutris.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/overlay.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/pak.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/plan.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/session.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/tweaks.md
+  - groma/systems/stalker-2-mod-manager/containers/tauri-backend/container.md
+  - groma/systems/stalker-2-mod-manager/system.md
 priority: high
 type: chore
 ordinal: 22000
@@ -20,14 +68,33 @@ The PR2 review found 2 of ~15 spot-checked component descriptions stating intent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every groma component description and overview is verified against the source files it owns
-- [ ] #2 Descriptions of future intent are corrected or moved to the owning board task
+- [x] #1 Every groma component description and overview is verified against the source files it owns
+- [x] #2 Descriptions of future intent are corrected or moved to the owning board task
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Relevant /check commands pass with quoted result lines
-- [ ] #2 Tests added or updated for behavior changes
-- [ ] #3 i18n keys exist in en.json and ru.json with identical placeholders
+- [x] #1 Relevant /check commands pass with quoted result lines
+- [x] #2 Tests added or updated for behavior changes
+- [x] #3 i18n keys exist in en.json and ru.json with identical placeholders
 - [ ] #4 Change merged through the reviewed PR gate
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Create chore/groma-description-audit and land the pending TASK-24 milestone edit first (TASK-22.1).
+2. Audit every C4 element (65: actor, system, 3 externals, 2 containers, 58 components) plus the 3 groups and project.md against the source files recorded in groma.code, in batches (tauri-backend, react-frontend, cross-cutting); record a per-element verdict in notes.
+3. Keep only current behavior in descriptions/overviews; move future-intent statements to the owning board tasks (TASK-1, TASK-15) as notes.
+4. Verify groma lint/view, npm run check and backlog doctor; quote results.
+5. Review the exact base..head range, then squash-merge the PR.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Audited all 69 map documents (65 C4 elements: 58 components, 2 containers, 4 systems, 1 actor; plus 3 groups and project.md) against the source files recorded in groma.code.
+Corrected 26 descriptions/overviews in 27 documents. Main corrections: lutris (non-existent button import + TASK-1 removal claim -> CLI import and the current YAML write), autosort (UE4SS-only + 0.6.0 removal -> every profile mod, current behavior), system and game external (overlay described as unconditional -> overlay vs deployment and Steam paths), pak (classification -> pak/utoc index readers), session (env field did not exist), tweaks (presets -> Engine.ini edits), settings/shell (profile import, tools and language live on other components), i18n (no key fallback tier), vanilladialog (backup -> restore-to-vanilla).
+Future-intent wording removed from the map (TASK-1 Lutris override write, TASK-15/0.6.0 autosort removal); the owning tasks already carry that scope (TASK-1 AC#5, TASK-15 AC#1).
+Observed but not changed: select.md and ui.md omit some scanner-derived relationship rows; that is relationship structure, outside this description audit.
+<!-- SECTION:NOTES:END -->
