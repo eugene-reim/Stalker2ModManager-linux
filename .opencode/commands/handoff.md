@@ -7,9 +7,9 @@ Close out the current session.
 1. Update `docs/STATE.md` as the current snapshot: branch and HEAD, active
    work, decisions, what was verified, next steps and gotchas. Set its
    `Updated:` line to the current local date and time.
-2. In `docs/BACKLOG.md`, mark completed items DONE and move the
-   next step to the top of the remaining work. This is the only future-work
-   list; do not create another.
+2. Mark completed tasks done on the `backlog/` board:
+   `backlog task edit <id> -s Done --final-summary "<PR reference and
+result>"`. The board is the only future-work list; do not create another.
 3. If work completed, add a dated entry at the top of `docs/WORKLOG.md` with
    what changed, decisions, files touched, verification and follow-ups.
 4. Update `AGENTS.md` if conventions, commands or architecture changed.
