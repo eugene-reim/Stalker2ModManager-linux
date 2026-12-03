@@ -3979,14 +3979,14 @@ pub fn run_cli() -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-        if std::env::args().nth(1).as_deref() == Some("overlay-session-exec") {
+    if std::env::args().nth(1).as_deref() == Some("overlay-session-exec") {
         if let Err(error) = overlay::launch::exec_session() {
             eprintln!("overlay session exec: {error:#}");
             std::process::exit(1);
         }
         return;
     }
-        if overlay::ns::is_exec_invocation() {
+    if overlay::ns::is_exec_invocation() {
         if let Err(error) = overlay::ns::exec_from_env() {
             eprintln!("overlay exec: {error:#}");
             std::process::exit(1);

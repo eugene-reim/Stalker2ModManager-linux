@@ -4,12 +4,12 @@ title: Strip non-Linux code and redundant cfg gates
 status: In Progress
 assignee: []
 created_date: '2026-12-03T14:32:19Z'
-updated_date: '2026-12-03T17:41:06Z'
+updated_date: '2026-12-03T17:52:34Z'
 labels: []
+milestone: m-0
 dependencies: []
 references:
   - overlay
-  - vfs-shim-and-overlay-host
   - src-tauri/src/game.rs
   - src-tauri/src/util.rs
   - src-tauri/src/nexus.rs
@@ -90,4 +90,6 @@ The 2026-11-30 decision "Windows is out of scope" was implemented for packaging 
 
 <!-- SECTION:NOTES:BEGIN -->
 Removed the dead Windows/macOS backend and every platform cfg gate: game detection/process control, winreg protocol handler, Lutris and tools bodies, overlay/CLI Linux fallbacks, build.rs, windows_subsystem, winreg dependency; libc moved to [dependencies]. Added scripts/platform-surface.test.mjs (3 tests) so no OS selector or [target.] section can return. groma: scan created vfs/ns/overlay-launch, combined them into overlay, removed the vfs-shim-and-overlay-host virtual component; a rescan reports created 0 and groma view resolves vfs.rs, ns.rs and launch.rs to overlay. Verification so far: cargo test --locked 166 lib + 9 integration + 1 VFS pass / 4 ignored, exit 0; cargo check --locked --features nexus Finished, exit 0; npm run check exit 0 (29 node tests; i18n 695 keys / 2 locales / 0 unused; version 0.3.1); guard grep for platform cfg in src-tauri/src, build.rs and tests returns no matches.
+
+Review fix round (verdict 'Ready to merge: With fixes'): hardened scripts/platform-surface.test.mjs into a balanced-parenthesis matcher so whitespace, multi-line attributes, cfg_attr and cfg! cannot bypass it, with negative unit cases; cfg(test)/cfg(all(test, ...)) remain allowed per AC1. Fixed indentation left by attribute removal in lib.rs run() and two lutris.rs test helpers; dropped the stale #[allow(dead_code)] on hidden_command; moved the atomic-write doc onto write_bytes and corrected the move_path comment (EXDEV). Removed the deleted vfs-shim-and-overlay-host reference from this task. Re-verified: node guard 4/4; npm run check exit 0 (30 node tests; i18n 695 keys / 2 locales / 0 unused; version 0.3.1); cargo test --locked 166 lib + 9 integration + 1 VFS pass / 4 ignored; cargo check --locked --features nexus Finished.
 <!-- SECTION:NOTES:END -->

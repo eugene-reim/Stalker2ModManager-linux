@@ -145,10 +145,8 @@ pub fn read_json<T: DeserializeOwned + Default>(p: &Path) -> Result<T> {
     serde_json::from_slice(&data).with_context(|| tr!("{} is damaged", "{} повреждён", p.display()))
 }
 
-/// Atomic JSON write. Flush the unique temporary file before replacement and tolerate
-/// short Windows sharing locks (e.g. another process reading/scanning the old file).
-/// Moves a file or folder. Falls back to copy + delete when `rename` cannot do it, e.g.
-/// across drives (os error 17) or on file systems such as exFAT/FAT32 (os error 1).
+/// Moves a file or folder. Falls back to copy + delete when `rename` cannot do
+/// it, e.g. across mounts (EXDEV) or on file systems such as exFAT/FAT32.
 pub fn move_path(src: &Path, dest: &Path) -> std::io::Result<()> {
     match std::fs::rename(src, dest) {
         Ok(()) => Ok(()),
@@ -175,6 +173,8 @@ pub fn write_json<T: Serialize>(p: &Path, value: &T) -> Result<()> {
     write_bytes(p, &bytes)
 }
 
+/// Writes bytes atomically: a unique temporary file is flushed and renamed over
+/// the target, with a copy fallback where rename cannot replace a file.
 pub fn write_bytes(p: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     if let Some(dir) = p.parent() {
@@ -248,7 +248,6 @@ pub fn dir_size(p: &Path) -> u64 {
 }
 
 /// Builds a command for a host program.
-#[allow(dead_code)]
 pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     std::process::Command::new(program)
 }

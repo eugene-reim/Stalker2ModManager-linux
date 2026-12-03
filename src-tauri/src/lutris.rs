@@ -1323,7 +1323,7 @@ mod tests {
         assert!(profile.exe.is_empty());
     }
 
-        fn entry(id: u64, slug: &str, directory: Option<&str>) -> LutrisGame {
+    fn entry(id: u64, slug: &str, directory: Option<&str>) -> LutrisGame {
         LutrisGame {
             id,
             slug: slug.into(),
@@ -1334,7 +1334,7 @@ mod tests {
         }
     }
 
-        fn config(prefix: &str) -> GameConfig {
+    fn config(prefix: &str) -> GameConfig {
         GameConfig { prefix: Some(prefix.into()), ..GameConfig::default() }
     }
 
