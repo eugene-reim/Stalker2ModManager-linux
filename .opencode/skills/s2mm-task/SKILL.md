@@ -1,0 +1,98 @@
+---
+name: S2MM task
+description: Use for any work on a Backlog.md task or the board — search, activate, plan, refs, notes, acceptance criteria and Definition of Done, finalize — and to resolve conflicts between project instructions and Superpowers skills.
+---
+
+# S2MM task
+
+Drive one Backlog.md task from search to Done, and keep the record on the board
+instead of in the conversation.
+
+## Precedence
+
+Project instructions override plugin skills. Superpowers supplies the method;
+`AGENTS.md` supplies the artifacts, locations, verdicts and gates. When a
+Superpowers skill asks for a different location, a different verdict or a merge
+step, this skill wins. The table is written against Superpowers v7.0.2
+(`22f0b46`), pinned in the global OpenCode config.
+
+## Superpowers compatibility
+
+| Skill                                             | Its default                                               | In S2MM                                                                                                                                     |
+| ------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed        | design goes into the task description and `--plan`; `docs/superpowers/` is local pre-task drafting until TASK-26 moves it to Backlog drafts |
+| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents          |
+| `using-superpowers`                               | todos tracked in a markdown plan file                     | the Backlog task plan and its checklist are the tracking surface                                                                            |
+| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree               | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                       |
+| `requesting-code-review`                          | ends with “Assessment: Ready to proceed”                  | `/review` owns the three `Ready to merge:` verdicts; the assessment is advisory                                                             |
+| `finishing-a-development-branch`                  | offers a local merge and branch deletion                  | only PR + review + squash merge; never merge locally or push to `main`                                                                      |
+| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                         |
+
+## Lifecycle
+
+1. **Search before creating.** `backlog search "<query>" --plain` and
+   `backlog task list --ready --sort priority --plain`. Read a candidate with
+   `backlog task view <id> --plain`; do not create a duplicate.
+2. **Check eligibility.** Read status, description, acceptance criteria,
+   dependencies, references and documentation. A task whose dependency is not
+   Done is blocked; stop and report it.
+3. **Activate.** `backlog task edit <id> -s "In Progress"` (add `-a @name` when
+   the project uses assignees).
+4. **Plan before code.** `backlog task edit <id> --plan "<plan>"`; extend with
+   `--append-plan`. Do not write a parallel plan file.
+5. **Link before editing.** `backlog task edit <id> --add-ref <element-id or
+repo-relative path>` for planned scope. After each file change, record every
+   changed path with `--modified-file`, preserving the existing entries (the
+   flag replaces the whole list, so pass all of them).
+6. **Record progress.** `--append-notes` for what changed and how it was
+   verified; `--comment` for review questions. Do not wait until the end.
+7. **Finalize.** Read `backlog instructions task-finalization`. Check only
+   proven items with `--check-ac <n>` and `--check-dod <n>`, write
+   `--final-summary`, run `backlog doctor`, then move to Done.
+8. **Hand off.** `/handoff` updates STATE and WORKLOG; do not create follow-up
+   tasks without user approval.
+
+## Command reference
+
+| Need           | Command                                                             |
+| -------------- | ------------------------------------------------------------------- |
+| Find work      | `backlog search "query" --plain`                                    |
+| Unblocked work | `backlog task list --ready --sort priority --plain`                 |
+| Read a task    | `backlog task view TASK-123 --plain`                                |
+| Activate       | `backlog task edit TASK-123 -s "In Progress"`                       |
+| Plan of record | `backlog task edit TASK-123 --plan "..."`                           |
+| Progress       | `backlog task edit TASK-123 --append-notes "..."`                   |
+| Discussion     | `backlog task edit TASK-123 --comment "..." --comment-author @name` |
+| Links          | `backlog task edit TASK-123 --add-ref <id>`                         |
+| Changed files  | `backlog task edit TASK-123 --modified-file <path>` (repeat all)    |
+| Prove criteria | `backlog task edit TASK-123 --check-ac 1 --check-dod 1`             |
+| Summary        | `backlog task edit TASK-123 --final-summary "..."`                  |
+| Health         | `backlog doctor`                                                    |
+| Machine output | `backlog task list --json` / `backlog task view TASK-123 --json`    |
+
+## Groma links
+
+For architecture-affecting work, follow `groma agent-instructions backlog`.
+Record planned element IDs or exact source files with `--add-ref`, and actual
+changed files with `--modified-file`; `groma view <file>` resolves a file to its
+component. A file only links once the map records its owner.
+
+## Completion gate
+
+- Every acceptance criterion and Definition of Done item is checked with
+  objective evidence from this session, not inferred from the diff.
+- `npm run check` (or the checks `/check` names) passed and the result lines are
+  quoted in the final summary or notes.
+- A canceled review is not a passing review; `/review` must end with
+  `Ready to merge: Yes` before a merge.
+- The plan in the task matches the final solution; deviations are recorded in
+  notes.
+
+## Anti-patterns
+
+- Marking Done with unchecked acceptance criteria or DoD.
+- Keeping the plan only in the conversation or in a second markdown file.
+- Editing `backlog/` or `groma/` markdown by hand instead of the CLI.
+- Merging locally, pushing to `main`, or treating “Assessment: Ready to proceed”
+  as the merge verdict.
+- Creating or rewriting tasks from a subagent.
