@@ -4,9 +4,11 @@ title: rebuild-restart-appimage.sh does not start the app or update release/
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:19Z'
+updated_date: '2026-12-03T15:05:57Z'
 labels:
   - defect
 dependencies: []
+priority: low
 type: bug
 ordinal: 6000
 ---

@@ -4,9 +4,12 @@ title: Unified launcher (0.4.0-b PR2)
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:00Z'
+updated_date: '2026-12-03T15:18:15Z'
 labels: []
 milestone: m-0
-dependencies: []
+dependencies:
+  - TASK-23
+priority: high
 type: feature
 ordinal: 1000
 ---
@@ -32,6 +35,7 @@ Own launch for the game from the imported profile, replacing every Lutris launch
 - [ ] #11 The Lutris YAML config mtime does not change during a run
 - [ ] #12 Without a profile Run does not start and explains why; after a runner change Re-import repairs the launch
 - [ ] #13 A --dry-run prints the exact launch command and environment
+- [ ] #14 S2MM's own system.prefix_command entry and the old wrapper file are removed with a config backup when present (the cleanup today lives in the overlay_ready path that TASK-24 deletes)
 <!-- AC:END -->
 
 ## Definition of Done

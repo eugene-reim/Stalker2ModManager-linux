@@ -4,9 +4,11 @@ title: Test runs and bisect
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:01:08Z'
+updated_date: '2026-12-03T15:05:59Z'
 labels: []
 milestone: m-4
 dependencies: []
+priority: low
 type: feature
 ordinal: 19000
 ---

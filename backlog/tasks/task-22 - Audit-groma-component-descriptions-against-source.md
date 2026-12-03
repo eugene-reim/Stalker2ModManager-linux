@@ -4,8 +4,10 @@ title: Audit groma component descriptions against source
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:30:52Z'
+updated_date: '2026-12-03T15:05:56Z'
 labels: []
 dependencies: []
+priority: high
 type: chore
 ordinal: 22000
 ---

@@ -4,9 +4,11 @@ title: AppImage dies with SIGBUS after about 56 minutes
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:16Z'
+updated_date: '2026-12-03T15:05:57Z'
 labels:
   - defect
 dependencies: []
+priority: medium
 type: bug
 ordinal: 5000
 ---

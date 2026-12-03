@@ -4,9 +4,11 @@ title: ISL output in ~mods root offered as a regular mod
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:29Z'
+updated_date: '2026-12-03T15:05:57Z'
 labels:
   - defect
 dependencies: []
+priority: medium
 type: bug
 ordinal: 9000
 ---

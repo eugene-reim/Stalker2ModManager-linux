@@ -4,9 +4,11 @@ title: Steam native path
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:46Z'
+updated_date: '2026-12-03T15:05:58Z'
 labels: []
 milestone: m-2
 dependencies: []
+priority: low
 type: feature
 ordinal: 13000
 ---

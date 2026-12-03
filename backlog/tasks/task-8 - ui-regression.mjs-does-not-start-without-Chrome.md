@@ -4,9 +4,11 @@ title: ui-regression.mjs does not start without Chrome
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:27Z'
+updated_date: '2026-12-03T15:05:57Z'
 labels:
   - defect
 dependencies: []
+priority: medium
 type: bug
 ordinal: 8000
 ---

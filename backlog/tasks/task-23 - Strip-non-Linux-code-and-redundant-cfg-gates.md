@@ -4,9 +4,10 @@ title: Strip non-Linux code and redundant cfg gates
 status: To Do
 assignee: []
 created_date: '2026-12-03T14:32:19Z'
-updated_date: '2026-12-03T14:39:52Z'
+updated_date: '2026-12-03T15:05:56Z'
 labels: []
 dependencies: []
+priority: high
 type: chore
 ordinal: 500
 ---
