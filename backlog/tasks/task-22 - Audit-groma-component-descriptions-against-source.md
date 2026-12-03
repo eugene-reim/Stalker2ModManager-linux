@@ -1,10 +1,10 @@
 ---
 id: TASK-22
 title: Audit groma component descriptions against source
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-03T11:30:52Z'
-updated_date: '2026-12-03T19:49:08Z'
+updated_date: '2026-12-03T19:53:56Z'
 labels: []
 dependencies: []
 modified_files:
@@ -77,7 +77,7 @@ The PR2 review found 2 of ~15 spot-checked component descriptions stating intent
 - [x] #1 Relevant /check commands pass with quoted result lines
 - [x] #2 Tests added or updated for behavior changes
 - [x] #3 i18n keys exist in en.json and ru.json with identical placeholders
-- [ ] #4 Change merged through the reviewed PR gate
+- [x] #4 Change merged through the reviewed PR gate
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -100,3 +100,9 @@ Observed but not changed: select.md and ui.md omit some scanner-derived relation
 
 Review verdict With fixes: fixed the Important finding (game external now qualifies the Lutris VFS path by overlay mode), plus two precision minors (system overview: merged farm only in overlay mode and deployment places hardlinks or copies; Lutris YAML write qualified by manage_lutris_overrides). Deferred: docs/BEHAVIOR.md:41 still lists a third i18n fallback tier (key) that i18n.ts does not implement; pre-existing and outside this map-only PR, needs a user-approved follow-up task.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Audited all 69 groma documents against the source files they own: 65 C4 elements (58 components, 2 containers, 4 systems, 1 actor), 3 groups and project.md. Corrected 26 descriptions/overviews in 27 documents that stated planned, outdated or misplaced behavior, including lutris (non-existent button import and TASK-1 removal claim), autosort (UE4SS-only and 0.6.0 removal), system and game external (overlay described as unconditional), pak (classification), session (env field), tweaks (presets), settings/shell ownership, i18n fallback tier and vanilladialog (backup vs restore). Future-intent wording was removed; TASK-1 AC#5/#14 and TASK-15 AC#1 already own that scope. Verification: npm run check exit 0 (tsc clean; '✓ built in 1.72s'; 'i18n ok: 695 keys, 2 locales, 0 unused'; 30/30 node tests; version 0.3.1 consistent across 6 files); backlog doctor clean; groma view renders; groma lint reports only pre-existing duplicate-logic notes. Review: first verdict With fixes (game external overlay claim, two precision minors, uncommitted acceptance record), all fixed, scoped re-review Ready to merge: Yes. Deferred: docs/BEHAVIOR.md:41 still names a key fallback tier; pre-existing and outside this map-only PR, needs a user-approved follow-up.
+<!-- SECTION:FINAL_SUMMARY:END -->
