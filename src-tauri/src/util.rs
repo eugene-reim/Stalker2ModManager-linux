@@ -186,22 +186,16 @@ pub fn write_bytes(p: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        for attempt in 0..6 {
-            match std::fs::rename(&tmp, p) {
-                Ok(()) => return Ok(()),
-                Err(e) if cfg!(windows) && attempt < 5 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20 << attempt));
-                }
-                // Some file systems (exFAT/FAT32, network drives) cannot replace via rename.
-                Err(e) if matches!(e.raw_os_error(), Some(1 | 17 | 50)) => {
-                    std::fs::copy(&tmp, p).with_context(|| tr!("Writing {}", "Запись {}", p.display()))?;
-                    let _ = std::fs::remove_file(&tmp);
-                    return Ok(());
-                }
-                Err(e) => return Err(e).with_context(|| tr!("Writing {}", "Запись {}", p.display())),
+        match std::fs::rename(&tmp, p) {
+            Ok(()) => Ok(()),
+            // Some file systems (exFAT/FAT32, network drives) cannot replace via rename.
+            Err(e) if matches!(e.raw_os_error(), Some(1 | 17 | 50)) => {
+                std::fs::copy(&tmp, p).with_context(|| tr!("Writing {}", "Запись {}", p.display()))?;
+                let _ = std::fs::remove_file(&tmp);
+                Ok(())
             }
+            Err(e) => Err(e).with_context(|| tr!("Writing {}", "Запись {}", p.display())),
         }
-        unreachable!()
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -253,17 +247,10 @@ pub fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
-/// Runs a command without flashing a console window.
+/// Builds a command for a host program.
 #[allow(dead_code)]
 pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd
+    std::process::Command::new(program)
 }
 
 /// Variables an AppImage runtime exports so that its bundled libraries win.
@@ -314,18 +301,7 @@ fn external_command_for(program: &std::ffi::OsStr, appdir: Option<&std::ffi::OsS
 
 /// Opens a path or URL with the desktop's default handler.
 pub fn open_external(target: &str) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        external_command("cmd").args(["/C", "start", "", target]).spawn().map(drop)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        external_command("open").arg(target).spawn().map(drop)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        external_command("xdg-open").arg(target).spawn().map(drop)
-    }
+    external_command("xdg-open").arg(target).spawn().map(drop)
 }
 
 pub fn is_text_ext(ext: &str) -> bool {
@@ -366,32 +342,6 @@ mod external_command_tests {
     }
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use std::os::windows::fs::OpenOptionsExt;
-
-    #[test]
-    fn json_write_waits_for_temporary_windows_sharing_lock() {
-        let dir = std::env::temp_dir().join(format!("s2mm-sharing-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("state.json");
-        std::fs::write(&path, b"{\"generation\":1}").unwrap();
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drop(locked);
-        });
-        let result = write_json(&path, &serde_json::json!({"generation":2}));
-        release.join().unwrap();
-        result.expect("temporary sharing locks must be retried");
-        let stored: serde_json::Value = read_json(&path).unwrap();
-        assert_eq!(stored["generation"], 2);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary files must be cleaned up");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
 #[cfg(test)]
 mod version_tests {
     use super::*;
@@ -424,8 +374,8 @@ mod version_tests {
 mod move_tests {
     use super::*;
 
-    /// Set S2MM_TEST_OTHER_DRIVE to a folder on a different drive (e.g. D:\tmp) to check
-    /// that backups/restores work when rename cannot cross drives (os error 17).
+    /// Set S2MM_TEST_OTHER_DRIVE to a folder on a different mount (e.g. /mnt/other) to check
+    /// that backups/restores work when rename cannot cross mounts (EXDEV).
     #[test]
     fn moves_across_drives() {
         let Some(other) = std::env::var_os("S2MM_TEST_OTHER_DRIVE").map(PathBuf::from) else { return };
@@ -435,7 +385,7 @@ mod move_tests {
         std::fs::create_dir_all(&remote).unwrap();
         std::fs::write(local.join("winmm.dll"), b"dll").unwrap();
         std::fs::write(local.join("dir/sub/a.lua"), b"lua").unwrap();
-        assert_eq!(std::fs::rename(local.join("winmm.dll"), remote.join("x")).unwrap_err().raw_os_error(), Some(17));
+        assert_eq!(std::fs::rename(local.join("winmm.dll"), remote.join("x")).unwrap_err().raw_os_error(), Some(18));
 
         move_path(&local.join("winmm.dll"), &remote.join("winmm.dll")).unwrap();
         move_path(&local.join("dir"), &remote.join("dir")).unwrap();

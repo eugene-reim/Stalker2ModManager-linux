@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 //! End-to-end checks for the LD_PRELOAD VFS shim.
 //!
 //! The test runs a real `/bin/sh` with the embedded shim preloaded and checks

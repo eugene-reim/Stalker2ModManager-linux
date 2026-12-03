@@ -1,12 +1,27 @@
 ---
 id: TASK-23
 title: Strip non-Linux code and redundant cfg gates
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-03T14:32:19Z'
-updated_date: '2026-12-03T15:05:56Z'
+updated_date: '2026-12-03T17:30:19Z'
 labels: []
 dependencies: []
+references:
+  - overlay
+  - vfs-shim-and-overlay-host
+  - src-tauri/src/game.rs
+  - src-tauri/src/util.rs
+  - src-tauri/src/nexus.rs
+  - src-tauri/src/lutris.rs
+  - src-tauri/src/lib.rs
+  - src-tauri/src/tools.rs
+  - src-tauri/src/persistence.rs
+  - src-tauri/build.rs
+  - src-tauri/Cargo.toml
+  - scripts/platform-surface.test.mjs
+  - docs/BEHAVIOR.md
+  - AGENTS.md
 priority: high
 type: chore
 ordinal: 500
@@ -34,3 +49,16 @@ The 2026-11-30 decision "Windows is out of scope" was implemented for packaging 
 - [ ] #3 i18n keys exist in en.json and ru.json with identical placeholders
 - [ ] #4 Change merged through the reviewed PR gate
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Baseline: cargo test --locked and cargo check --locked --features nexus; record counts.
+2. Remove Windows/macOS code and make Linux bodies unconditional: game.rs, util.rs, nexus.rs, persistence.rs (windows-only test), tools.rs, lutris.rs (44 attrs), lib.rs (not(windows)/target_os gates and Linux stubs), overlay.rs, overlay/launch.rs, staging/state.rs test attr; cargo check after each group.
+3. build.rs (drop build_vfs gates), main.rs (windows_subsystem), Cargo.toml (drop [target.cfg(windows)] and winreg; libc into [dependencies]), src-tauri/tests headers.
+4. Fix stale Windows wording: comments in game.rs/util.rs; tools.rs tr! messages in en+ru; docs/BEHAVIOR.md tools line.
+5. Add scripts/platform-surface.test.mjs: no OS-selector cfg/cfg! in src-tauri/src and build.rs, no [target. in Cargo.toml.
+6. groma scan; confirm groma view resolves overlay/vfs.rs, ns.rs, launch.rs; curate: shrink vfs-shim-and-overlay-host to the vfs.c contract, update overlay overview and AGENTS.md known limits.
+7. Verify: npm run check, cargo test --locked, cargo check --locked --features nexus; quote result lines.
+8. Backlog bookkeeping, PR chore/task-23-strip-non-linux-code, review gate, squash merge, AppImage rebuild, handoff.
+<!-- SECTION:PLAN:END -->

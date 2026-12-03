@@ -19,12 +19,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "linux")]
 pub mod launch;
-#[cfg(target_os = "linux")]
 pub mod ns;
 pub mod session;
-#[cfg(target_os = "linux")]
 pub mod vfs;
 
 /// One mod's contribution to the overlay, in ascending load order.
@@ -358,7 +355,6 @@ pub fn reap_work(data: &Path, keep: Option<&Path>) -> usize {
 /// Overlayfs leaves its own `work` directory with mode 000 behind, so a plain
 /// `remove_dir_all` fails with EACCES. Make the tree traversable first.
 pub fn remove_work(path: &Path) -> bool {
-    #[cfg(unix)]
     fn unlock(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let Ok(meta) = fs::symlink_metadata(path) else { return };
@@ -372,7 +368,6 @@ pub fn remove_work(path: &Path) -> bool {
             }
         }
     }
-    #[cfg(unix)]
     unlock(path);
     fs::remove_dir_all(path).is_ok()
 }

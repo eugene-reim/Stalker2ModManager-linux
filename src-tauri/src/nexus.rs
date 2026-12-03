@@ -5,10 +5,7 @@ use crate::tr;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
 const API: &str = "https://api.nexusmods.com/v1";
@@ -254,49 +251,8 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-#[cfg(windows)]
-pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Option<String>> {
-    use winreg::enums::*;
-    if enable && !ENABLED {
-        bail!(tr!("Nexus Mods integration is disabled in this version.", "Интеграция с Nexus Mods отключена в этой версии."));
-    }
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
-    let ours = format!("\"{exe}\" \"%1\"");
-    let current: Option<String> = hkcu
-        .open_subkey("Software\\Classes\\nxm\\shell\\open\\command")
-        .ok()
-        .and_then(|k| k.get_value::<String, _>("").ok());
-    if enable {
-        let (key, _) = hkcu.create_subkey("Software\\Classes\\nxm")?;
-        key.set_value("", &"URL:NXM Protocol")?;
-        key.set_value("URL Protocol", &"")?;
-        let (icon, _) = key.create_subkey("DefaultIcon")?;
-        icon.set_value("", &format!("\"{exe}\",0"))?;
-        let (cmd, _) = key.create_subkey("shell\\open\\command")?;
-        cmd.set_value("", &ours)?;
-        Ok(current.filter(|c| c != &ours))
-    } else {
-        if current.as_deref() == Some(ours.as_str()) {
-            match previous {
-                Some(prev) => {
-                    let (cmd, _) = hkcu.create_subkey("Software\\Classes\\nxm\\shell\\open\\command")?;
-                    cmd.set_value("", &prev)?;
-                }
-                None => {
-                    let _ = hkcu.delete_subkey_all("Software\\Classes\\nxm");
-                }
-            }
-        }
-        Ok(None)
-    }
-}
-
-#[cfg(target_os = "linux")]
 const NXM_DESKTOP_FILE: &str = "de.s2mm.stalker2modmanager-nxm.desktop";
 
-#[cfg(target_os = "linux")]
 fn data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -305,7 +261,6 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".local/share"))
 }
 
-#[cfg(target_os = "linux")]
 fn config_home() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -314,12 +269,10 @@ fn config_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".config"))
 }
 
-#[cfg(target_os = "linux")]
 fn applications_dir() -> PathBuf {
     data_home().join("applications")
 }
 
-#[cfg(target_os = "linux")]
 fn executable_path() -> Result<PathBuf> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
         if appimage.is_file() {
@@ -332,7 +285,6 @@ fn executable_path() -> Result<PathBuf> {
     ))
 }
 
-#[cfg(target_os = "linux")]
 fn desktop_escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -341,7 +293,6 @@ fn desktop_escape(value: &str) -> String {
         .replace('$', "\\$")
 }
 
-#[cfg(target_os = "linux")]
 fn desktop_entry(exe: &Path) -> String {
     let exec = format!("\"{}\" %u", desktop_escape(&exe.to_string_lossy()));
     format!(
@@ -349,7 +300,6 @@ fn desktop_entry(exe: &Path) -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
 fn current_handler() -> Result<Option<String>> {
     let output = crate::util::external_command("xdg-mime")
         .args(["query", "default", "x-scheme-handler/nxm"])
@@ -365,7 +315,6 @@ fn current_handler() -> Result<Option<String>> {
     Ok((!handler.is_empty()).then_some(handler))
 }
 
-#[cfg(target_os = "linux")]
 fn set_default_handler(handler: &str) -> Result<()> {
     let status = crate::util::external_command("xdg-mime")
         .args(["default", handler, "x-scheme-handler/nxm"])
@@ -383,14 +332,12 @@ fn set_default_handler(handler: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn update_desktop_database(dir: &Path) {
     let _ = crate::util::external_command("update-desktop-database").arg(dir).status();
 }
 
 /// Removes this scheme's entries from the user's mimeapps.list when no previous
 /// handler was recorded. Other MIME types and sections are preserved.
-#[cfg(target_os = "linux")]
 fn remove_mime_default() {
     for path in [config_home().join("mimeapps.list"), applications_dir().join("mimeapps.list")] {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -421,7 +368,6 @@ fn remove_mime_default() {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Option<String>> {
     if enable && !ENABLED {
         bail!(tr!(
@@ -453,14 +399,6 @@ pub fn set_protocol_handler(enable: bool, previous: Option<&str>) -> Result<Opti
     }
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
-pub fn set_protocol_handler(_enable: bool, _previous: Option<&str>) -> Result<Option<String>> {
-    bail!(tr!(
-        "nxm links are not supported on this platform",
-        "Ссылки nxm не поддерживаются на этой платформе"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,7 +422,6 @@ mod tests {
         assert_eq!(newest_file(&list, 5), None);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn desktop_entry_escapes_exec_path() {
         let entry = desktop_entry(Path::new("/opt/My Apps/S2MM \"x\" $HOME.AppImage"));

@@ -88,7 +88,6 @@ pub fn write_wrapper(data: &Path) -> Result<PathBuf> {
         shell_quote(&app.to_string_lossy())
     );
     fs::write(&path, script).with_context(|| format!("write overlay wrapper {}", path.display()))?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
@@ -136,17 +135,14 @@ pub fn exec_session() -> Result<()> {
         let status = crate::overlay::ns::execute(&spec)?;
         std::process::exit(status.code().unwrap_or(1));
     }
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         if let Some(dir) = cwd {
             let _ = std::env::set_current_dir(dir);
         }
         let error = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-        return Err(error).with_context(|| format!("exec {}", argv[0]));
+        Err(error).with_context(|| format!("exec {}", argv[0]))
     }
-    #[cfg(not(unix))]
-    bail!("overlay-session-exec is only supported on Linux");
 }
 
 /// Replaces the AppImage-injected environment with the caller's original one.
@@ -366,7 +362,6 @@ mod tests {
         assert!(text.starts_with("#!/bin/sh"));
         assert!(text.contains("overlay-session-exec"));
         assert!(text.contains(&format!("S2MM_DATA='{}'", dir.display())));
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);

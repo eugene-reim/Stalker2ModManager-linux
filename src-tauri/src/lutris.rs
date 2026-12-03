@@ -243,7 +243,6 @@ fn is_stalker(name: &str) -> bool {
 }
 
 /// Candidate folders that contain Lutris' per-game YAML configs.
-#[cfg(not(windows))]
 fn config_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -268,7 +267,6 @@ fn config_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-#[cfg(not(windows))]
 #[derive(Debug, Default)]
 struct GameConfig {
     exe: Option<String>,
@@ -281,7 +279,6 @@ struct GameConfig {
 
 /// Reads the top-level `game:` block of a Lutris game YAML. Installer/script
 /// configs have their `game` section nested under `script:` and are ignored.
-#[cfg(not(windows))]
 fn parse_game_config(text: &str) -> Option<GameConfig> {
     let mut config = GameConfig::default();
     let mut in_game = false;
@@ -361,7 +358,6 @@ fn parse_game_config(text: &str) -> Option<GameConfig> {
     Some(config)
 }
 
-#[cfg(not(windows))]
 fn yaml_value(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value == "null" || value == "~" {
@@ -370,7 +366,6 @@ fn yaml_value(value: &str) -> Option<String> {
     Some(value.trim_matches(|c| c == '\'' || c == '"').to_string())
 }
 
-#[cfg(not(windows))]
 fn expand_home(value: &str) -> PathBuf {
     if let Some(rest) = value.strip_prefix("~/") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -380,7 +375,6 @@ fn expand_home(value: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
-#[cfg(not(windows))]
 fn resolve_exe(config: &GameConfig) -> Option<PathBuf> {
     let exe = expand_home(config.exe.as_deref()?);
     if exe.is_absolute() {
@@ -396,7 +390,6 @@ fn resolve_exe(config: &GameConfig) -> Option<PathBuf> {
     Some(prefix.join("drive_c").join(raw))
 }
 
-#[cfg(not(windows))]
 fn root_from_exe(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .find(|path| path.join("Stalker2/Content/Paks").is_dir())
@@ -406,7 +399,6 @@ fn root_from_exe(exe: &Path) -> Option<PathBuf> {
 
 /// Fallback for configs that launch a `.lnk` or a launcher instead of the game
 /// executable: find the shallowest `Stalker2/Content/Paks` below `start`.
-#[cfg(not(windows))]
 fn find_root_under(start: &Path) -> Option<PathBuf> {
     let mut best: Option<(u8, PathBuf)> = None;
     let walker = walkdir::WalkDir::new(start)
@@ -449,7 +441,6 @@ fn find_root_under(start: &Path) -> Option<PathBuf> {
 
 /// Game roots of all installed Lutris entries, used by the first-run game
 /// detection. Reading the YAML files is cheap and does not start Lutris.
-#[cfg(not(windows))]
 pub fn installed_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |root: PathBuf| {
@@ -487,7 +478,6 @@ pub fn installed_roots() -> Vec<PathBuf> {
 }
 
 /// The Lutris game YAML that belongs to a Stalker 2 game folder.
-#[cfg(not(windows))]
 pub fn config_for_root(root: &Path) -> Option<PathBuf> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     for dir in config_dirs() {
@@ -514,7 +504,6 @@ pub fn config_for_root(root: &Path) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(windows))]
 #[derive(Clone, Debug)]
 pub struct Runtime {
     pub prefix: PathBuf,
@@ -529,7 +518,6 @@ pub struct Runtime {
     pub env: BTreeMap<String, String>,
 }
 
-#[cfg(not(windows))]
 fn prefix_from_root(root: &Path) -> Option<PathBuf> {
     root.ancestors()
         .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("drive_c")))
@@ -537,7 +525,6 @@ fn prefix_from_root(root: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-#[cfg(not(windows))]
 fn runner_wine(version: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -564,7 +551,6 @@ fn runner_wine(version: &str) -> Option<PathBuf> {
 
 /// Resolves the Wine prefix and runner used by the game's Lutris entry. Returns
 /// `None` when no Lutris configuration belongs to this game.
-#[cfg(not(windows))]
 pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
     let Some(config_path) = config_for_root(root) else { return Ok(None) };
     let text = std::fs::read_to_string(&config_path).with_context(|| {
@@ -579,7 +565,6 @@ pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
 }
 
 /// Builds the runtime for one parsed Lutris entry.
-#[cfg(not(windows))]
 fn runtime_from_config(config: GameConfig, root: Option<&Path>) -> Result<Runtime> {
     let prefix = config
         .prefix
@@ -633,7 +618,6 @@ fn runtime_from_config(config: GameConfig, root: Option<&Path>) -> Result<Runtim
 }
 
 /// True when the runner directory contains an executable `proton` script.
-#[cfg(not(windows))]
 pub fn proton_script_ready(runner: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(runner.join("proton"))
@@ -642,7 +626,6 @@ pub fn proton_script_ready(runner: &Path) -> bool {
 }
 
 /// True when this profile can be launched with `proton run`.
-#[cfg(not(windows))]
 pub fn profile_proton_ready(profile: &GameProfile) -> bool {
     !profile.runner.is_empty()
         && Path::new(&profile.prefix).is_dir()
@@ -650,7 +633,6 @@ pub fn profile_proton_ready(profile: &GameProfile) -> bool {
 }
 
 /// Reads every Lutris game config that parses.
-#[cfg(not(windows))]
 fn read_configs() -> Vec<(PathBuf, GameConfig)> {
     let mut configs = Vec::new();
     for dir in config_dirs() {
@@ -747,7 +729,6 @@ fn stem_timestamp(path: &Path) -> u64 {
 /// Picks the config that describes this library entry. Several equally good
 /// matches are an error: the user picked an entry, and readdir order must not
 /// decide which prefix gets imported.
-#[cfg(not(windows))]
 fn select_config(game: &LutrisGame, configs: Vec<(PathBuf, GameConfig)>) -> Result<(PathBuf, GameConfig)> {
     let Some(directory) = game
         .directory
@@ -797,7 +778,6 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// Runtime of a specific Lutris library entry, used to import a profile the
 /// user picked.
-#[cfg(not(windows))]
 pub fn runtime_for_game(id: u64) -> Result<Option<Runtime>> {
     let games = installed_games()?;
     let Some(game) = games.iter().find(|game| game.id == id) else { return Ok(None) };
@@ -807,7 +787,6 @@ pub fn runtime_for_game(id: u64) -> Result<Option<Runtime>> {
 }
 
 /// Maps a resolved Lutris runtime into the manager's own profile.
-#[cfg(not(windows))]
 pub fn profile_from_runtime(runtime: &Runtime, root: &Path, id: u64, now: u64) -> GameProfile {
     GameProfile {
         root: root.to_string_lossy().into_owned(),
@@ -823,7 +802,6 @@ pub fn profile_from_runtime(runtime: &Runtime, root: &Path, id: u64, now: u64) -
 }
 
 /// Imports one Lutris entry into a profile. Importing never writes to Lutris.
-#[cfg(not(windows))]
 pub fn import_profile(id: u64, now: u64) -> Result<GameProfile> {
     let runtime = runtime_for_game(id)?.ok_or_else(|| {
         anyhow!(tr!(
@@ -845,7 +823,6 @@ pub fn import_profile(id: u64, now: u64) -> Result<GameProfile> {
 }
 
 /// The Lutris runner directory (for example `runners/wine/GE-Proton11`).
-#[cfg(not(windows))]
 fn runner_dir(version: &str) -> Option<PathBuf> {
     let wine = runner_wine(version)?;
     wine.ancestors()
@@ -1248,7 +1225,6 @@ mod tests {
         assert_eq!(run_uri(42), "lutris:rungameid/42");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn parses_lutris_game_config() {
         let text = "game:\n  exe: /games/STALKER2/Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe\n  prefix: /games/STALKER2\nsystem:\n  env: {}\n";
@@ -1260,7 +1236,6 @@ mod tests {
         assert_eq!(config.prefix.as_deref(), Some("/games/STALKER2"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn parses_overrides_env_and_runner_version() {
         let text = "game:\n  exe: /games/STALKER2/Stalker2.exe\n  prefix: /games/prefix\nsystem:\n  env:\n    FOO: bar\n  mangohud: true\nwine:\n  overrides:\n    dwmapi: n,b\n    winmm: b\n  version: GE-Proton11-12\n";
@@ -1272,7 +1247,6 @@ mod tests {
         assert!(config.mangohud);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn resolves_windows_exe_inside_prefix() {
         let config = GameConfig {
@@ -1287,7 +1261,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn finds_root_from_exe() {
         let root = std::env::temp_dir().join(format!("s2mm-lutris-root-{}", uuid::Uuid::new_v4()));
@@ -1298,7 +1271,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn ignores_setup_configs() {
         let setup = "game:\n  exe: /games/x/Launch.lnk\n  prefix: /games/x\ngame_slug: x\nname: X\nscript:\n  game:\n    exe: setup.exe\nslug: x-setup\n";
@@ -1307,7 +1279,6 @@ mod tests {
         assert!(parse_game_config(installed).is_some());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn parses_wine_version_and_prefix() {
         let config = "game:\n  exe: /games/x/Stalker2.exe\n  prefix: /games/x\nwine:\n  version: GE-Proton11-12-x86_64\n  overrides:\n    dwmapi: n,b\n";
@@ -1316,7 +1287,6 @@ mod tests {
         assert_eq!(parsed.wine_version.as_deref(), Some("GE-Proton11-12-x86_64"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn a_profile_carries_everything_a_run_needs() {
         let runtime = Runtime {
@@ -1338,7 +1308,6 @@ mod tests {
         assert_eq!(profile.env.get("DXVK_HUD").map(String::as_str), Some("fps"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn a_plain_wine_runner_leaves_the_runner_empty() {
         let runtime = Runtime {
@@ -1354,8 +1323,7 @@ mod tests {
         assert!(profile.exe.is_empty());
     }
 
-    #[cfg(not(windows))]
-    fn entry(id: u64, slug: &str, directory: Option<&str>) -> LutrisGame {
+        fn entry(id: u64, slug: &str, directory: Option<&str>) -> LutrisGame {
         LutrisGame {
             id,
             slug: slug.into(),
@@ -1366,12 +1334,10 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
-    fn config(prefix: &str) -> GameConfig {
+        fn config(prefix: &str) -> GameConfig {
         GameConfig { prefix: Some(prefix.into()), ..GameConfig::default() }
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn selects_the_config_that_matches_the_entry() {
         let game = entry(7, "stalker-2", Some("/games/x"));
@@ -1383,7 +1349,6 @@ mod tests {
         assert_eq!(path, PathBuf::from("/cfg/stalker-2-42.yml"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn refuses_to_guess_between_two_equally_good_configs() {
         let game = entry(9, "unknown", Some("/games/x"));
@@ -1395,7 +1360,6 @@ mod tests {
         assert!(error.contains("Several"), "{error}");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn a_slug_match_breaks_the_tie() {
         let game = entry(9, "stalker-2", Some("/games/x"));
@@ -1407,7 +1371,6 @@ mod tests {
         assert_eq!(path, PathBuf::from("/cfg/stalker-2-9.yml"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn an_entry_without_a_directory_or_a_match_is_an_error() {
         let configs = || vec![(PathBuf::from("/cfg/a.yml"), config("/games/x"))];
@@ -1418,7 +1381,6 @@ mod tests {
         assert!(error.contains("No Lutris configuration"), "{error}");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn proton_readiness_requires_an_executable_script() {
         use std::os::unix::fs::PermissionsExt;
@@ -1446,7 +1408,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn a_slug_match_alone_does_not_qualify_a_config() {
         let game = entry(1, "stalker-2", Some("/games/current"));
@@ -1462,7 +1423,6 @@ mod tests {
         assert!(stem_matches_slug(Path::new("/cfg/stalker-2.yml"), "stalker-2"));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn a_reinstall_duplicate_resolves_to_the_newest_config() {
         let root = std::env::temp_dir().join(format!("s2mm-lutris-dup-{}", uuid::Uuid::new_v4()));
@@ -1486,7 +1446,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn an_empty_directory_is_not_a_match() {
         let error = select_config(&entry(1, "x", Some("")), vec![(PathBuf::from("/cfg/a.yml"), config("/games/x"))])
@@ -1522,14 +1481,12 @@ mod tests {
         assert_eq!(empty, GameProfile::default());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn finds_prefix_from_drive_c() {
         let root = Path::new("/games/x/drive_c/GOG Games/STALKER2");
         assert_eq!(prefix_from_root(root), Some(PathBuf::from("/games/x")));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn manages_only_missing_overrides() {
         let dir = std::env::temp_dir().join(format!("s2mm-lutris-overrides-{}", uuid::Uuid::new_v4()));
@@ -1565,7 +1522,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn keeps_conflicting_user_override() {
         let dir = std::env::temp_dir().join(format!("s2mm-lutris-conflict-{}", uuid::Uuid::new_v4()));
