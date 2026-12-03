@@ -4,7 +4,7 @@ title: Strip non-Linux code and redundant cfg gates
 status: To Do
 assignee: []
 created_date: '2026-12-03T14:32:19Z'
-updated_date: '2026-12-03T14:38:59Z'
+updated_date: '2026-12-03T14:39:52Z'
 labels: []
 dependencies: []
 type: chore
@@ -20,6 +20,10 @@ The 2026-11-30 decision "Windows is out of scope" was implemented for packaging 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 No cfg(...) or cfg!(...) in src-tauri/src or src-tauri/build.rs selects on an OS or platform (windows, unix, macos, target_os) outside cfg(test) / cfg(all(test, ...)) — including the Linux gates in nexus.rs, lib.rs, overlay.rs and build.rs, and the cfg!(windows) branches in game.rs and util.rs
+- [ ] #2 src-tauri/src/main.rs has no windows_subsystem cfg_attr; src-tauri/Cargo.toml has no [target.'cfg(windows)'] dependency section (winreg dropped)
+- [ ] #3 Overlay module declarations are unconditional; after a groma scan, groma view resolves src-tauri/src/overlay/vfs.rs, ns.rs and launch.rs to a component
+- [ ] #4 cargo test --locked and cargo check --locked --features nexus pass; CI check green
+- [ ] #5 The groma map is updated in the same PR (rescan plus curation; the virtual component shrinks or is removed)
 <!-- AC:END -->
 
 ## Definition of Done
