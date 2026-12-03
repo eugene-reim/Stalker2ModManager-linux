@@ -44,6 +44,13 @@ scripts/rebuild-restart-appimage.sh
 Check `--status` and confirm the app restarted if it was running. Docs-only
 changes do not need a rebuild.
 
+- Do not edit app code that should be part of the running build; wait for
+  `--status` to leave `running`.
+- The worker stops the app and its WebKit processes before the AppImage runtime
+  to avoid a SIGBUS crash from an early unmount; do not bypass it.
+- `--foreground` only when synchronous output is needed; `--no-build` restarts
+  without rebuilding.
+
 ## Overlay / VFS
 
 - `plan_layout`/session behavior unchanged unless intended.

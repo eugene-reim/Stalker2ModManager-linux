@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
 // Contract guard for the agent workflow surface. These assertions encode the
@@ -12,6 +13,8 @@ const has = (path, text) => read(path).includes(text);
 
 const AGENTS = "AGENTS.md";
 const README = "docs/README.md";
+const BEHAVIOR = "docs/BEHAVIOR.md";
+const REVIEW = ".opencode/commands/review.md";
 const TASK_SKILL = ".opencode/skills/s2mm-task/SKILL.md";
 const DONE_SKILL = ".opencode/skills/s2mm-done/SKILL.md";
 
@@ -33,9 +36,14 @@ test("required workflow artifacts exist", () => {
 
 test("/verify is retired", () => {
   assert.equal(existsSync(".opencode/commands/verify.md"), false);
-  for (const path of [AGENTS, README, DONE_SKILL]) {
-    assert.equal(read(path).includes("/verify"), false, `${path} still references /verify`);
-  }
+  const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  // The board is the historical record: its plan and notes name the command
+  // they removed. Every live instruction, command, skill and doc must be clean.
+  const hits = tracked.filter(
+    (path) =>
+      path !== "scripts/workflow-surface.test.mjs" && !path.startsWith("backlog/") && existsSync(path) && read(path).includes("/verify"),
+  );
+  assert.deepEqual(hits, [], `tracked files still reference /verify: ${hits.join(", ")}`);
 });
 
 test("AGENTS.md is a router", () => {
@@ -47,7 +55,9 @@ test("AGENTS.md is a router", () => {
 
 test("stale statements are gone", () => {
   for (const text of ["Live Map and UE4SS management were removed", "on PATH after the next shell starts"]) {
-    assert.equal(read(AGENTS).includes(text), false, `stale statement in AGENTS.md: ${text}`);
+    for (const path of [AGENTS, BEHAVIOR]) {
+      assert.equal(read(path).includes(text), false, `stale statement in ${path}: ${text}`);
+    }
   }
 });
 
@@ -61,13 +71,21 @@ test("commands drive the Backlog.md lifecycle", () => {
 test("the review gate has one owner", () => {
   const gate = "Only `Ready to merge: Yes` authorizes";
   assert.ok(has(AGENTS, gate), "AGENTS.md must own the review gate");
-  for (const path of [README, DONE_SKILL]) {
+  for (const path of [README, REVIEW, DONE_SKILL]) {
     assert.equal(read(path).includes(gate), false, `${path} restates the review gate`);
   }
 });
 
 test("s2mm-task covers the conflicting Superpowers skills", () => {
-  for (const skill of ["brainstorming", "writing-plans", "using-superpowers", "requesting-code-review", "finishing-a-development-branch"]) {
+  for (const skill of [
+    "brainstorming",
+    "writing-plans",
+    "using-superpowers",
+    "executing-plans",
+    "requesting-code-review",
+    "finishing-a-development-branch",
+    "using-git-worktrees",
+  ]) {
     assert.ok(has(TASK_SKILL, skill), `s2mm-task must resolve the ${skill} conflict`);
   }
 });

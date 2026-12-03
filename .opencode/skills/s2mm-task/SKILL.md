@@ -18,17 +18,20 @@ step, this skill wins. The table is written against Superpowers v7.0.2
 
 ## Superpowers compatibility
 
-| Skill                                             | Its default                                               | In S2MM                                                                                                                                     |
-| ------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed        | design goes into the task description and `--plan`; `docs/superpowers/` is local pre-task drafting until TASK-26 moves it to Backlog drafts |
-| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents          |
-| `using-superpowers`                               | todos tracked in a markdown plan file                     | the Backlog task plan and its checklist are the tracking surface                                                                            |
-| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree               | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                       |
-| `requesting-code-review`                          | ends with “Assessment: Ready to proceed”                  | `/review` owns the three `Ready to merge:` verdicts; the assessment is advisory                                                             |
-| `finishing-a-development-branch`                  | offers a local merge and branch deletion                  | only PR + review + squash merge; never merge locally or push to `main`                                                                      |
-| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                         |
+| Skill                                             | Its default                                                              | In S2MM                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed                       | design goes into the task description and `--plan`; `docs/superpowers/` is local pre-task drafting until TASK-26 moves it to Backlog drafts |
+| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents          |
+| `using-superpowers`                               | asks for a todo per checklist item                                       | the Backlog task plan and its checklist are the tracking surface; no parallel markdown plan                                                 |
+| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree                              | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                       |
+| `requesting-code-review`                          | ends with its own Assessment (the skill example says “Ready to proceed”) | `/review` owns the three `Ready to merge:` verdicts; the Assessment is advisory                                                             |
+| `finishing-a-development-branch`                  | offers a local merge and branch deletion                                 | only PR + review + squash merge; never merge locally or push to `main`                                                                      |
+| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                               | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                         |
 
 ## Lifecycle
+
+Backlog and groma may live in the user npm prefix; if `command -v backlog` or
+`command -v groma` fails, prepend `$HOME/.npm-global/bin` to `PATH`.
 
 1. **Search before creating.** `backlog search "<query>" --plain` and
    `backlog task list --ready --sort priority --plain`. Read a candidate with

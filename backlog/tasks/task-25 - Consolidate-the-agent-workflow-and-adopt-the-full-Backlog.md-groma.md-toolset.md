@@ -4,7 +4,7 @@ title: Consolidate the agent workflow and adopt the full Backlog.md/groma.md too
 status: In Progress
 assignee: []
 created_date: '2026-12-03T16:02:29Z'
-updated_date: '2026-12-03T16:08:40Z'
+updated_date: '2026-12-03T16:22:36Z'
 labels: []
 dependencies: []
 modified_files:
@@ -36,11 +36,11 @@ The 2026-12-03 migration ported the old roadmap document into Backlog.md as text
 - [ ] #2 A precedence contract exists: project instructions override Superpowers; the one-line rule is in AGENTS.md and the compatibility table in s2mm-task covers brainstorming, writing-plans, using-superpowers, executing-plans/SDD, requesting-code-review, finishing-a-development-branch and using-git-worktrees
 - [ ] #3 Superpowers is pinned at v7.0.2 (22f0b46) in the global config and the pinned version is recorded in AGENTS.md
 - [ ] #4 s2mm-task exists, triggers on board work and encodes search, activation, plan, refs and modified files, notes and comments, AC/DoD evidence, final summary and Done, plus backlog doctor
-- [ ] #5 /start reads unblocked tasks with --ready --sort priority, shows the blocked count and carries the npm-prefix PATH fallback for backlog and groma
+- [ ] #5 /start reads unblocked tasks with --ready --sort priority, shows the blocked To Do count and carries the npm-prefix PATH fallback for backlog and groma
 - [ ] #6 /handoff follows backlog instructions task-finalization, checks AC and DoD with evidence and writes notes and the final summary
 - [ ] #7 /review keeps the three Ready to merge verdict lines and treats groma lint as advisory
-- [ ] #8 /verify is removed and no tracked file references it
-- [ ] #9 Each duplicated rule has one owner: the review gate lives only in AGENTS.md, and s2mm-done and docs/README.md point to it instead of restating it
+- [ ] #8 The redundant verify command is deleted and no live instruction, command, skill or doc references it; the board record is exempt
+- [ ] #9 Each duplicated rule has one owner: the review gate lives only in AGENTS.md, and s2mm-done, docs/README.md and review.md point to it instead of restating it
 - [ ] #10 Stale statements are fixed: the PATH claim, the Live Map history entry, lutris-overrides.json marked for TASK-1 and the Windows tool note marked for TASK-23
 - [ ] #11 scripts/workflow-surface.test.mjs guards the contract and passes in npm test
 - [ ] #12 npm run check passes with quoted result lines; docs-only, no AppImage rebuild; the PR is merged with Ready to merge: Yes
@@ -357,4 +357,6 @@ Run `/review <base>..<head>`; only `Ready to merge: Yes` authorizes the PR merge
 
 <!-- SECTION:NOTES:BEGIN -->
 Consolidated the agent workflow surface. AGENTS.md is now a 200-line router (managed Backlog/groma blocks at the top, precedence rule, one review gate); product behavior moved to docs/BEHAVIOR.md; a new s2mm-task skill owns the task lifecycle and the Superpowers compatibility table; /start, /handoff and /review now drive the Backlog.md lifecycle; /verify is removed; scripts/workflow-surface.test.mjs guards the contract. Superpowers pinned at v7.0.2 (22f0b463e7a5e579904dd6211a520321035526f7) in ~/.config/opencode/opencode.json (verified: the installed package-lock resolves the same commit). Verification: npm run check exit 0 (19 node tests pass, i18n 695 keys / 2 locales / 0 unused, version 0.3.1); cargo test 166 lib + 9 integration + 1 VFS pass, 4 ignored; cargo check --features nexus Finished.
+
+Review fixes (fix commit): /start now reports ready vs total To Do and carries the groma PATH fallback; the review gate has one owner (review.md and docs/README.md point to AGENTS.md); the Superpowers compatibility rows describe the pinned behavior; the guard covers all 7 skills, scans tracked live files for the removed verify command (board record exempt) and scans docs/BEHAVIOR.md for stale statements; the artifact matrix names s2mm-task; the rebuild cautions moved to s2mm-done; the stale STATE line was removed. npm run check exit 0 (19 tests).
 <!-- SECTION:NOTES:END -->

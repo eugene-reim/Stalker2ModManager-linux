@@ -27,17 +27,17 @@ artifact locations, tracked/local status and lifecycle.
 
 ### Tracked and reviewed in Git
 
-| Path                                 | Purpose                                                                  |
-| ------------------------------------ | ------------------------------------------------------------------------ |
-| `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate                    |
-| `opencode.json`                      | OpenCode project configuration                                           |
-| `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review`                   |
-| `.opencode/skills/*/SKILL.md`        | Project skills: task lifecycle, definition of done, game test, VFS debug |
-| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction                         |
-| `backlog/`                           | The Backlog.md board: the only future-work list                          |
-| `groma/`                             | The groma.md architecture map (C4, OKF Markdown)                         |
-| `docs/README.md`                     | AI workflow standard and artifact map                                    |
-| `docs/BEHAVIOR.md`                   | Product behavior, data locations and design rationale                    |
+| Path                                 | Purpose                                                                                        |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate                                          |
+| `opencode.json`                      | OpenCode project configuration                                                                 |
+| `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review`                                         |
+| `.opencode/skills/*/SKILL.md`        | Project skills: `s2mm-task` (task lifecycle), `s2mm-done` (verification), game test, VFS debug |
+| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction                                               |
+| `backlog/`                           | The Backlog.md board: the only future-work list                                                |
+| `groma/`                             | The groma.md architecture map (C4, OKF Markdown)                                               |
+| `docs/README.md`                     | AI workflow standard and artifact map                                                          |
+| `docs/BEHAVIOR.md`                   | Product behavior, data locations and design rationale                                          |
 
 Tracked files are public, sanitized and reviewed through the normal pull
 request gate. They contain no personal absolute paths, process IDs or token
@@ -80,10 +80,11 @@ current priorities, and never commit them.
 5. Review and merge follow the gate in `AGENTS.md`: request review on the exact
    `base..head` range with `requesting-code-review`, then run
    `/review <base>..<head>`. No file edits during review.
-6. `/handoff` closes the session: follow `backlog instructions
-task-finalization`, check acceptance criteria and Definition of Done with
-   evidence, write the final summary, update `docs/STATE.md` and add a dated
-   `docs/WORKLOG.md` entry when work is complete.
+6. `/handoff` closes the session: follow
+   `backlog instructions task-finalization`, check acceptance criteria and
+   Definition of Done with evidence, write the final summary, update
+   `docs/STATE.md` and add a dated `docs/WORKLOG.md` entry when work is
+   complete.
 7. One major roadmap item or pull request per session. A material scope change
    ends with `/handoff`, a new session and `/start`.
 
@@ -116,6 +117,4 @@ task-finalization`, check acceptance criteria and Definition of Done with
 
 ## Review rules
 
-The review and merge gate lives in `AGENTS.md` and is not restated here. Review
-the exact `base..head` range, quote the verdict, and name every deferred
-finding with the verdict line it came from.
+The review and merge gate lives in `AGENTS.md` and is not restated here.

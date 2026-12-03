@@ -20,11 +20,9 @@ range from the working tree.
    `Ready to merge: With fixes`
    `Ready to merge: No`
 
-These verdicts are the project gate. The review skill's own “Assessment:
-Ready to proceed” is advisory and never replaces them.
+These verdicts are the project gate. The review skill's own “Assessment” is
+advisory and never replaces them.
 
-Only `Ready to merge: Yes` authorizes a merge. `Ready to merge: With fixes`
-requires a scoped re-review of the fix commit and a new verdict before any
-merge; `No` blocks the merge.
-
-A canceled review is not a passing review; record what remains unchecked.
+The merge gate, what each verdict authorizes, deferred findings and the
+canceled-review rule live in `AGENTS.md`; this command only produces the
+verdict.
