@@ -85,6 +85,16 @@ changes do not need a rebuild.
 - A canceled review is not a passing review. Record what remains unchecked.
 - A small, mechanical or docs-only change is not an exemption from the gate.
 
+## Architecture map (groma)
+
+An architecture-affecting change — a module added or removed, component
+boundaries moved, a new container — requires a `groma scan`, curation of
+names, descriptions and relationships through the groma CLI, and the
+`groma/` diff committed in the same PR. Hand-editing groma markdown
+outside the CLI is forbidden. When a Backlog.md task changes repository
+files, follow `groma agent-instructions backlog` to pin the task to the
+components it touches.
+
 ## Documentation
 
 - Add a dated entry at the top of `docs/WORKLOG.md` when work completed.

@@ -267,7 +267,7 @@ Scanners: TypeScript, React, Rust.
 Known attribution limits, stated honestly:
 
 - `src-tauri/src/overlay/vfs.c` is not scanned — the experimental C scanner
-  is deliberately disabled; its Rust wrapper is covered.
+  is deliberately disabled; its Rust wrapper is documented below.
 - The cfg-gated wrapper modules (`overlay/vfs.rs`, `ns.rs`, `launch.rs`) are
   documented in the overlay component overview and the
   `vfs-shim-and-overlay-host` virtual component: no groma CLI route can
