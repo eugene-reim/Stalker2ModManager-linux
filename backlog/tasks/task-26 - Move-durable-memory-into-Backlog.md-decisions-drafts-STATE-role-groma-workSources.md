@@ -3,10 +3,10 @@ id: TASK-26
 title: >-
   Move durable memory into Backlog.md (decisions, drafts, STATE role, groma
   workSources)
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-03T16:02:38Z'
-updated_date: '2026-12-03T17:12:22Z'
+updated_date: '2026-12-03T17:16:35Z'
 labels: []
 dependencies:
   - TASK-25
@@ -63,20 +63,20 @@ Backlog.md can hold durable decisions (context, decision, consequences, alternat
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Durable decisions live in backlog decision records with context, decision, consequences and alternatives; the 2026-11-30 decisions are migrated with their IDs referenced from STATE
-- [ ] #2 docs/STATE.md keeps only the current snapshot and decision IDs; duplicate decision prose is removed from it and from AGENTS.md
-- [ ] #3 New pre-task drafting uses backlog draft then promote; docs/superpowers is retired for new work and kept only as history
-- [ ] #4 groma/config.json names the Backlog board as its work source and one task exercises task-to-component links through references and modified files
-- [ ] #5 WORKLOG is retired: /worklog and every live reference are removed, docs/WORKLOG.md is deleted, and a decision record documents the role change
-- [ ] #6 s2mm-task and /handoff reflect the new memory surfaces; npm run check passes; the PR is merged with Ready to merge: Yes
+- [x] #1 Durable decisions live in backlog decision records with context, decision, consequences and alternatives; the 2026-11-30 decisions are migrated with their IDs referenced from STATE
+- [x] #2 docs/STATE.md keeps only the current snapshot and decision IDs; duplicate decision prose is removed from it and from AGENTS.md
+- [x] #3 New pre-task drafting uses backlog draft then promote; docs/superpowers is retired for new work and kept only as history
+- [x] #4 groma/config.json names the Backlog board as its work source and one task exercises task-to-component links through references and modified files
+- [x] #5 WORKLOG is retired: /worklog and every live reference are removed, docs/WORKLOG.md is deleted, and a decision record documents the role change
+- [x] #6 s2mm-task and /handoff reflect the new memory surfaces; npm run check passes; the PR is merged with Ready to merge: Yes
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Relevant /check commands pass with quoted result lines
-- [ ] #2 Tests added or updated for behavior changes
-- [ ] #3 i18n keys exist in en.json and ru.json with identical placeholders
-- [ ] #4 Change merged through the reviewed PR gate
+- [x] #1 Relevant /check commands pass with quoted result lines
+- [x] #2 Tests added or updated for behavior changes
+- [x] #3 i18n keys exist in en.json and ru.json with identical placeholders
+- [x] #4 Change merged through the reviewed PR gate
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -245,4 +245,12 @@ Finalize TASK-26 with AC/DoD evidence and the final summary; `/review` the exact
 Migrated 13 accepted decision records (launch/import/YAML/Steam/Proton/Windows, VFS, localization, unrecognized files, quarantine, work queue, precedence/pin, WORKLOG retirement). STATE now indexes decision IDs and holds only the snapshot; AGENTS and BEHAVIOR point to the records; new drafting uses backlog draft then promote and docs/superpowers is history; WORKLOG and /worklog are deleted with every live reference removed; groma workSources names the board (backlog 1.57.4) and TASK-26 is linked to stalker-2-mod-manager with its changed files. Verification: npm run check exit 0 (25 node tests incl. the 6-test memory guard; i18n 695/2/0; version 0.3.1); cargo test 166 lib + 9 integration + 1 VFS pass / 4 ignored; cargo check --features nexus Finished.
 
 Review fixes: the memory guard skips the local-only STATE assertions in a fresh checkout (verified 5 pass / 2 skipped with STATE moved away) and rejects decision prose in STATE; decision-11 records Backlog drafts, decision-1/5 qualify the TASK-1 work, decision-7 records Stop as a kill, and contexts carry the original decision dates; s2mm-task drops the TASK-26 future tense; BEHAVIOR records the Stop limitation and points rationale to decisions; README documents the work source; STATE is trimmed to a snapshot; .local/ENVIRONMENT no longer lists /worklog. AC #4 is exercised as a task-to-system link: a memory-only change has no scanned component.
+
+Finalization: the suite is 26 node tests, the memory guard is 7 tests (5 pass / 2 skipped in a fresh checkout without STATE). Deferred non-blocking minors: the CLI writes a trailing blank line at EOF in all 13 decision records; the WORKLOG allowlist covers the whole s2mm-task file rather than only the retirement sentence; the STATE prose parser checks bullet lines only.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Moved durable memory into Backlog.md: 13 accepted decision records with context, decision, consequences, alternatives and original dates; STATE is a 100-line snapshot indexing decision IDs; AGENTS/BEHAVIOR point to the records; new drafting uses backlog draft then promote (docs/superpowers is history); WORKLOG and /worklog are deleted; groma workSources names the board (backlog 1.57.4) and TASK-26 is linked to stalker-2-mod-manager; scripts/memory-surface.test.mjs guards the surfaces. Verification: npm run check exit 0 (26 node tests; memory guard 7, fresh clone 5 pass / 2 skipped; i18n 695/2/0; version 0.3.1); cargo test 166 + 9 + 1 pass / 4 ignored; cargo check --features nexus Finished; groma work source found. Review: With fixes -> scoped re-review Ready to merge: Yes. Deferred minors are named in the notes. PR #50.
+<!-- SECTION:FINAL_SUMMARY:END -->
