@@ -4,9 +4,11 @@ title: Full Data/Conflicts UI with origin and alternatives
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:01:16Z'
+updated_date: '2026-12-03T15:05:59Z'
 labels: []
 milestone: m-4
 dependencies: []
+priority: low
 type: feature
 ordinal: 21000
 ---

@@ -4,9 +4,11 @@ title: Unrecognized files like MO2
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:35Z'
+updated_date: '2026-12-03T15:05:57Z'
 labels: []
 milestone: m-1
 dependencies: []
+priority: medium
 type: feature
 ordinal: 10000
 ---

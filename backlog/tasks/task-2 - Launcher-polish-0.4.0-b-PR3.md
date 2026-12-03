@@ -4,9 +4,12 @@ title: Launcher polish (0.4.0-b PR3)
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:05Z'
+updated_date: '2026-12-03T15:06:04Z'
 labels: []
 milestone: m-0
-dependencies: []
+dependencies:
+  - TASK-1
+priority: medium
 type: task
 ordinal: 2000
 ---

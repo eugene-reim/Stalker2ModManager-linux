@@ -4,9 +4,12 @@ title: overlay_ready does not hand the runtime on
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:00:14Z'
+updated_date: '2026-12-03T15:06:04Z'
 labels:
   - defect
-dependencies: []
+dependencies:
+  - TASK-1
+priority: medium
 type: bug
 ordinal: 4000
 ---
