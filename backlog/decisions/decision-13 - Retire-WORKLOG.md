@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:45Z'
 id: decision-13
 title: Retire WORKLOG
 date: '2026-12-03T16:53:42Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-WORKLOG duplicated task summaries and decisions, was machine-specific and 2495 lines; with the board, task final summaries and decision records, the cross-task narrative is covered by PR history.
+Decided 2026-12-03. WORKLOG duplicated task summaries and decisions, was machine-specific and 2495 lines; with the board, task final summaries and decision records, the cross-task narrative is covered by PR history.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

@@ -1,9 +1,9 @@
 # S2MM — Agent Notes
 
 S2MM is a Stalker 2 mod manager built with Tauri 2, React 18, TypeScript,
-Tailwind CSS v4 and Rust. This file is the entry point for agent rules and
-gates. Product behavior, data locations and design rationale live in
-`docs/BEHAVIOR.md`; the artifact map lives in `docs/README.md`.
+Tailwind CSS v4 and Rust. This file is the agent entry point. Product behavior
+and data locations live in `docs/BEHAVIOR.md`, durable rationale in
+`backlog/decisions/`, and the artifact map in `docs/README.md`.
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.57.4 -->
@@ -61,7 +61,7 @@ project lives; read these files.
 | `docs/STATE.md`    | Current snapshot (local)                                       |
 | `backlog/`         | Tasks, decisions and drafts; the only work queue               |
 | `groma/`           | The architecture map (`groma view <file>`, `groma web`)        |
-| `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale          |
+| `docs/BEHAVIOR.md` | Product behavior and data locations                            |
 
 Do not reintroduce filename/`_P` guessing into core logic; the MO2 direction is
 in `docs/BEHAVIOR.md`.

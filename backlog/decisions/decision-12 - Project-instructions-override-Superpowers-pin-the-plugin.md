@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:44Z'
 id: decision-12
 title: Project instructions override Superpowers; pin the plugin
 date: '2026-12-03T16:53:40Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-Superpowers supplies process skills but chooses its own artifact locations, execution menu and review wording, which conflict with the project gates.
+Decided 2026-12-03. Superpowers supplies process skills but chooses its own artifact locations, execution menu and review wording, which conflict with the project gates.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

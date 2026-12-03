@@ -10,18 +10,19 @@ artifact locations, tracked/local status and lifecycle.
 
 ## Canonical entry points
 
-| Path               | Role                                                  | Status  |
-| ------------------ | ----------------------------------------------------- | ------- |
-| `AGENTS.md`        | Project rules and gates for every agent               | Tracked |
-| `backlog/`         | Tasks, decisions and drafts; the only work queue      | Tracked |
-| `groma/`           | The groma.md architecture map                         | Tracked |
-| `docs/STATE.md`    | Current local snapshot (branch, work, next step)      | Local   |
-| `docs/README.md`   | Document map, reading order and this standard         | Tracked |
-| `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale | Tracked |
+| Path               | Role                                             | Status  |
+| ------------------ | ------------------------------------------------ | ------- |
+| `AGENTS.md`        | Project rules and gates for every agent          | Tracked |
+| `backlog/`         | Tasks, decisions and drafts; the only work queue | Tracked |
+| `groma/`           | The groma.md architecture map                    | Tracked |
+| `docs/STATE.md`    | Current local snapshot (branch, work, next step) | Local   |
+| `docs/README.md`   | Document map, reading order and this standard    | Tracked |
+| `docs/BEHAVIOR.md` | Product behavior and data locations              | Tracked |
 
 `STATE` is now, the `backlog/` board is next, and decision records are durable
 history. Start with `STATE` when it exists, then the board, then the decisions
-when the board points at them.
+when the board points at them. The groma map reads the board through the
+bundled Backlog.md work source (`groma plugin list`).
 
 ## Artifact matrix
 
@@ -37,7 +38,7 @@ when the board points at them.
 | `backlog/`                           | The Backlog.md board: the only future-work list                                                |
 | `groma/`                             | The groma.md architecture map (C4, OKF Markdown)                                               |
 | `docs/README.md`                     | AI workflow standard and artifact map                                                          |
-| `docs/BEHAVIOR.md`                   | Product behavior, data locations and design rationale                                          |
+| `docs/BEHAVIOR.md`                   | Product behavior and data locations; rationale in `backlog/decisions/`                         |
 
 Tracked files are public, sanitized and reviewed through the normal pull
 request gate. They contain no personal absolute paths, process IDs or token

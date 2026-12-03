@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:44Z'
 id: decision-9
 title: Unrecognized archive files install like MO2
 date: '2026-12-03T16:53:33Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-Nexus archives contain files outside the known mod layout; silently discarding them loses content.
+Decided 2026-11-30. Nexus archives contain files outside the known mod layout; silently discarding them loses content.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

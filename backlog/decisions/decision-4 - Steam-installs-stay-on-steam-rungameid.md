@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:43Z'
 id: decision-4
 title: Steam installs stay on steam://rungameid
 date: '2026-12-03T16:53:20Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-The LD_PRELOAD overlay is not available for a Steam-managed install without a native Steam integration.
+Decided 2026-11-30. The LD_PRELOAD overlay is not available for a Steam-managed install without a native Steam integration.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

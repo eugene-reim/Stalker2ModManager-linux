@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:45Z'
 id: decision-11
 title: Backlog.md is the only work queue
 date: '2026-12-03T16:53:37Z'
@@ -7,13 +8,13 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-The previous roadmap document was prose and drifted from the actual order; tasks, priorities and dependencies can be machine-readable.
+Decided 2026-12-03. The previous roadmap document was prose and drifted from the actual order; tasks, priorities and dependencies can be machine-readable.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-The backlog/ board is the only list of future work; a task exists only there. Durable spec and plan content embeds in the task; docs/superpowers is pre-task drafting. Recorded decisions are context, not authorization.
+The backlog/ board is the only list of future work; a task exists only there. Durable spec and plan content embeds in the task. New pre-task drafting uses backlog draft then promote; docs/superpowers is history only. Recorded decisions are context, not authorization.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

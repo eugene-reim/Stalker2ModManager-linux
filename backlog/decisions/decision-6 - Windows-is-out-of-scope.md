@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:43Z'
 id: decision-6
 title: Windows is out of scope
 date: '2026-12-03T16:53:25Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-The product target is Linux (Steam and Lutris); Windows code and packaging add branches that cannot be tested here.
+Decided 2026-11-30. The product target is Linux (Steam and Lutris); Windows code and packaging add branches that cannot be tested here.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

@@ -23,9 +23,18 @@ test("decision records exist", () => {
   assert.ok(decisionFiles().length >= 12, `expected at least 12 decision records, found ${decisionFiles().length}`);
 });
 
-test("STATE references decision IDs", () => {
+test("STATE references decision IDs", { skip: !existsSync(STATE) }, () => {
   const ids = new Set(read(STATE).match(/decision-\d+/g) ?? []);
   assert.ok(ids.size >= 10, `expected at least 10 decision IDs in STATE, found ${ids.size}`);
+});
+
+test("STATE keeps the decision index, not prose", { skip: !existsSync(STATE) }, () => {
+  const section = read(STATE).split("## Decisions")[1]?.split("## Verified")[0] ?? "";
+  const bullets = section.split("\n").filter((line) => line.startsWith("- "));
+  assert.ok(bullets.length >= 10, `expected at least 10 decision bullets, found ${bullets.length}`);
+  for (const bullet of bullets) {
+    assert.match(bullet, /^- decision-\d+ — /, `decision prose returned to STATE: ${bullet}`);
+  }
 });
 
 test("groma names the backlog work source", () => {
@@ -43,14 +52,20 @@ test("WORKLOG is retired", () => {
 
 test("no live file references WORKLOG", () => {
   const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  // The skill carries the intentional retirement note; every other live file
+  // must be free of both the artifact path and the command.
+  const allow = new Set([TASK_SKILL]);
   const hits = tracked.filter(
     (path) =>
       path !== "scripts/memory-surface.test.mjs" &&
       !path.startsWith("backlog/") &&
+      !allow.has(path) &&
       existsSync(path) &&
-      (read(path).includes("docs/WORKLOG.md") || read(path).includes("/worklog")),
+      (read(path).includes("WORKLOG") || read(path).includes("/worklog")),
   );
   assert.deepEqual(hits, [], `live files still reference WORKLOG: ${hits.join(", ")}`);
+  assert.equal(read(TASK_SKILL).includes("docs/WORKLOG.md"), false);
+  assert.equal(read(TASK_SKILL).includes("/worklog"), false);
 });
 
 test("instructions document the new memory surfaces", () => {

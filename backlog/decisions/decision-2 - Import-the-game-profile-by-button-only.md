@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:43Z'
 id: decision-2
 title: Import the game profile by button only
 date: '2026-12-03T16:53:16Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-The Lutris library can contain several Stalker 2 entries and unrelated entries; auto-picking can launch the wrong prefix.
+Decided 2026-11-30. The Lutris library can contain several Stalker 2 entries and unrelated entries; auto-picking can launch the wrong prefix.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision

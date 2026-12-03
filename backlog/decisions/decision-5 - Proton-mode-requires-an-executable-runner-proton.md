@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:45Z'
 id: decision-5
 title: Proton mode requires an executable <runner>/proton
 date: '2026-12-03T16:53:23Z'
@@ -7,13 +8,13 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-A runner label alone does not prove Proton; a plain Wine runner or umu/ge-proton would change the launch environment and break the shim.
+Decided 2026-11-30. A runner label alone does not prove Proton; a plain Wine runner or umu/ge-proton would change the launch environment and break the shim.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-Offer Proton only when <runner>/proton is executable. Import a plain Wine runner but refuse to launch it with a clear message. Reject umu/ge-proton explicitly and never substitute PATH Wine.
+Offer Proton only when <runner>/proton is executable. Import a plain Wine runner but refuse to launch it with a clear message. TASK-1 adds the explicit umu/ge-proton rejection and the no-PATH-Wine fallback.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

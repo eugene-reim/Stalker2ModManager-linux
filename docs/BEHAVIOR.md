@@ -1,8 +1,8 @@
 # S2MM behavior and data reference
 
-Product behavior, data locations and design rationale. `AGENTS.md` points here;
-this file is a reference, not a rules surface. Rules and gates live in
-`AGENTS.md`.
+Product behavior and data locations. Durable rationale lives in
+`backlog/decisions/`. `AGENTS.md` points here; this file is a reference, not a
+rules surface. Rules and gates live in `AGENTS.md`.
 
 ## Data locations (Linux)
 
@@ -72,7 +72,8 @@ records: `decision-7` (VFS) is the entry point; list all with
   broken until the backlog item lands.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
-  Stop terminates the S2MM-owned process tree after confirmation.
+  Stop terminates the S2MM-owned process tree after confirmation; it is a kill,
+  not a graceful game shutdown, so unsaved config edits never reach Overwrite.
 - Only one run (game or tool) per app instance. An external game is detected
   but not owned: Run is disabled and there is no Stop.
 - After a successful finish, `deployment.json` and the in-memory deployment are

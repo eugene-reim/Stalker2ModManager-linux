@@ -6,7 +6,7 @@ title: >-
 status: In Progress
 assignee: []
 created_date: '2026-12-03T16:02:38Z'
-updated_date: '2026-12-03T16:57:19Z'
+updated_date: '2026-12-03T17:12:22Z'
 labels: []
 dependencies:
   - TASK-25
@@ -243,4 +243,6 @@ Finalize TASK-26 with AC/DoD evidence and the final summary; `/review` the exact
 
 <!-- SECTION:NOTES:BEGIN -->
 Migrated 13 accepted decision records (launch/import/YAML/Steam/Proton/Windows, VFS, localization, unrecognized files, quarantine, work queue, precedence/pin, WORKLOG retirement). STATE now indexes decision IDs and holds only the snapshot; AGENTS and BEHAVIOR point to the records; new drafting uses backlog draft then promote and docs/superpowers is history; WORKLOG and /worklog are deleted with every live reference removed; groma workSources names the board (backlog 1.57.4) and TASK-26 is linked to stalker-2-mod-manager with its changed files. Verification: npm run check exit 0 (25 node tests incl. the 6-test memory guard; i18n 695/2/0; version 0.3.1); cargo test 166 lib + 9 integration + 1 VFS pass / 4 ignored; cargo check --features nexus Finished.
+
+Review fixes: the memory guard skips the local-only STATE assertions in a fresh checkout (verified 5 pass / 2 skipped with STATE moved away) and rejects decision prose in STATE; decision-11 records Backlog drafts, decision-1/5 qualify the TASK-1 work, decision-7 records Stop as a kill, and contexts carry the original decision dates; s2mm-task drops the TASK-26 future tense; BEHAVIOR records the Stop limitation and points rationale to decisions; README documents the work source; STATE is trimmed to a snapshot; .local/ENVIRONMENT no longer lists /worklog. AC #4 is exercised as a task-to-system link: a memory-only change has no scanned component.
 <!-- SECTION:NOTES:END -->

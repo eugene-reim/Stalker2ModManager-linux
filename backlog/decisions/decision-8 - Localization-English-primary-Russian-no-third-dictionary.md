@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-03T17:10:44Z'
 id: decision-8
 title: 'Localization: English primary, Russian, no third dictionary'
 date: '2026-12-03T16:53:30Z'
@@ -7,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-German was removed; the user prefers the Russian UI; UI keys must stay complete.
+Decided 2026-11-30. German was removed; the user prefers the Russian UI; UI keys must stay complete.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision
