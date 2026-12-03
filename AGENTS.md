@@ -15,9 +15,10 @@ Tailwind CSS v4 and Rust.
   present (local checkout).
 - `docs/README.md` — document map, reading order and the AI artifact standard:
   tracked vs local files, lifecycle, naming and language policy.
-- `docs/BACKLOG.md` — ordered work, the only list of future work.
+- `backlog/` — the Backlog.md board, the only list of future work
+  (`backlog board`, `backlog task list`).
 - In a fresh public clone `STATE.md` and `WORKLOG.md` do not exist: start from
-  `docs/README.md` and `docs/BACKLOG.md` instead.
+  `docs/README.md` and the `backlog/` board instead.
 - Project commands: use `/start` to bootstrap and `/check`/`/verify` before
   done. The full canonical list is in
   [OpenCode tooling](#opencode-tooling).
@@ -34,8 +35,10 @@ Tracked and canonical:
 - [`docs/README.md`](docs/README.md) — document map, reading order and the AI
   artifact standard: where every AI-facing file lives, tracked vs local, and
   lifecycle;
-- [`docs/BACKLOG.md`](docs/BACKLOG.md) — the only list of future work and
-  priorities.
+- [`backlog/`](backlog/) — the Backlog.md board, the only list of future work
+  and priorities;
+- [`groma/`](groma/) — the groma.md architecture map, the live source of how
+  the code is structured (`groma view <file>`, `groma web`).
 
 The long-term direction is MO2 parity on Linux: staging stays outside the game,
 an overlay resolves priorities, Overwrite captures runtime/tool writes, and
@@ -44,8 +47,18 @@ Do not reintroduce filename/`_P` guessing into core logic.
 
 ## Planning and session lifecycle
 
-- `docs/BACKLOG.md` is the only backlog. `docs/STATE.md` is the
+- The `backlog/` board is the only backlog: **a task exists only in
+  `backlog/`; anything not on the board is not work.** `docs/STATE.md` is the
   current snapshot; `docs/WORKLOG.md` is history.
+- Standing discipline: do not take the next task until the previous one is
+  verified — in the real game for game-affecting changes — and committed.
+  Core before interface.
+- Tasks are created, edited and reordered only by the main session with the
+  user; implementer subagents read tasks and update status/notes as
+  instructed, but never create or rewrite task content.
+- Durable spec and plan content for accepted work lives **inside the
+  Backlog.md task** (embedded, tracked, sanitized). `docs/superpowers/` is
+  pre-task drafting only; the flow is one-directional: draft → task.
 - In Plan mode keep a cumulative checklist. Classify each follow-up as
   clarification, replan or new task, and show retained/changed/added/removed
   items. A task is removed only when the user explicitly asks.
@@ -54,8 +67,13 @@ Do not reintroduce filename/`_P` guessing into core logic.
   are not canonical project memory.
 - One major roadmap item or PR per session. Material scope changes end with
   `/handoff`, a new session and `/start`.
-- `/handoff` updates STATE, BACKLOG status/next step, and WORKLOG when work is
+- `/handoff` updates STATE, marks completed tasks done on the board (status
+  done with a PR reference in the final summary), and WORKLOG when work is
   complete.
+- **Record ≠ authorization.** Recorded decisions — here, in tasks, in the map —
+  are context, not permission. The user may revisit any decision, re-weigh
+  priorities or cancel work at any time; nothing is implemented without
+  their approval regardless of where it is recorded.
 
 ## Language policy
 
@@ -131,7 +149,7 @@ branch.
 - Local commit identity: `eugene-reim <eugene.reim@gmail.com>`.
 - Tracked stable workflow files: `AGENTS.md`, `.opencode/commands/*.md`,
   `.opencode/skills/*/SKILL.md`, `.opencode/plugins/state-context.js`,
-  `opencode.json`, `docs/README.md` and `docs/BACKLOG.md`.
+  `opencode.json`, `docs/README.md`, `backlog/` and `groma/`.
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`, `docs/superpowers/`,
   `.superpowers/`, `.opencode/tools/`, `scripts/s2mm-cli.sh`,
   `~/.opencode/plan/`, and machine paths or environment notes. Never commit
@@ -194,7 +212,7 @@ Project commands live in `.opencode/commands/`:
 `/start`, `/check`, `/verify`, `/rebuild`, `/rebuild-status`, `/release`,
 `/review`, `/worklog`, `/handoff`, `/audit`, `/mcp-status`.
 
-- `/start` — load STATE, WORKLOG and BACKLOG, then show the next step;
+- `/start` — load STATE, WORKLOG and the `backlog/` board, then show the next step;
 - `/check` — canonical checks: `npm run check`, Rust tests, `cargo check`;
 - `/verify` — the same checks, delegated to `/check` (do not duplicate them);
 - `/rebuild` — background Nexus AppImage rebuild + restart;
@@ -202,7 +220,8 @@ Project commands live in `.opencode/commands/`:
 - `/release` — full public release packages;
 - `/review` — Superpowers code review;
 - `/worklog` — add a dated worklog entry;
-- `/handoff` — close the session: update STATE, BACKLOG and WORKLOG;
+- `/handoff` — close the session: update STATE, mark completed tasks done on
+  the board, and update WORKLOG;
 - `/audit` — `cargo audit` + production `npm audit`;
 - `/mcp-status` — MCP and plugin status.
 
@@ -239,31 +258,34 @@ starts).
 
 ## Architecture map
 
-### Rust (`src-tauri/src`)
+The live architecture map is the groma.md bundle in `groma/` (tracked):
+`groma view <file>` resolves any source file to its component, `groma web`
+renders the map on `http://127.0.0.1:4747`, and the map is curated only
+through the `groma` CLI (see the managed block at the end of this file).
+Scanners: TypeScript, React, Rust.
 
-| Module                                            | Responsibility                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------ |
-| `lib.rs`                                          | Tauri commands, `StateView`, apply/purge hooks, startup wiring     |
-| `model.rs`                                        | Persisted models: `Db`, `ModEntry`, profiles, settings, deployment |
-| `layout.rs`                                       | Staged mod analysis, FOMOD/options, file classification, `resolve` |
-| `plan.rs`                                         | Builds the active plan, conflicts, fingerprints, DLL target names  |
-| `deploy.rs`                                       | Applies the plan, removes stale files, unmanaged detection         |
-| `install.rs`                                      | Archive staging, updates, mod entry creation                       |
-| `persistence.rs`                                  | State loading, recovery and migration                              |
-| `lutris.rs`                                       | Lutris game discovery and YAML DLL-override editing                |
-| `nexus.rs`                                        | Nexus API and Linux `nxm://` handler registration                  |
-| `game.rs`                                         | Game path detection, platform-specific directories                 |
-| `ue4ss.rs`, `tweaks.rs`, `keybinds.rs`, `gvas.rs` | Feature modules                                                    |
+Known attribution limits, stated honestly:
 
-### Frontend (`src`)
+- `src-tauri/src/overlay/vfs.c` is not scanned — the experimental C scanner
+  is deliberately disabled; its Rust wrapper is covered.
+- The cfg-gated wrapper modules (`overlay/vfs.rs`, `ns.rs`, `launch.rs`) are
+  documented in the overlay component overview and the
+  `vfs-shim-and-overlay-host` virtual component: no groma CLI route can
+  attribute files the Rust scanner does not select behind
+  `#[cfg(target_os = "linux")]` (verified: draft-match, accept and combine
+  all refuse).
 
-- `pages/`: `ModsPage`, `ModDetail`, `ConflictsPage`, `SettingsPage`,
-  `KeybindsPage`, `TweaksPage`, `McmPage`, etc.
-- `components/`: shared UI (`ui.tsx`), shell, dialogs, `ModFileTree.tsx`.
-- `locales/en.json`, `locales/ru.json`: UI dictionaries keyed by dotted keys.
-- `types.ts`: frontend mirrors of backend payloads.
-- `api.ts`: Tauri command wrappers.
-- `i18n.ts`: language resolution, `t()`, fallback chain.
+### Design rationale (context, not authorization)
+
+These facts explain why the overlay is built the way it is. They are
+context, not standing decisions: the user may revisit any of them at any
+time (see Record ≠ authorization under Planning).
+
+- FUSE/kernel overlayfs was rejected: replacing `Binaries/Win64` breaks the
+  GOG DLC ownership check (the menu shows the DLC as not purchased). The
+  per-process `LD_PRELOAD` shim is the chosen approach.
+- Per-mod lowerdir stacks do not fit the `mount(2)` one-page limit — hence
+  the single merged farm layer built from the already-resolved plan.
 
 ## Data locations (Linux)
 
@@ -403,8 +425,8 @@ stale; treat it as local context, not as repository documentation.
    - files touched;
    - verification performed;
    - open follow-ups.
-4. Update `docs/STATE.md` (current snapshot) and
-   `docs/BACKLOG.md` (status and next step).
+4. Update `docs/STATE.md` (current snapshot) and mark the completed task done
+   on the `backlog/` board (status done, PR reference in the final summary).
 5. Update this file if conventions, commands or architecture changed.
 6. For app-affecting changes, run `scripts/rebuild-restart-appimage.sh` and
    confirm the AppImage restarted if it was open.

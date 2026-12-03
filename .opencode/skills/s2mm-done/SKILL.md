@@ -65,7 +65,8 @@ changes do not need a rebuild.
   - `.opencode/plugins/state-context.js` — project-local STATE injection;
   - `docs/README.md` — document map and AI workflow standard (artifact map and
     lifecycle);
-  - `docs/BACKLOG.md` — canonical future-work list.
+  - `backlog/` — the Backlog.md board, the only list of future work;
+  - `groma/` — the groma.md architecture map;
 - Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`,
   `docs/superpowers/`, `.superpowers/`,
   `.opencode/tools/`, `scripts/s2mm-cli.sh`, `~/.opencode/plan/` (draft plans
@@ -87,6 +88,7 @@ changes do not need a rebuild.
 ## Documentation
 
 - Add a dated entry at the top of `docs/WORKLOG.md` when work completed.
-- Hand off: update `docs/STATE.md` (snapshot) and `docs/BACKLOG.md`
-  (completed items and next step). Include the `Updated:` timestamp in STATE.
+- Hand off: update `docs/STATE.md` (snapshot) and mark completed tasks done
+  on the `backlog/` board (PR reference in the final summary). Include the
+  `Updated:` timestamp in STATE.
 - Update `AGENTS.md` if conventions, commands or architecture changed.

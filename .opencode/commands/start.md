@@ -2,11 +2,11 @@
 description: Load S2MM state and show the next step
 ---
 
-Read `docs/STATE.md`, the top two entries of `docs/WORKLOG.md` and
-`docs/BACKLOG.md`.
+Read `docs/STATE.md`, the top two entries of `docs/WORKLOG.md` and the
+`backlog/` board (`backlog board` or `backlog task list`).
 
 If `docs/STATE.md` or `docs/WORKLOG.md` is absent (fresh public clone), read
-`docs/README.md` and `docs/BACKLOG.md` instead and
+`docs/README.md` and the `backlog/` board instead and
 continue with the same brief; mark the missing local files as unavailable.
 
 Then print a short brief:
