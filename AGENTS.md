@@ -230,6 +230,13 @@ uses fast `tsc`/`cargo` checks, and those additions have a higher resource or
 system-package cost. `cargo-audit` is installed at
 `~/.cargo/bin/cargo-audit` (not in the default PATH).
 
+Backlog.md (tasks) and groma.md (architecture map) are environment
+prerequisites for the tracked AI workflow (`backlog/`, `groma/`, the
+AGENTS.md instruction blocks): install both with
+`npm i -g backlog.md groma.md`. On this machine the binaries live at
+`~/.npm-global/bin` (user npm prefix, on `PATH` after the next shell
+starts).
+
 ## Architecture map
 
 ### Rust (`src-tauri/src`)
@@ -404,6 +411,7 @@ stale; treat it as local context, not as repository documentation.
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.57.4 -->
+
 <CRITICAL_INSTRUCTION>
 
 ## Backlog.md Workflow
@@ -415,6 +423,7 @@ This project uses Backlog.md for task and project management.
 Use the overview to decide whether to search, read, create, or update Backlog tasks.
 
 Before task lifecycle actions, read the matching detailed guide:
+
 - `backlog instructions task-creation` before creating or splitting tasks
 - `backlog instructions task-execution` before planning, changing status or assignee, adding a plan or implementation notes, or implementing task work
 - `backlog instructions task-finalization` before checking acceptance criteria, writing final summaries, or moving tasks to terminal statuses
@@ -427,6 +436,7 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 <!-- BACKLOG.MD GUIDELINES END -->
 
 <!-- groma:start -->
+
 ## Groma
 
 This project uses Groma. Before you scan, inspect, or curate architecture, or change files for a Backlog task, run `groma agent-instructions` and read the guide it names for that job. When it reports a first scan, ask the user whether they want you to curate the architecture. Do not edit Groma-owned architecture files directly.
