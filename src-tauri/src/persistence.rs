@@ -185,23 +185,6 @@ mod tests {
         std::fs::remove_dir_all(target).unwrap();
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn failed_replacement_ignores_newer_backup_of_older_content() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let dir = temp();
-        let mut db = Db::default();
-        db.settings.launch_args = "old".into();
-        save(&dir, &db).unwrap();
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("state.json")).unwrap();
-        db.settings.launch_args = "new".into();
-        assert!(save(&dir, &db).is_err());
-        drop(locked);
-        let (restored, _) = load(&dir, &dir.join("mods")).unwrap();
-        assert_eq!(restored.settings.launch_args, "new", "a newly copied backup still contains old data");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn failed_primary_write_keeps_current_settings_in_recovery() {
         let dir = temp();

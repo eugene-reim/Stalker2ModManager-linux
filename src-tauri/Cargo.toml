@@ -38,11 +38,6 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "net", "macros", "sync"] }
 uesave = "0.7"
-
-[target.'cfg(windows)'.dependencies]
-winreg = "0.55"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [profile.release]

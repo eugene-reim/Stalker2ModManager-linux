@@ -152,31 +152,23 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
 /// Game root of the last inspected install; on Linux it locates the Proton prefix.
 static GAME_ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
-/// The game's `%LOCALAPPDATA%` – on Windows the real one, on Linux the one inside a
-/// Wine prefix (Lutris/Bottles/Heroic) or the Steam Proton prefix
+/// The game's `%LOCALAPPDATA%` inside a Wine prefix (Lutris/Bottles/Heroic) or the
+/// Steam Proton prefix
 /// (`steamapps/compatdata/1643320/pfx/drive_c/users/steamuser/AppData/Local`).
 pub fn local_appdata() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var("LOCALAPPDATA").ok().map(PathBuf::from)
+    let root = GAME_ROOT.read().ok()?.clone()?;
+    if let Some(local) = wine_local_appdata(&root) {
+        return Some(local);
     }
-    #[cfg(not(windows))]
-    {
-        let root = GAME_ROOT.read().ok()?.clone()?;
-        if let Some(local) = wine_local_appdata(&root) {
-            return Some(local);
-        }
-        let steamapps = root.parent()?.parent()?;
-        let p = steamapps
-            .join("compatdata")
-            .join(STEAM_APP_ID)
-            .join("pfx/drive_c/users/steamuser/AppData/Local");
-        p.is_dir().then_some(p)
-    }
+    let steamapps = root.parent()?.parent()?;
+    let p = steamapps
+        .join("compatdata")
+        .join(STEAM_APP_ID)
+        .join("pfx/drive_c/users/steamuser/AppData/Local");
+    p.is_dir().then_some(p)
 }
 
 /// The Wine prefix containing `root`, if the game lives inside `drive_c`.
-#[cfg(not(windows))]
 fn wine_prefix(root: &Path) -> Option<PathBuf> {
     root.ancestors()
         .find(|p| p.join("drive_c").is_dir())
@@ -184,7 +176,6 @@ fn wine_prefix(root: &Path) -> Option<PathBuf> {
 }
 
 /// `%LOCALAPPDATA%` inside a Wine prefix (Lutris, Bottles, Heroic, manual Wine).
-#[cfg(not(windows))]
 fn wine_local_appdata(root: &Path) -> Option<PathBuf> {
     let users = wine_prefix(root)?.join("drive_c/users");
     let preferred = users.join("steamuser/AppData/Local");
@@ -226,7 +217,6 @@ mod config_tests {
         assert_eq!(config_dir(Platform::GamePass, &settings).unwrap(), custom);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn wine_prefix_locates_local_appdata() {
         let prefix = std::env::temp_dir().join(format!("s2mm-prefix-{}", uuid::Uuid::new_v4()));
@@ -265,10 +255,9 @@ fn vdf_values(text: &str, key: &str) -> Vec<String> {
 pub fn detect_installs() -> Vec<DetectedInstall> {
     let mut found: Vec<DetectedInstall> = Vec::new();
     let mut push = |p: PathBuf, platform: Platform| {
-        let p = if cfg!(windows) { PathBuf::from(p.to_string_lossy().replace('/', "\\")) } else { p };
         if let Some(root) = normalize_root(&p) {
             let s = root.to_string_lossy().into_owned();
-            if !found.iter().any(|f| if cfg!(windows) { f.path.eq_ignore_ascii_case(&s) } else { f.path == s }) {
+            if !found.iter().any(|f| f.path == s) {
                 found.push(DetectedInstall { path: s, platform });
             }
         }
@@ -280,60 +269,9 @@ pub fn detect_installs() -> Vec<DetectedInstall> {
     }
 
     // Lutris (Linux): read the per-game configs instead of starting Lutris.
-    #[cfg(not(windows))]
     for root in crate::lutris::installed_roots() {
         let platform = guess_platform(&root);
         push(root, platform);
-    }
-
-    // Game Pass: <drive>:\XboxGames\S.T.A.L.K.E.R. 2...\Content
-    #[cfg(windows)]
-    for letter in b'C'..=b'Z' {
-        let xbox = PathBuf::from(format!("{}:\\XboxGames", letter as char));
-        if let Ok(rd) = std::fs::read_dir(&xbox) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_lowercase();
-                if name.contains("s.t.a.l.k.e.r. 2") || name.contains("stalker 2") {
-                    push(e.path().join("Content"), Platform::GamePass);
-                }
-            }
-        }
-    }
-
-    // GOG
-    #[cfg(windows)]
-    {
-        use winreg::enums::*;
-        use winreg::RegKey;
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        if let Ok(games) = hklm.open_subkey("SOFTWARE\\WOW6432Node\\GOG.com\\Games") {
-            for name in games.enum_keys().flatten() {
-                if let Ok(k) = games.open_subkey(&name) {
-                    let title: String = k.get_value("gameName").unwrap_or_default();
-                    if title.to_lowercase().contains("s.t.a.l.k.e.r. 2") {
-                        let path: String = k.get_value("path").unwrap_or_default();
-                        push(PathBuf::from(path), Platform::Gog);
-                    }
-                }
-            }
-        }
-    }
-
-    // Epic
-    #[cfg(windows)]
-    if let Ok(rd) = std::fs::read_dir("C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests") {
-        for e in rd.flatten() {
-            if let Ok(text) = std::fs::read_to_string(e.path()) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                    let title = v["DisplayName"].as_str().unwrap_or("").to_lowercase();
-                    if title.contains("s.t.a.l.k.e.r. 2") {
-                        if let Some(loc) = v["InstallLocation"].as_str() {
-                            push(PathBuf::from(loc), Platform::Epic);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     found
@@ -341,19 +279,6 @@ pub fn detect_installs() -> Vec<DetectedInstall> {
 
 fn steam_libraries() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    #[cfg(windows)]
-    {
-        use winreg::enums::*;
-        use winreg::RegKey;
-        if let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam") {
-            if let Ok(p) = k.get_value::<String, _>("SteamPath") {
-                roots.push(PathBuf::from(p.replace('/', "\\")));
-            }
-        }
-    }
-    #[cfg(windows)]
-    roots.push(PathBuf::from("C:\\Program Files (x86)\\Steam"));
-    #[cfg(not(windows))]
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for rel in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"] {
             roots.push(home.join(rel));
@@ -372,26 +297,7 @@ fn steam_libraries() -> Vec<PathBuf> {
 }
 
 /// PIDs of the game's shipping executables. Empty when the game is not running.
-#[cfg(windows)]
-pub fn running_pids() -> Vec<u32> {
-    let Ok(output) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.trim_matches('"').split("\",\"");
-            let image = fields.next()?.to_lowercase();
-            if !SHIPPING_EXES.iter().any(|exe| image == exe.to_lowercase()) {
-                return None;
-            }
-            fields.next()?.parse().ok()
-        })
-        .collect()
-}
-
 /// Under Proton the game shows up as a process whose command line names the exe.
-#[cfg(not(windows))]
 pub fn running_pids() -> Vec<u32> {
     let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
     let mut pids: Vec<u32> = rd
@@ -415,27 +321,15 @@ pub fn is_running() -> bool {
     !running_pids().is_empty()
 }
 
-/// True while a process exists and is not a zombie. Linux reads /proc; Windows
-/// falls back to tasklist.
-#[cfg(not(windows))]
+/// True while a process exists and is not a zombie. Linux reads /proc.
 pub fn process_alive(pid: u32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
     let Some((_, rest)) = stat.rsplit_once(')') else { return false };
     !matches!(rest.split_whitespace().next(), Some("Z") | Some("X"))
 }
 
-#[cfg(windows)]
-pub fn process_alive(pid: u32) -> bool {
-    hidden_command("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
-        .unwrap_or(false)
-}
-
 /// Tool processes are started in their own process group, so the group leader's
 /// PID is also the group id.
-#[cfg(unix)]
 pub fn process_group_alive(pgid: u32) -> bool {
     hidden_command("kill")
         .args(["-0", "--", &format!("-{pgid}")])
@@ -445,27 +339,18 @@ pub fn process_group_alive(pgid: u32) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(unix))]
-pub fn process_group_alive(pid: u32) -> bool {
-    process_alive(pid)
-}
-
-#[cfg(unix)]
 fn signal(args: &[&str]) {
     let _ = hidden_command("kill").args(args).stderr(std::process::Stdio::null()).status();
 }
 
-#[cfg(unix)]
 fn signal_pid(pid: u32, signal_name: &str) {
     signal(&[signal_name, "--", &pid.to_string()]);
 }
 
-#[cfg(unix)]
 fn signal_group(pgid: u32, signal_name: &str) {
     signal(&[signal_name, "--", &format!("-{pgid}")]);
 }
 
-#[cfg(unix)]
 fn descendants(root: u32) -> Vec<u32> {
     use std::collections::HashMap;
     let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -494,7 +379,6 @@ fn descendants(root: u32) -> Vec<u32> {
 }
 
 /// Terminates a process or its process group: SIGTERM first, then SIGKILL.
-#[cfg(unix)]
 pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
     if group {
         if !process_group_alive(pid) {
@@ -559,23 +443,6 @@ pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
     ));
 }
 
-#[cfg(windows)]
-pub fn stop_process_tree(pid: u32, _group: bool) -> Result<()> {
-    if !process_alive(pid) {
-        return Ok(());
-    }
-    let status = hidden_command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
-    if status.map(|status| status.success()).unwrap_or(false) && !process_alive(pid) {
-        Ok(())
-    } else {
-        bail!(tr!(
-            "Process {pid} could not be terminated.",
-            "Процесс {pid} не удалось завершить.",
-            pid = pid
-        ));
-    }
-}
-
 /// Stops every game process found by `running_pids`.
 pub fn stop_running() -> Result<()> {
     let pids = running_pids();
@@ -612,9 +479,6 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
         LaunchMethod::Steam => true,
         LaunchMethod::Direct => false,
         LaunchMethod::Lutris => {
-            if cfg!(windows) {
-                bail!(tr!("Lutris is only available on Linux.", "Lutris доступен только в Linux."));
-            }
             let id = settings.lutris_id.ok_or_else(|| {
                 anyhow!(tr!(
                     "No Lutris game selected. Choose one in Settings under “Launch”.", "Игра Lutris не выбрана. Выберите её в настройках в разделе «Запуск»."
@@ -622,7 +486,9 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
             })?;
             return crate::lutris::launch(id);
         }
-        LaunchMethod::Auto => game.platform == Platform::Steam || !cfg!(windows),
+        // On Linux Auto always opens Steam; a non-Steam install needs an
+        // explicit launch method.
+        LaunchMethod::Auto => true,
     };
     if use_steam {
         let mut url = format!("steam://rungameid/{STEAM_APP_ID}");
@@ -641,7 +507,7 @@ pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;

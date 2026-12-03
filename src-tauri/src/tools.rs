@@ -87,7 +87,6 @@ pub fn split_args(input: &str) -> Vec<String> {
     args
 }
 
-#[cfg(not(windows))]
 fn windows_path(prefix: &Path, path: &Path) -> String {
     let prefix = prefix.canonicalize().unwrap_or_else(|_| prefix.to_path_buf());
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -126,22 +125,10 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
     }
     let ext = extension(&path);
 
-    #[cfg(windows)]
-    {
-        let _ = (game, settings);
-        let mut command = match ext.as_str() {
-            "bat" | "cmd" => {
-                let mut command = Command::new("cmd");
-                command.arg("/C").arg(&path);
-                command
-            }
-            "sh" => bail!(tr!(
-                "Shell scripts are not supported on Windows.",
-                "Shell-скрипты не поддерживаются в Windows."
-            )),
-            _ => Command::new(&path),
-        };
+    if ext == "sh" {
+        let mut command = util::external_command("sh");
         command
+            .arg(&path)
             .args(&args)
             .current_dir(&work_dir)
             .stdin(Stdio::null())
@@ -150,70 +137,50 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
         return spawn(command);
     }
 
-    #[cfg(not(windows))]
-    {
-        if ext == "sh" {
-            let mut command = util::external_command("sh");
-            command
-                .arg(&path)
-                .args(&args)
-                .current_dir(&work_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            return spawn(command);
-        }
-
-        let runtime = lutris::runtime_for_root(&game.root())?;
-        let Some(runtime) = runtime else {
-            if game.platform == Platform::Steam {
-                bail!(tr!(
-                    "Steam Proton tools are not supported yet. Run the tool on Windows or use Lutris.",
-                    "Инструменты Steam Proton пока не поддерживаются. Запустите инструмент в Windows или используйте Lutris."
-                ));
-            }
-            if settings.launch_method == LaunchMethod::Lutris {
-                bail!(tr!(
-                    "The Lutris configuration for this game was not found.",
-                    "Конфигурация Lutris для этой игры не найдена."
-                ));
-            }
+    let runtime = lutris::runtime_for_root(&game.root())?;
+    let Some(runtime) = runtime else {
+        if game.platform == Platform::Steam {
             bail!(tr!(
-                "No Wine prefix was found. Choose “Via Lutris” in Settings or run the tool on Windows.",
-                "Wine-префикс не найден. Выберите «Через Lutris» в настройках или запустите инструмент в Windows."
+                "Steam Proton tools are not supported yet. Use a Lutris Wine prefix.",
+                "Инструменты Steam Proton пока не поддерживаются. Используйте Wine-префикс Lutris."
             ));
-        };
-
-        let mut command = util::external_command(&runtime.wine);
-        command.env("WINEPREFIX", &runtime.prefix);
-        if ext == "exe" {
-            command.arg(&path);
-        } else {
-            command.arg("cmd").arg("/c").arg(windows_path(&runtime.prefix, &path));
         }
-        command
-            .args(&args)
-            .current_dir(&work_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        lutris::sanitize(&mut command);
-        return spawn(command).context(tr!(
-            "Could not start the tool through Wine.",
-            "Не удалось запустить инструмент через Wine."
+        if settings.launch_method == LaunchMethod::Lutris {
+            bail!(tr!(
+                "The Lutris configuration for this game was not found.",
+                "Конфигурация Lutris для этой игры не найдена."
+            ));
+        }
+        bail!(tr!(
+            "No Wine prefix was found. Choose “Via Lutris” in Settings.",
+            "Wine-префикс не найден. Выберите «Через Lutris» в настройках."
         ));
-    }
+    };
 
+    let mut command = util::external_command(&runtime.wine);
+    command.env("WINEPREFIX", &runtime.prefix);
+    if ext == "exe" {
+        command.arg(&path);
+    } else {
+        command.arg("cmd").arg("/c").arg(windows_path(&runtime.prefix, &path));
+    }
+    command
+        .args(&args)
+        .current_dir(&work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    lutris::sanitize(&mut command);
+    spawn(command).context(tr!(
+        "Could not start the tool through Wine.",
+        "Не удалось запустить инструмент через Wine."
+    ))
 }
 
-/// Starts the tool in its own process group on Unix so Stop can terminate the
-/// whole tree. Windows uses taskkill /T instead.
+/// Starts the tool in its own process group so Stop can terminate the whole tree.
 fn spawn(mut command: Command) -> Result<Child> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
     command.spawn().context(tr!(
         "Could not start the tool.",
         "Не удалось запустить инструмент."
@@ -234,7 +201,6 @@ mod tests {
         assert_eq!(split_args(r#""quoted only""#), vec!["quoted only"]);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn converts_paths_to_wine_names() {
         assert_eq!(

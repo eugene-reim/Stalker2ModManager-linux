@@ -96,8 +96,7 @@ records: `decision-7` (VFS) is the entry point; list all with
   marks entries installed when their archive name or Nexus file id matches a
   library mod.
 - External tools are stored in `Db.tools` (`state.json`). They launch with the
-  game's Lutris Wine prefix on Linux; the Windows direct-launch branch is
-  removed by TASK-23. `.exe`, `.bat` and `.cmd` are supported; `.sh` runs
+  game's Lutris Wine prefix. `.exe`, `.bat` and `.cmd` are supported; `.sh` runs
   natively on Linux. Steam Proton tool launching is not implemented yet.
   Arguments are parsed into argv without a shell.
 - Unclassified files can be force-installed through `ModEntry.forced_files`

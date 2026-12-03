@@ -281,7 +281,9 @@ impl Core {
             data_dir: self.paths.data.to_string_lossy().into_owned(),
             library_dir: library.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            is_linux: cfg!(target_os = "linux"),
+            // Linux is the only supported platform; the field stays in the
+            // frontend state contract.
+            is_linux: true,
             dll_conflicts,
             external_tools: self.db.tools.clone(),
             conflict_errors: conflicts.errors.len(),
@@ -634,7 +636,6 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
     let _ = app;
     with_core(&core, move |c| {
         let mut settings = settings;
-        #[cfg(not(windows))]
         let manage_overrides_before = c.db.settings.manage_lutris_overrides;
         // The library is moved by `set_mod_library`, never by a generic settings save.
         settings.library_dir = c.db.settings.library_dir.clone();
@@ -653,7 +654,6 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
             c.nexus_user = None;
         }
         c.db.settings = settings;
-        #[cfg(not(windows))]
         if manage_overrides_before && !c.db.settings.manage_lutris_overrides {
             cleanup_lutris_overrides(c);
         }
@@ -686,7 +686,6 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
                 Some(kind) => {
                     let (session, plan) = begin_overlay_run(c, &g, &staging)?;
                     let _ = kind;
-                    #[cfg(target_os = "linux")]
                     {
                         let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
                             anyhow!(tr!(
@@ -697,8 +696,6 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
                         let spec = direct_spec(&c.paths.data, &session, &runtime, &g, &plan)?;
                         overlay::ns::spawn(&spec)?;
                     }
-                    #[cfg(not(target_os = "linux"))]
-                    bail!("overlay mode is only supported on Linux");
                     true
                 }
                 None => false,
@@ -741,13 +738,11 @@ enum LaunchKind {
 /// The `proton` script is checked here, before anything is purged: a plain Wine
 /// runner must fall back to deployment instead of failing after the previous
 /// deployment has already been removed.
-#[cfg(target_os = "linux")]
 fn proton_runner_ready(runner: Option<&Path>, prefix: &Path) -> bool {
     runner.is_some_and(lutris::proton_script_ready) && prefix.is_dir()
 }
 
 /// Decides whether a Run uses the overlay or falls back to deployment.
-#[cfg(target_os = "linux")]
 fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
         return Ok(None);
@@ -776,13 +771,7 @@ fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
     Ok(None)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn overlay_ready(_c: &mut Core, _game: &GameInfo) -> Result<Option<LaunchKind>> {
-    Ok(None)
-}
-
 /// Directory of the executable Lutris starts, relative to the game root.
-#[cfg(target_os = "linux")]
 fn overlay_exe_dir(game: &GameInfo) -> Option<String> {
     let runtime = lutris::runtime_for_root(&game.root()).ok().flatten();
     let exe = runtime
@@ -796,7 +785,6 @@ fn overlay_exe_dir(game: &GameInfo) -> Option<String> {
 
 /// Builds the session (layers, Overwrite as upper, empty mounts) and a fresh
 /// per-run work directory. The real game folder is never modified.
-#[cfg(target_os = "linux")]
 fn new_overlay_session(
     c: &Core,
     game: &GameInfo,
@@ -821,7 +809,6 @@ fn new_overlay_session(
 
 /// Prepares the farm, session and run lock for an overlay run. The real game
 /// folder is never modified; any leftover deployment from mode C is purged.
-#[cfg(target_os = "linux")]
 fn begin_overlay_run(
     c: &mut Core,
     game: &GameInfo,
@@ -854,18 +841,7 @@ fn begin_overlay_run(
     attempt
 }
 
-#[cfg(not(target_os = "linux"))]
-fn begin_overlay_run(
-    _c: &mut Core,
-    _game: &GameInfo,
-    _staging: &staging::state::Staging,
-    _lutris_launch: bool,
-) -> Result<(overlay::session::OverlaySession, plan::Plan)> {
-    bail!("overlay mode is only supported on Linux");
-}
-
 /// Environment for a direct Proton launch, mirroring what Lutris sets.
-#[cfg(target_os = "linux")]
 fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in overrides {
@@ -881,7 +857,6 @@ fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
         .join(";")
 }
 
-#[cfg(target_os = "linux")]
 fn direct_spec(
     data: &Path,
     session: &overlay::session::OverlaySession,
@@ -2149,7 +2124,6 @@ fn capture_changed_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
     Ok(adopted)
 }
 
-#[cfg(not(windows))]
 fn lutris_desired_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
     let prefix = format!("{}/", game.binaries_dir);
     let mut desired = BTreeMap::new();
@@ -2174,7 +2148,6 @@ fn lutris_desired_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<Stri
     desired
 }
 
-#[cfg(not(windows))]
 fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
     if !c.db.settings.manage_lutris_overrides || c.db.settings.launch_method != LaunchMethod::Lutris {
         return;
@@ -2206,7 +2179,6 @@ fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
     }
 }
 
-#[cfg(not(windows))]
 fn cleanup_lutris_overrides(c: &mut Core) {
     let state = c.paths.data.join("lutris-overrides.json");
     if let Err(e) = crate::lutris::cleanup_overrides(&state) {
@@ -2270,7 +2242,6 @@ fn apply_impl(c: &mut Core) -> Result<ApplyOutcome> {
     staging.record_deployment(Path::new(&g.path), &plan, &r.deployment)?;
     c.deployment = r.deployment;
     write_json(&c.paths.deployment, &c.deployment)?;
-    #[cfg(not(windows))]
     sync_lutris_overrides(c, &g, &plan);
     Ok(ApplyOutcome { state: c.state_view(), placed: r.placed, removed: r.removed, kept: r.kept, generated })
 }
@@ -2347,7 +2318,6 @@ async fn purge(core: State<'_, AppCore>) -> Res<StateView> {
         deploy::purge(&g, &c.deployment)?;
         c.deployment = Deployment::default();
         write_json(&c.paths.deployment, &c.deployment)?;
-        #[cfg(not(windows))]
         cleanup_lutris_overrides(c);
         Ok(c.state_view())
     })
@@ -2372,7 +2342,6 @@ async fn restore_vanilla(core: State<'_, AppCore>, options: vanilla::VanillaOpti
         write_json(&c.paths.deployment, &c.deployment)?;
         c.db.active_profile = model::VANILLA_ID.into();
         c.db.settings.first_run_done = true;
-        #[cfg(not(windows))]
         cleanup_lutris_overrides(c);
         c.save()?;
         Ok(VanillaOutcome { state: c.state_view(), report })
@@ -3570,7 +3539,6 @@ pub fn run_cli() -> Result<()> {
             let result = deploy::apply(&g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
             core.deployment = result.deployment;
             write_json(&core.paths.deployment, &core.deployment)?;
-            #[cfg(not(windows))]
             sync_lutris_overrides(&mut core, &g, &plan);
             println!(
                 "applied: {} placed, {} removed, {} kept{}",
@@ -3822,7 +3790,6 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown mod command: {sub}"),
             }
         }
-        #[cfg(not(windows))]
         "profile" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("show");
             match sub {
@@ -3891,8 +3858,6 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown profile command: {sub}"),
             }
         }
-        #[cfg(windows)]
-        "profile" => bail!("profiles are only supported on Linux"),
         "overlay" => {
             let game = core.require_game()?;
             let library = core.mods_dir();
@@ -3919,9 +3884,6 @@ pub fn run_cli() -> Result<()> {
                     if argv.is_empty() {
                         bail!("usage: s2mm overlay run -- <command> [args...]");
                     }
-                    #[cfg(not(target_os = "linux"))]
-                    bail!("overlay is only supported on Linux");
-                    #[cfg(target_os = "linux")]
                     {
                         std::fs::create_dir_all(&core.paths.overwrite)?;
                         overlay::reap_work(&core.paths.data, None);
@@ -3948,9 +3910,6 @@ pub fn run_cli() -> Result<()> {
                 "launch" => {
                     // Builds the same direct Proton spec the app uses for a Run.
                     let dry_run = args.iter().any(|arg| arg == "--dry-run");
-                    #[cfg(not(target_os = "linux"))]
-                    bail!("overlay launch is only supported on Linux");
-                    #[cfg(target_os = "linux")]
                     {
                         let runtime = lutris::runtime_for_root(&game.root())?
                             .ok_or_else(|| anyhow!("no Lutris runtime for this game"))?;
@@ -4020,7 +3979,6 @@ pub fn run_cli() -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(target_os = "linux")]
     if std::env::args().nth(1).as_deref() == Some("overlay-session-exec") {
         if let Err(error) = overlay::launch::exec_session() {
             eprintln!("overlay session exec: {error:#}");
@@ -4028,7 +3986,6 @@ pub fn run() {
         }
         return;
     }
-    #[cfg(target_os = "linux")]
     if overlay::ns::is_exec_invocation() {
         if let Err(error) = overlay::ns::exec_from_env() {
             eprintln!("overlay exec: {error:#}");
@@ -4248,7 +4205,6 @@ pub fn run() {
 mod library_tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn dll_overrides_are_grouped_by_value() {
         let overrides = BTreeMap::from([
@@ -4263,7 +4219,6 @@ mod library_tests {
         assert!(!text.contains("ignored"), "{text}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn overlay_needs_a_proton_script_and_a_prefix() {
         let dir = std::env::temp_dir().join(format!("s2mm-proton-ready-{}", std::process::id()));

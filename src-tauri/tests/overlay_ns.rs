@@ -4,8 +4,6 @@
 //! in a fresh single-threaded process, exactly like in the application. Hosts
 //! with unprivileged user namespaces disabled skip instead of failing.
 
-#![cfg(target_os = "linux")]
-
 use stalker2mm_lib::overlay::ns;
 use stalker2mm_lib::overlay::{make_work, ExecSpec};
 use std::fs;

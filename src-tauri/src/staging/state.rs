@@ -1545,7 +1545,6 @@ mod tests {
         assert!(value.get("toolId").is_some());
     }
 
-    #[cfg(unix)]
     #[test]
     fn ensure_run_stopped_detects_an_alive_tool_group() {
         use std::os::unix::process::CommandExt;

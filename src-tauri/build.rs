@@ -1,10 +1,8 @@
 fn main() {
     tauri_build::build();
-    #[cfg(target_os = "linux")]
     build_vfs();
 }
 
-#[cfg(target_os = "linux")]
 fn build_vfs() {
     use std::path::PathBuf;
     use std::process::Command;
