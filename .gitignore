@@ -22,6 +22,5 @@ release/SHA256SUMS.txt
 .superpowers/
 .opencode/tools/
 docs/STATE.md
-docs/WORKLOG.md
 docs/superpowers/
 scripts/s2mm-cli.sh

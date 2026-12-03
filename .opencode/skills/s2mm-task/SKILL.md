@@ -18,15 +18,15 @@ step, this skill wins. The table is written against Superpowers v7.0.2
 
 ## Superpowers compatibility
 
-| Skill                                             | Its default                                                              | In S2MM                                                                                                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed                       | design goes into the task description and `--plan`; `docs/superpowers/` is local pre-task drafting until TASK-26 moves it to Backlog drafts |
-| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents          |
-| `using-superpowers`                               | asks for a todo per checklist item                                       | the Backlog task plan and its checklist are the tracking surface; no parallel markdown plan                                                 |
-| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree                              | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                       |
-| `requesting-code-review`                          | ends with its own Assessment (the skill example says “Ready to proceed”) | `/review` owns the three `Ready to merge:` verdicts; the Assessment is advisory                                                             |
-| `finishing-a-development-branch`                  | offers a local merge and branch deletion                                 | only PR + review + squash merge; never merge locally or push to `main`                                                                      |
-| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                               | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                         |
+| Skill                                             | Its default                                                              | In S2MM                                                                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed                       | design goes into the task description and `--plan`; new pre-task drafting uses `backlog draft` then `promote`, and `docs/superpowers/` is history |
+| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents                |
+| `using-superpowers`                               | asks for a todo per checklist item                                       | the Backlog task plan and its checklist are the tracking surface; no parallel markdown plan                                                       |
+| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree                              | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                             |
+| `requesting-code-review`                          | ends with its own Assessment (the skill example says “Ready to proceed”) | `/review` owns the three `Ready to merge:` verdicts; the Assessment is advisory                                                                   |
+| `finishing-a-development-branch`                  | offers a local merge and branch deletion                                 | only PR + review + squash merge; never merge locally or push to `main`                                                                            |
+| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                               | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                               |
 
 ## Lifecycle
 
@@ -52,33 +52,52 @@ repo-relative path>` for planned scope. After each file change, record every
 7. **Finalize.** Read `backlog instructions task-finalization`. Check only
    proven items with `--check-ac <n>` and `--check-dod <n>`, write
    `--final-summary`, run `backlog doctor`, then move to Done.
-8. **Hand off.** `/handoff` updates STATE and WORKLOG; do not create follow-up
-   tasks without user approval.
+8. **Hand off.** `/handoff` updates STATE; there is no second chronology. Do not
+   create follow-up tasks without user approval.
+
+## Memory surfaces
+
+- **Decisions.** A durable product, architecture or workflow decision becomes a
+  record: `backlog decision create "Title" -s accepted --context "..." --decision
+"..." --consequences "..." --alternatives "..."`. Reference the ID
+  (`decision-N`) from STATE and from tasks. Change one with `backlog decision
+edit`; replace it with `--superseded-by decision-N`.
+- **Drafts.** New pre-task work starts as `backlog draft create`, is refined
+  with `draft edit`, and becomes a task with `draft promote`. Do not create
+  `docs/superpowers` files; that directory is history only.
+- **STATE.** `docs/STATE.md` is the only local snapshot: branch, active work,
+  decision IDs, current verification and next step. It is not a chronology.
+- **WORKLOG is retired.** Do not write it; history lives in PRs, task final
+  summaries and decision records.
 
 ## Command reference
 
-| Need           | Command                                                             |
-| -------------- | ------------------------------------------------------------------- |
-| Find work      | `backlog search "query" --plain`                                    |
-| Unblocked work | `backlog task list --ready --sort priority --plain`                 |
-| Read a task    | `backlog task view TASK-123 --plain`                                |
-| Activate       | `backlog task edit TASK-123 -s "In Progress"`                       |
-| Plan of record | `backlog task edit TASK-123 --plan "..."`                           |
-| Progress       | `backlog task edit TASK-123 --append-notes "..."`                   |
-| Discussion     | `backlog task edit TASK-123 --comment "..." --comment-author @name` |
-| Links          | `backlog task edit TASK-123 --add-ref <id>`                         |
-| Changed files  | `backlog task edit TASK-123 --modified-file <path>` (repeat all)    |
-| Prove criteria | `backlog task edit TASK-123 --check-ac 1 --check-dod 1`             |
-| Summary        | `backlog task edit TASK-123 --final-summary "..."`                  |
-| Health         | `backlog doctor`                                                    |
-| Machine output | `backlog task list --json` / `backlog task view TASK-123 --json`    |
+| Need           | Command                                                              |
+| -------------- | -------------------------------------------------------------------- |
+| Find work      | `backlog search "query" --plain`                                     |
+| Unblocked work | `backlog task list --ready --sort priority --plain`                  |
+| Read a task    | `backlog task view TASK-123 --plain`                                 |
+| Activate       | `backlog task edit TASK-123 -s "In Progress"`                        |
+| Plan of record | `backlog task edit TASK-123 --plan "..."`                            |
+| Progress       | `backlog task edit TASK-123 --append-notes "..."`                    |
+| Discussion     | `backlog task edit TASK-123 --comment "..." --comment-author @name`  |
+| Links          | `backlog task edit TASK-123 --add-ref <id>`                          |
+| Changed files  | `backlog task edit TASK-123 --modified-file <path>` (repeat all)     |
+| Prove criteria | `backlog task edit TASK-123 --check-ac 1 --check-dod 1`              |
+| Summary        | `backlog task edit TASK-123 --final-summary "..."`                   |
+| Decisions      | `backlog decision create "Title" -s accepted --context "..."`        |
+| Read decisions | `backlog decision list --plain` / `decision view decision-1 --plain` |
+| Drafts         | `backlog draft create "Title"` / `backlog draft promote TASK-123`    |
+| Health         | `backlog doctor`                                                     |
+| Machine output | `backlog task list --json` / `backlog task view TASK-123 --json`     |
 
 ## Groma links
 
 For architecture-affecting work, follow `groma agent-instructions backlog`.
 Record planned element IDs or exact source files with `--add-ref`, and actual
 changed files with `--modified-file`; `groma view <file>` resolves a file to its
-component. A file only links once the map records its owner.
+component. A file only links once the map records its owner. The map reads the
+board through the bundled Backlog.md work source.
 
 ## Completion gate
 
@@ -96,6 +115,6 @@ component. A file only links once the map records its owner.
 - Marking Done with unchecked acceptance criteria or DoD.
 - Keeping the plan only in the conversation or in a second markdown file.
 - Editing `backlog/` or `groma/` markdown by hand instead of the CLI.
-- Merging locally, pushing to `main`, or treating “Assessment: Ready to proceed”
-  as the merge verdict.
+- Merging locally, pushing to `main`, or treating the review skill's own
+  Assessment wording as the merge verdict.
 - Creating or rewriting tasks from a subagent.
