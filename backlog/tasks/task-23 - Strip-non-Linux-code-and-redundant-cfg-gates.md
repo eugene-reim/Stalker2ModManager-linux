@@ -4,7 +4,7 @@ title: Strip non-Linux code and redundant cfg gates
 status: In Progress
 assignee: []
 created_date: '2026-12-03T14:32:19Z'
-updated_date: '2026-12-03T17:30:19Z'
+updated_date: '2026-12-03T17:41:06Z'
 labels: []
 dependencies: []
 references:
@@ -22,6 +22,29 @@ references:
   - scripts/platform-surface.test.mjs
   - docs/BEHAVIOR.md
   - AGENTS.md
+modified_files:
+  - AGENTS.md
+  - docs/BEHAVIOR.md
+  - scripts/platform-surface.test.mjs
+  - src-tauri/Cargo.lock
+  - src-tauri/Cargo.toml
+  - src-tauri/build.rs
+  - src-tauri/src/game.rs
+  - src-tauri/src/lib.rs
+  - src-tauri/src/lutris.rs
+  - src-tauri/src/main.rs
+  - src-tauri/src/nexus.rs
+  - src-tauri/src/overlay.rs
+  - src-tauri/src/overlay/launch.rs
+  - src-tauri/src/persistence.rs
+  - src-tauri/src/staging/state.rs
+  - src-tauri/src/tools.rs
+  - src-tauri/src/util.rs
+  - src-tauri/tests/overlay_ns.rs
+  - src-tauri/tests/overlay_vfs.rs
+  - groma/groups/tauri-backend-overlay-vfs.md
+  - >-
+    groma/systems/stalker-2-mod-manager/containers/tauri-backend/components/overlay.md
 priority: high
 type: chore
 ordinal: 500
@@ -62,3 +85,9 @@ The 2026-11-30 decision "Windows is out of scope" was implemented for packaging 
 7. Verify: npm run check, cargo test --locked, cargo check --locked --features nexus; quote result lines.
 8. Backlog bookkeeping, PR chore/task-23-strip-non-linux-code, review gate, squash merge, AppImage rebuild, handoff.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Removed the dead Windows/macOS backend and every platform cfg gate: game detection/process control, winreg protocol handler, Lutris and tools bodies, overlay/CLI Linux fallbacks, build.rs, windows_subsystem, winreg dependency; libc moved to [dependencies]. Added scripts/platform-surface.test.mjs (3 tests) so no OS selector or [target.] section can return. groma: scan created vfs/ns/overlay-launch, combined them into overlay, removed the vfs-shim-and-overlay-host virtual component; a rescan reports created 0 and groma view resolves vfs.rs, ns.rs and launch.rs to overlay. Verification so far: cargo test --locked 166 lib + 9 integration + 1 VFS pass / 4 ignored, exit 0; cargo check --locked --features nexus Finished, exit 0; npm run check exit 0 (29 node tests; i18n 695 keys / 2 locales / 0 unused; version 0.3.1); guard grep for platform cfg in src-tauri/src, build.rs and tests returns no matches.
+<!-- SECTION:NOTES:END -->
