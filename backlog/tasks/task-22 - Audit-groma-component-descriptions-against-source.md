@@ -4,7 +4,7 @@ title: Audit groma component descriptions against source
 status: In Progress
 assignee: []
 created_date: '2026-12-03T11:30:52Z'
-updated_date: '2026-12-03T19:39:19Z'
+updated_date: '2026-12-03T19:49:08Z'
 labels: []
 dependencies: []
 modified_files:
@@ -97,4 +97,6 @@ Audited all 69 map documents (65 C4 elements: 58 components, 2 containers, 4 sys
 Corrected 26 descriptions/overviews in 27 documents. Main corrections: lutris (non-existent button import + TASK-1 removal claim -> CLI import and the current YAML write), autosort (UE4SS-only + 0.6.0 removal -> every profile mod, current behavior), system and game external (overlay described as unconditional -> overlay vs deployment and Steam paths), pak (classification -> pak/utoc index readers), session (env field did not exist), tweaks (presets -> Engine.ini edits), settings/shell (profile import, tools and language live on other components), i18n (no key fallback tier), vanilladialog (backup -> restore-to-vanilla).
 Future-intent wording removed from the map (TASK-1 Lutris override write, TASK-15/0.6.0 autosort removal); the owning tasks already carry that scope (TASK-1 AC#5, TASK-15 AC#1).
 Observed but not changed: select.md and ui.md omit some scanner-derived relationship rows; that is relationship structure, outside this description audit.
+
+Review verdict With fixes: fixed the Important finding (game external now qualifies the Lutris VFS path by overlay mode), plus two precision minors (system overview: merged farm only in overlay mode and deployment places hardlinks or copies; Lutris YAML write qualified by manage_lutris_overrides). Deferred: docs/BEHAVIOR.md:41 still lists a third i18n fallback tier (key) that i18n.ts does not implement; pre-existing and outside this map-only PR, needs a user-approved follow-up task.
 <!-- SECTION:NOTES:END -->

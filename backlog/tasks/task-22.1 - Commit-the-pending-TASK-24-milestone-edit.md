@@ -4,7 +4,7 @@ title: Commit the pending TASK-24 milestone edit
 status: In Progress
 assignee: []
 created_date: '2026-12-03T18:14:07Z'
-updated_date: '2026-12-03T19:39:19Z'
+updated_date: '2026-12-03T19:49:09Z'
 labels: []
 dependencies: []
 references:
@@ -29,7 +29,7 @@ PR #51 (TASK-23) left one board edit uncommitted in the working tree: TASK-24 ga
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The TASK-24 'milestone: m-0' edit is committed in this task's PR and no longer sits uncommitted in the working tree
+- [x] #1 The TASK-24 'milestone: m-0' edit is committed in this task's PR and no longer sits uncommitted in the working tree
 - [x] #2 backlog doctor reports no issues and the TASK-24 record still parses after the commit
 <!-- AC:END -->
 
@@ -52,4 +52,8 @@ PR #51 (TASK-23) left one board edit uncommitted in the working tree: TASK-24 ga
 
 <!-- SECTION:NOTES:BEGIN -->
 Committed the pending TASK-24 milestone edit unchanged as 05a6488. backlog doctor: no duplicate IDs, self-referential dependencies, or dependency cycles found. TASK-24 parses with Milestone: m-0.
+
+PR #52 contains commit 05a6488 with the TASK-24 milestone edit unchanged; no longer uncommitted.
+
+Committed the checked acceptance record in the follow-up commit on this branch.
 <!-- SECTION:NOTES:END -->
