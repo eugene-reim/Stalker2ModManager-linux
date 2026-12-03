@@ -3,15 +3,7 @@
     {
       "id": "react",
       "source": "@groma/scanner-react@0.2.7",
-      "include": [
-        "**/*.ts",
-        "**/*.tsx",
-        "**/tsconfig*.json",
-        "**/package.json",
-        "**/*.html",
-        "**/project.json",
-        "**/nx.json"
-      ],
+      "include": ["**/*.ts", "**/*.tsx", "**/tsconfig*.json", "**/package.json", "**/*.html", "**/project.json", "**/nx.json"],
       "exclude": [
         "*.test.ts",
         "*.test.tsx",
@@ -29,16 +21,8 @@
     {
       "id": "rust",
       "source": "@groma/scanner-rust@0.2.5",
-      "include": [
-        "**/*.rs",
-        "**/Cargo.toml"
-      ],
-      "exclude": [
-        "target/",
-        "vendor/",
-        "/src-tauri/src/e2e_tests.rs",
-        "/src-tauri/build.rs"
-      ]
+      "include": ["**/*.rs", "**/Cargo.toml"],
+      "exclude": ["target/", "vendor/", "/src-tauri/src/e2e_tests.rs", "/src-tauri/build.rs"]
     },
     {
       "id": "typescript",
@@ -68,17 +52,7 @@
       ]
     }
   ],
-  "workSources": [
-    {
-      "id": "backlog",
-      "version": "1.57.4"
-    }
-  ],
-  "exclude": [
-    "/vite.config.ts",
-    "/src/devMock.ts",
-    "/src-tauri/src/e2e_tests.rs",
-    "/src-tauri/build.rs"
-  ],
+  "workSources": [],
+  "exclude": ["/vite.config.ts", "/src/devMock.ts", "/src-tauri/src/e2e_tests.rs", "/src-tauri/build.rs"],
   "webHost": "127.0.0.1"
 }
