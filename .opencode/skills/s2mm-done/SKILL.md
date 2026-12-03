@@ -44,6 +44,13 @@ scripts/rebuild-restart-appimage.sh
 Check `--status` and confirm the app restarted if it was running. Docs-only
 changes do not need a rebuild.
 
+- Do not edit app code that should be part of the running build; wait for
+  `--status` to leave `running`.
+- The worker stops the app and its WebKit processes before the AppImage runtime
+  to avoid a SIGBUS crash from an early unmount; do not bypass it.
+- `--foreground` only when synchronous output is needed; `--no-build` restarts
+  without rebuilding.
+
 ## Overlay / VFS
 
 - `plan_layout`/session behavior unchanged unless intended.
@@ -51,39 +58,6 @@ changes do not need a rebuild.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.
 - Whiteouts and Overwrite writes behave as expected.
 - `cargo test --locked` includes the VFS integration test.
-
-## Git
-
-- Work in a `feat/…`, `fix/…`, `chore/…`, `docs/…` or `release/…` branch.
-- Conventional commit message; PR title is the squash message.
-- Never push to `main`; open a PR and wait for `check` before squash merge.
-- Tracked stable workflow files:
-  - `AGENTS.md` — agent rules, planning protocol, review and merge gate;
-  - `opencode.json` — OpenCode project configuration;
-  - `.opencode/commands/*.md` — project commands;
-  - `.opencode/skills/*/SKILL.md` — project skills, including this one;
-  - `.opencode/plugins/state-context.js` — project-local STATE injection;
-  - `docs/README.md` — document map and AI workflow standard (artifact map and
-    lifecycle);
-  - `backlog/` — the Backlog.md board, the only list of future work;
-  - `groma/` — the groma.md architecture map;
-- Local and ignored: `docs/STATE.md`, `docs/WORKLOG.md`,
-  `docs/superpowers/`, `.superpowers/`,
-  `.opencode/tools/`, `scripts/s2mm-cli.sh`, `~/.opencode/plan/` (draft plans
-  kept across sessions, not project memory), and machine paths or environment
-  notes. Never commit machine-specific state.
-
-## Review and merge gate
-
-- Never merge a PR without `requesting-code-review` on the exact `base..head`
-  range, and quote the verdict in the PR or WORKLOG.
-- Only `Ready to merge: Yes` authorizes a merge. `With fixes` requires a scoped
-  re-review of the fix commit and a new verdict; `No` blocks the merge.
-- Workflow, instruction and documentation changes follow the same gate.
-- Name the line from the verdict you deferred and why. Silent drops are
-  forbidden.
-- A canceled review is not a passing review. Record what remains unchecked.
-- A small, mechanical or docs-only change is not an exemption from the gate.
 
 ## Architecture map (groma)
 
@@ -95,10 +69,9 @@ outside the CLI is forbidden. When a Backlog.md task changes repository
 files, follow `groma agent-instructions backlog` to pin the task to the
 components it touches.
 
-## Documentation
+## Git, review and handoff
 
-- Add a dated entry at the top of `docs/WORKLOG.md` when work completed.
-- Hand off: update `docs/STATE.md` (snapshot) and mark completed tasks done
-  on the `backlog/` board (PR reference in the final summary). Include the
-  `Updated:` timestamp in STATE.
-- Update `AGENTS.md` if conventions, commands or architecture changed.
+The branch, review and merge gate lives in `AGENTS.md`. The artifact map and
+the tracked/local lists live in `docs/README.md`. Close the session with
+`/handoff`, which follows `backlog instructions task-finalization` and checks
+the acceptance criteria and Definition of Done with evidence.

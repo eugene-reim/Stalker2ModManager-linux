@@ -10,14 +10,15 @@ artifact locations, tracked/local status and lifecycle.
 
 ## Canonical entry points
 
-| Path              | Role                                                              | Status  |
-| ----------------- | ----------------------------------------------------------------- | ------- |
-| `AGENTS.md`       | Project rules and gates for every agent                           | Tracked |
-| `backlog/`        | The Backlog.md board: the only list of future work and priorities | Tracked |
-| `groma/`          | The groma.md architecture map                                     | Tracked |
-| `docs/STATE.md`   | Current local snapshot (branch, work, next step)                  | Local   |
-| `docs/WORKLOG.md` | Local chronological history                                       | Local   |
-| `docs/README.md`  | Document map, reading order and this standard                     | Tracked |
+| Path               | Role                                                              | Status  |
+| ------------------ | ----------------------------------------------------------------- | ------- |
+| `AGENTS.md`        | Project rules and gates for every agent                           | Tracked |
+| `backlog/`         | The Backlog.md board: the only list of future work and priorities | Tracked |
+| `groma/`           | The groma.md architecture map                                     | Tracked |
+| `docs/STATE.md`    | Current local snapshot (branch, work, next step)                  | Local   |
+| `docs/WORKLOG.md`  | Local chronological history                                       | Local   |
+| `docs/README.md`   | Document map, reading order and this standard                     | Tracked |
+| `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale             | Tracked |
 
 `STATE` is now, the `backlog/` board is next, `WORKLOG` is history. Start with
 `STATE` when it exists, then the top two `WORKLOG` entries, then the board.
@@ -26,16 +27,17 @@ artifact locations, tracked/local status and lifecycle.
 
 ### Tracked and reviewed in Git
 
-| Path                                 | Purpose                                                |
-| ------------------------------------ | ------------------------------------------------------ |
-| `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate  |
-| `opencode.json`                      | OpenCode project configuration                         |
-| `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review` |
-| `.opencode/skills/*/SKILL.md`        | Project skills, including the definition of done       |
-| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction       |
-| `backlog/`                           | The Backlog.md board: the only future-work list        |
-| `groma/`                             | The groma.md architecture map (C4, OKF Markdown)       |
-| `docs/README.md`                     | AI workflow standard and artifact map                  |
+| Path                                 | Purpose                                                                                        |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate                                          |
+| `opencode.json`                      | OpenCode project configuration                                                                 |
+| `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review`                                         |
+| `.opencode/skills/*/SKILL.md`        | Project skills: `s2mm-task` (task lifecycle), `s2mm-done` (verification), game test, VFS debug |
+| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction                                               |
+| `backlog/`                           | The Backlog.md board: the only future-work list                                                |
+| `groma/`                             | The groma.md architecture map (C4, OKF Markdown)                                               |
+| `docs/README.md`                     | AI workflow standard and artifact map                                                          |
+| `docs/BEHAVIOR.md`                   | Product behavior, data locations and design rationale                                          |
 
 Tracked files are public, sanitized and reviewed through the normal pull
 request gate. They contain no personal absolute paths, process IDs or token
@@ -68,19 +70,22 @@ current priorities, and never commit them.
 3. Specs and plans are **pre-task drafting** in `docs/superpowers/specs/`
    and `docs/superpowers/plans/`. When work becomes a Backlog.md task, its
    durable spec and plan content **embeds into the task** (tracked, public,
-   sanitized); the local draft is then superseded. The flow is
-   one-directional: draft → task. Tasks are created only by the main session
-   with the user; subagents never create tasks.
-4. Implementation follows `test-driven-development` and `executing-plans`.
-   Run `/check` before claiming completion.
-5. Request review with `requesting-code-review` on the exact `base..head`
-   range, then run `/review <base>..<head>`. No file edits during review.
-6. A merge requires `Ready to merge: Yes`. `With fixes` requires a scoped
-   re-review of the fix commit and a new verdict. `No` blocks the merge.
-7. `/handoff` closes the session: update `docs/STATE.md`, mark completed tasks
-   done on the `backlog/` board (PR reference in the final summary), and add a
-   dated `docs/WORKLOG.md` entry when work is complete.
-8. One major roadmap item or pull request per session. A material scope change
+   sanitized) through `backlog task edit <id> --plan`; the local draft is then
+   superseded. The flow is one-directional: draft → task. Tasks are created
+   only by the main session with the user; subagents never create tasks.
+4. Board work follows the `s2mm-task` skill: search, activate, plan, refs and
+   modified files, notes and comments, acceptance criteria and Definition of
+   Done with evidence. Implementation follows `test-driven-development` and
+   `executing-plans`; run `/check` before claiming completion.
+5. Review and merge follow the gate in `AGENTS.md`: request review on the exact
+   `base..head` range with `requesting-code-review`, then run
+   `/review <base>..<head>`. No file edits during review.
+6. `/handoff` closes the session: follow
+   `backlog instructions task-finalization`, check acceptance criteria and
+   Definition of Done with evidence, write the final summary, update
+   `docs/STATE.md` and add a dated `docs/WORKLOG.md` entry when work is
+   complete.
+7. One major roadmap item or pull request per session. A material scope change
    ends with `/handoff`, a new session and `/start`.
 
 ## Language policy
@@ -112,9 +117,4 @@ current priorities, and never commit them.
 
 ## Review rules
 
-- Review the exact `base..head` range; never a summary or a partial diff.
-- Record the reviewer verdict in the pull request or the worklog.
-- Name every deferred finding, the line of the verdict it came from, and why it
-  is deferred. Silent drops are forbidden.
-- A canceled review is not a passing review. Record what remains unchecked.
-- Workflow, instruction and documentation changes follow the same gate as code.
+The review and merge gate lives in `AGENTS.md` and is not restated here.

@@ -3,7 +3,7 @@ description: Run the canonical S2MM verification checks
 ---
 
 Run these commands from the repository root. This file is the single
-verification standard for S2MM; `/verify` reads and delegates to it.
+verification standard for S2MM.
 
 1. `npm run check`
 2. `cargo test --locked --manifest-path src-tauri/Cargo.toml`
