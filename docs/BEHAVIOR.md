@@ -47,17 +47,11 @@ MO2 parity on Linux: staging stays outside the game, an overlay resolves
 priorities, Overwrite captures runtime/tool writes, and generated output is
 attributed by paths/receipts, never by mod-name heuristics.
 
-## Design rationale (context, not authorization)
+## Design rationale
 
-These facts explain why the overlay is built the way it is. They are context,
-not standing decisions: the user may revisit any of them at any time (see
-Record ≠ authorization in `AGENTS.md`).
-
-- FUSE/kernel overlayfs was rejected: replacing `Binaries/Win64` breaks the
-  GOG DLC ownership check (the menu shows the DLC as not purchased). The
-  per-process `LD_PRELOAD` shim is the chosen approach.
-- Per-mod lowerdir stacks do not fit the `mount(2)` one-page limit — hence
-  the single merged farm layer built from the already-resolved plan.
+The durable reasoning for the VFS and the launch path is in the decision
+records: `decision-7` (VFS) is the entry point; list all with
+`backlog decision list --plain`.
 
 ## Current behavior notes
 

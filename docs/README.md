@@ -10,18 +10,18 @@ artifact locations, tracked/local status and lifecycle.
 
 ## Canonical entry points
 
-| Path               | Role                                                              | Status  |
-| ------------------ | ----------------------------------------------------------------- | ------- |
-| `AGENTS.md`        | Project rules and gates for every agent                           | Tracked |
-| `backlog/`         | The Backlog.md board: the only list of future work and priorities | Tracked |
-| `groma/`           | The groma.md architecture map                                     | Tracked |
-| `docs/STATE.md`    | Current local snapshot (branch, work, next step)                  | Local   |
-| `docs/WORKLOG.md`  | Local chronological history                                       | Local   |
-| `docs/README.md`   | Document map, reading order and this standard                     | Tracked |
-| `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale             | Tracked |
+| Path               | Role                                                  | Status  |
+| ------------------ | ----------------------------------------------------- | ------- |
+| `AGENTS.md`        | Project rules and gates for every agent               | Tracked |
+| `backlog/`         | Tasks, decisions and drafts; the only work queue      | Tracked |
+| `groma/`           | The groma.md architecture map                         | Tracked |
+| `docs/STATE.md`    | Current local snapshot (branch, work, next step)      | Local   |
+| `docs/README.md`   | Document map, reading order and this standard         | Tracked |
+| `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale | Tracked |
 
-`STATE` is now, the `backlog/` board is next, `WORKLOG` is history. Start with
-`STATE` when it exists, then the top two `WORKLOG` entries, then the board.
+`STATE` is now, the `backlog/` board is next, and decision records are durable
+history. Start with `STATE` when it exists, then the board, then the decisions
+when the board points at them.
 
 ## Artifact matrix
 
@@ -45,53 +45,53 @@ values. Home-relative tool paths such as `~/.config/opencode/` are allowed.
 
 ### Local and ignored
 
-| Path                      | Purpose                                               |
-| ------------------------- | ----------------------------------------------------- |
-| `docs/STATE.md`           | Current snapshot; machine-specific and short-lived    |
-| `docs/WORKLOG.md`         | Chronological history of completed work               |
-| `docs/superpowers/specs/` | Pre-task drafting of specs (superseded once embedded) |
-| `docs/superpowers/plans/` | Pre-task drafting of plans (superseded once embedded) |
-| `.superpowers/sdd/`       | Subagent task reports and local review evidence       |
-| `.opencode/tools/s2mm`    | Optional local agent helper; may be absent            |
-| `scripts/s2mm-cli.sh`     | Optional local convenience wrapper; may be absent     |
-| `~/.opencode/plan/`       | Draft plans kept across sessions; not project memory  |
+| Path                      | Purpose                                              |
+| ------------------------- | ---------------------------------------------------- |
+| `docs/STATE.md`           | Current snapshot; machine-specific and short-lived   |
+| `docs/superpowers/specs/` | Historical pre-task specs (retired for new work)     |
+| `docs/superpowers/plans/` | Historical pre-task plans (retired for new work)     |
+| `.superpowers/sdd/`       | Subagent task reports and local review evidence      |
+| `.opencode/tools/s2mm`    | Optional local agent helper; may be absent           |
+| `scripts/s2mm-cli.sh`     | Optional local convenience wrapper; may be absent    |
+| `~/.opencode/plan/`       | Draft plans kept across sessions; not project memory |
 
 Local artifacts are not project memory for other checkouts. Never cite them as
 current priorities, and never commit them.
 
 ## Lifecycle
 
-1. `/start` reads the declared state, history and work queue: `docs/STATE.md`
-   when present, the top two `docs/WORKLOG.md` entries, then the `backlog/`
-   board.
+1. `/start` reads the declared state and work queue: `docs/STATE.md` when
+   present, then the `backlog/` board.
 2. In Plan mode keep a cumulative checklist. Classify every follow-up as a
    clarification, a replan or a new task, and show retained, changed, added and
    removed items. A task is removed only when the user explicitly asks.
-3. Specs and plans are **pre-task drafting** in `docs/superpowers/specs/`
-   and `docs/superpowers/plans/`. When work becomes a Backlog.md task, its
-   durable spec and plan content **embeds into the task** (tracked, public,
-   sanitized) through `backlog task edit <id> --plan`; the local draft is then
-   superseded. The flow is one-directional: draft → task. Tasks are created
-   only by the main session with the user; subagents never create tasks.
+3. New pre-task drafting uses `backlog draft create`, `draft edit` and
+   `draft promote`. When work becomes a task, its durable spec and plan content
+   **embeds into the task** (tracked, public, sanitized) through `backlog task
+edit <id> --plan`; the draft is then promoted or archived. The flow is
+   one-directional: draft → task. `docs/superpowers/` is history only. Tasks
+   are created only by the main session with the user; subagents never create
+   tasks.
 4. Board work follows the `s2mm-task` skill: search, activate, plan, refs and
    modified files, notes and comments, acceptance criteria and Definition of
-   Done with evidence. Implementation follows `test-driven-development` and
-   `executing-plans`; run `/check` before claiming completion.
+   Done with evidence. Durable decisions become `backlog decision` records.
+   Implementation follows `test-driven-development` and `executing-plans`; run
+   `/check` before claiming completion.
 5. Review and merge follow the gate in `AGENTS.md`: request review on the exact
    `base..head` range with `requesting-code-review`, then run
    `/review <base>..<head>`. No file edits during review.
 6. `/handoff` closes the session: follow
    `backlog instructions task-finalization`, check acceptance criteria and
-   Definition of Done with evidence, write the final summary, update
-   `docs/STATE.md` and add a dated `docs/WORKLOG.md` entry when work is
-   complete.
+   Definition of Done with evidence, write the final summary and update
+   `docs/STATE.md`. There is no second chronology; history lives in PRs, task
+   summaries and decision records.
 7. One major roadmap item or pull request per session. A material scope change
    ends with `/handoff`, a new session and `/start`.
 
 ## Language policy
 
 - All AI-facing documentation, instructions, skills, commands, plans, backlog
-  entries, STATE entries, WORKLOG entries and commit messages are English.
+  entries, STATE entries and commit messages are English.
 - Quoted localized UI strings are the only exception: Russian button labels,
   game menu text and similar user-facing strings may appear verbatim inside
   English prose.
@@ -101,10 +101,9 @@ current priorities, and never commit them.
 
 ## Naming and archival
 
-- Specs use `YYYY-MM-DD-<topic>-design.md`; plans use
-  `YYYY-MM-DD-<topic>.md` or `YYYY-MM-DD-<topic>-plan.md`. Examples:
-  `2026-12-02-ai-workflow-baseline-design.md` and
-  `2026-12-02-ai-workflow-baseline.md`.
+- Historical specs and plans in `docs/superpowers/` use
+  `YYYY-MM-DD-<topic>-design.md` and `YYYY-MM-DD-<topic>.md`. New pre-task
+  drafting uses `backlog draft` and has no filename convention.
 - Keep one canonical source per plan. A local plan archive is marked historical
   and never treated as current project memory.
 - Completed tasks are marked done on the `backlog/` board with the pull request

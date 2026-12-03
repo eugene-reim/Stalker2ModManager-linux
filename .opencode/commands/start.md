@@ -2,12 +2,12 @@
 description: Load S2MM state and show the next step
 ---
 
-Read `docs/STATE.md`, the top two entries of `docs/WORKLOG.md` and the
-`backlog/` board. Load the `s2mm-task` skill before touching any task.
+Read `docs/STATE.md` and the `backlog/` board; read a decision record when the
+task points at one. Load the `s2mm-task` skill before touching any task.
 
-If `docs/STATE.md` or `docs/WORKLOG.md` is absent (fresh public clone), read
-`docs/README.md` and the `backlog/` board instead and continue with the same
-brief; mark the missing local files as unavailable.
+If `docs/STATE.md` is absent (fresh public clone), read `docs/README.md` and the
+`backlog/` board instead and continue with the same brief; mark the missing
+local file as unavailable.
 
 If `command -v backlog` or `command -v groma` fails, prepend the user npm
 prefix: `export PATH="$HOME/.npm-global/bin:$PATH"`.

@@ -45,12 +45,13 @@ method; this repository supplies the artifacts, locations, verdicts and gates.
 The compatibility table is in `.opencode/skills/s2mm-task/SKILL.md`; when a
 skill and this file disagree, this file wins.
 
-Read in this order: `docs/STATE.md` (current snapshot, local checkout), the top
-two `docs/WORKLOG.md` entries, the board (`backlog task list --ready --sort
-priority --plain`), `docs/README.md` (artifact map), then `docs/BEHAVIOR.md`
-for product behavior. In a fresh public clone `STATE.md` and `WORKLOG.md` do not
-exist: start from `docs/README.md` and the board. Do not ask where the project
-lives; read these files.
+Read in this order: `docs/STATE.md` (current snapshot, local checkout), the
+board (`backlog task list --ready --sort priority --plain`), `docs/README.md`
+(artifact map), then `docs/BEHAVIOR.md` for product behavior. Decisions are
+records: list them with `backlog decision list --plain`, read one with
+`backlog decision view decision-N --plain`. In a fresh public clone `STATE.md`
+does not exist: start from `docs/README.md` and the board. Do not ask where the
+project lives; read these files.
 
 ## Project memory
 
@@ -58,8 +59,7 @@ lives; read these files.
 | ------------------ | -------------------------------------------------------------- |
 | `docs/README.md`   | Artifact map, tracked/local status, lifecycle, language policy |
 | `docs/STATE.md`    | Current snapshot (local)                                       |
-| `docs/WORKLOG.md`  | Chronological history (local)                                  |
-| `backlog/`         | The only list of future work and priorities                    |
+| `backlog/`         | Tasks, decisions and drafts; the only work queue               |
 | `groma/`           | The architecture map (`groma view <file>`, `groma web`)        |
 | `docs/BEHAVIOR.md` | Product behavior, data locations and design rationale          |
 
@@ -77,8 +77,8 @@ in `docs/BEHAVIOR.md`.
 - One major roadmap item or PR per session. A material scope change ends with
   `/handoff`, a new session and `/start`.
 - Durable spec and plan content lives inside the Backlog task (`--plan`,
-  description). `docs/superpowers/` is pre-task drafting only; TASK-26 moves
-  new drafting to Backlog drafts.
+  description). New pre-task drafting uses `backlog draft` then `promote`;
+  `docs/superpowers/` is history only.
 - In Plan mode keep a cumulative checklist; classify each follow-up as a
   clarification, replan or new task and show the retained, changed, added and
   removed items. A task is removed only when the user explicitly asks.
@@ -163,7 +163,7 @@ instead of waiting. Docs-only changes do not need a rebuild.
 ## Tooling
 
 Project commands live in `.opencode/commands/`: `/start`, `/check`, `/rebuild`,
-`/rebuild-status`, `/release`, `/review`, `/worklog`, `/handoff`, `/audit`,
+`/rebuild-status`, `/release`, `/review`, `/handoff`, `/audit`,
 `/mcp-status`; each carries its own instructions. Use `/start` at session start
 and `/handoff` at session end.
 
