@@ -38,7 +38,9 @@ stale; treat it as local context, not as repository documentation.
 - The user prefers the Russian UI. Check Russian translations, not only English.
 - Display typography uses `Barlow Condensed` for Latin and `Roboto Condensed`
   (Cyrillic subset) for Cyrillic headings; body text uses system UI fonts.
-- Fallback order in `src/i18n.ts`: selected language → English → key.
+- Fallback order in `src/i18n.ts`: selected language → English. A missing key
+  cannot reach the UI: `MessageKey` is the `en.json` key union and
+  `npm run i18n:check` enforces en/ru parity, so there is no bare-key tier.
 - Code identifiers, file names, folder names and comments are English.
 
 ## Long-term direction

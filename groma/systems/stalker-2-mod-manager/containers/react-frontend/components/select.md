@@ -13,6 +13,8 @@ groma:
 description: Shared select control
 ---
 
+Shared select control. The Derived relationships list is partial: the React scanner records only some callback-prop usages, so real consumers such as OverwritePage and McmPage are not shown.
+
 ## Derived relationships
 
 | Source | Target | Description | Technology |
