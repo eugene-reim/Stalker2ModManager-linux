@@ -13,6 +13,8 @@ groma:
 description: Shared UI kit components
 ---
 
+Shared UI kit components (Modal, Input, Button and others). The Derived relationships list is partial: the React scanner does not record every callback prop, so real consumers such as KeyCapture, AutosortDialog and OptionsDialog are missing.
+
 ## Derived relationships
 
 | Source | Target | Description | Technology |
