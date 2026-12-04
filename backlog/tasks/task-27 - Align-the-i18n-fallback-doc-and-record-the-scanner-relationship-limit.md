@@ -4,7 +4,7 @@ title: Align the i18n fallback doc and record the scanner relationship limit
 status: In Progress
 assignee: []
 created_date: '2026-12-04T10:19:27Z'
-updated_date: '2026-12-04T10:20:43Z'
+updated_date: '2026-12-04T10:27:25Z'
 labels: []
 dependencies: []
 modified_files:
@@ -54,4 +54,6 @@ Follow-ups from TASK-22, approved by the user. (1) docs/BEHAVIOR.md:41 lists a t
 
 <!-- SECTION:NOTES:BEGIN -->
 BEHAVIOR.md now states selected -> English plus the MessageKey/i18n:check guarantee and drops the key tier; this matches src/i18n.ts:41-43. select.md and ui.md overviews say their derived relationship lists are partial, naming real missing consumers; AGENTS.md known limits records the same scanner limitation. Verification: npm run check exit 0 ('✓ built in 1.71s', 'i18n ok: 695 keys, 2 locales, 0 unused', 30/30 node tests, version 0.3.1 consistent); groma view --plain exit 0; backlog doctor clean; workflow-surface test passes with AGENTS.md at 200 lines (ceiling 200).
+
+Review fixes (verdict Ready to merge: Yes with three non-blocking minors): restored the full `src-tauri/src/overlay/vfs.c` path and used "derived-relationship" wording in AGENTS.md. Quoted evidence for AC4: groma view --plain exit 0; backlog doctor -> "No duplicate IDs, self-referential dependencies, or dependency cycles found."; npm run check exit 0 (30/30 node tests).
 <!-- SECTION:NOTES:END -->

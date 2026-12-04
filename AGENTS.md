@@ -187,11 +187,11 @@ after compaction. LSP, `sccache` and `mold` are off; `cargo-audit` is at
 The map is the tracked groma.md bundle in `groma/`: `groma view <file>` resolves
 a file to its component, `groma web` renders it on `http://127.0.0.1:4747`, and
 it is curated only through the CLI. Scanners: TypeScript, React, Rust. Known
-limits: `overlay/vfs.c` is not scanned (C scanner disabled), so its contract
-lives in the `overlay` component. React relationship rows are partial: some
-plain callback props are skipped, so `select.md` and `ui.md` under-report.
-Overlay host modules are declared unconditionally, so the Rust scanner
-attributes `overlay/vfs.rs`, `ns.rs` and `launch.rs` directly.
+limits: `src-tauri/src/overlay/vfs.c` is not scanned (C scanner off), so its
+contract lives in the `overlay` component. React derived-relationship rows are
+partial: some plain callback props are skipped, so `select.md` and `ui.md`
+under-report. Overlay host modules are declared unconditionally, so the Rust
+scanner attributes `overlay/vfs.rs`, `ns.rs` and `launch.rs` directly.
 
 ## When you finish
 
