@@ -1,10 +1,10 @@
 ---
 id: TASK-27
 title: Align the i18n fallback doc and record the scanner relationship limit
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-04T10:19:27Z'
-updated_date: '2026-12-04T10:27:25Z'
+updated_date: '2026-12-04T10:30:48Z'
 labels: []
 dependencies: []
 modified_files:
@@ -38,7 +38,7 @@ Follow-ups from TASK-22, approved by the user. (1) docs/BEHAVIOR.md:41 lists a t
 - [x] #1 Relevant /check commands pass with quoted result lines
 - [x] #2 Tests added or updated for behavior changes
 - [x] #3 i18n keys exist in en.json and ru.json with identical placeholders
-- [ ] #4 Change merged through the reviewed PR gate
+- [x] #4 Change merged through the reviewed PR gate
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -57,3 +57,9 @@ BEHAVIOR.md now states selected -> English plus the MessageKey/i18n:check guaran
 
 Review fixes (verdict Ready to merge: Yes with three non-blocking minors): restored the full `src-tauri/src/overlay/vfs.c` path and used "derived-relationship" wording in AGENTS.md. Quoted evidence for AC4: groma view --plain exit 0; backlog doctor -> "No duplicate IDs, self-referential dependencies, or dependency cycles found."; npm run check exit 0 (30/30 node tests).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Follow-ups from TASK-22. docs/BEHAVIOR.md now describes the implemented i18n fallback (selected -> English) and the guarantee that unknown keys cannot reach the UI (MessageKey is the en.json key union; i18n:check enforces en/ru parity), removing the never-implemented bare-key tier. select.md and ui.md overviews state that their Derived relationships lists are partial because the React scanner skips some callback props, naming real missing consumers; AGENTS.md known limits records the same within its 200-line test ceiling. Verification: npm run check exit 0 ('built in 1.71s', 'i18n ok: 695 keys, 2 locales, 0 unused', 30/30 node tests, version 0.3.1 consistent across 6 files); groma view --plain exit 0; backlog doctor clean. Review: Ready to merge: Yes with three non-blocking minors, all fixed (full vfs.c path, derived-relationship wording, quoted evidence), scoped re-review Ready to merge: Yes. PR #53.
+<!-- SECTION:FINAL_SUMMARY:END -->
