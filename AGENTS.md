@@ -38,6 +38,9 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 This project uses Groma. Before you scan, inspect, or curate architecture, or change files for a Backlog task, run `groma agent-instructions` and read the guide it names for that job. When it reports a first scan, ask the user whether they want you to curate the architecture. Do not edit Groma-owned architecture files directly.
 <!-- groma:end -->
 
+Project-specific Groma bookkeeping adaptations for delegated
+execution live in the `Groma links` section of `s2mm-task`.
+
 ## Precedence and start order
 
 **Project instructions override plugin skills.** Superpowers supplies the
@@ -73,9 +76,9 @@ in `docs/BEHAVIOR.md`.
 ## Non-negotiables
 
 - The board is the only backlog: a task exists only in `backlog/`; anything not
-  on the board is not work. Tasks are created, edited and reordered only by the
-  main session with the user; implementer subagents read tasks and update
-  status/notes as instructed, never create or rewrite them.
+  on the board is not work. The primary session owns all Backlog mutations
+  and decisions. Subagents receive scoped task context and return evidence;
+  they do not mutate the board.
 - Do not take the next task until the previous one is verified — in the real
   game for game-affecting changes — and committed. Core before interface.
 - One major roadmap item per branch or PR, not per session. Use `/handoff`
@@ -136,9 +139,11 @@ CI runs `check` only; `.deb` and AppImage packages are built by the release
 workflow on `v*` tags or a manual dispatch. Never claim a change is verified
 unless the relevant command ran and its result line is quoted.
 
-After any app-affecting change (frontend, Rust, Tauri config) run
-`scripts/rebuild-restart-appimage.sh`; it is detached, so check `--status`
-instead of waiting. Docs-only changes do not need a rebuild.
+After integrating app-affecting changes (frontend, Rust, Tauri config),
+delegate the AppImage rebuild to `verifier` using `/rebuild`.
+Check `/rebuild-status` before runtime verification.
+Docs-only changes do not need a rebuild. Intermediate worker commits
+do not require an AppImage rebuild.
 
 ## Git, review and delegation
 
@@ -158,11 +163,11 @@ instead of waiting. Docs-only changes do not need a rebuild.
   Workflow, instruction and documentation changes follow the same gate. Name
   every deferred finding and the verdict line it came from; a canceled review
   is not a passing review.
-- Delegation: split only disjoint file sets; keep shared-file integration,
-  installs, builds and final verification in the main session; never let two
-  agents edit one file. Agents work in isolated worktrees, push their branch
-  and open a draft PR; the main session reviews and merges. State the split or
-  why the task is not split before starting.
+- Approved implementation uses the `orchestrator` agent.
+  Role routing and coordination live in `.opencode/agents/orchestrator.md`.
+  Specialists follow their own role instructions and assigned scope.
+- The built-in Build agent is an explicitly selected fallback.
+  All project safety, isolation and quality gates still apply.
 
 ## Tooling
 
@@ -198,7 +203,9 @@ scanner attributes `overlay/vfs.rs`, `ns.rs` and `launch.rs` directly.
 
 ## When you finish
 
-Rebuild the application for app-affecting changes before handoff.
+Rebuild the integrated application before normal handoff when changes
+affect the app. If interrupted by quota, failure or user request,
+record pending rebuilds and verification without claiming completion.
 Run `/handoff` to persist progress before ending a session.
 Finalize tasks only when all completion gates are satisfied.
 Update this file if conventions changed.

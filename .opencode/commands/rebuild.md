@@ -2,6 +2,13 @@
 description: Rebuild the Nexus AppImage in the background
 ---
 
-Start the development AppImage rebuild. It detaches and returns immediately. Report the status and log paths, and do not wait for the build.
+The orchestrator delegates the rebuild to `verifier` with the exact
+integrated revision and repository location.
 
-!`scripts/rebuild-restart-appimage.sh`
+The verifier, or explicitly selected Build fallback, runs:
+
+`scripts/rebuild-restart-appimage.sh`
+
+The script detaches and returns immediately. Report the revision,
+status and log paths. A started build is not a successful build.
+Use `/rebuild-status` to obtain the final result.

@@ -1,5 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "default_agent": "orchestrator",
   "formatter": true,
   "watcher": {
     "ignore": ["dist/**", "src-tauri/target/**", "src-tauri/gen/**", "node_modules/**", ".playwright-mcp/**"]

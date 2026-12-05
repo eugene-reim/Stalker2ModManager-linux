@@ -5,7 +5,9 @@ description: Load S2MM state and show the next step
 Prepare a concise, read-only startup brief.
 
 Read `docs/STATE.md` once if it is not already available
-in context. If absent, use `docs/README.md` and the board.
+in context. Compare its branch and task with live Git and
+Backlog state. Treat a mismatched snapshot as historical.
+If absent or stale, recover from the board and Git.
 
 Follow the Backlog overview requirement in AGENTS.md.
 Use the CLI as the primary Backlog interface.
@@ -19,8 +21,13 @@ Do not read this command file again.
 Do not load implementation skills for this read-only brief.
 Do not read unrelated tasks, decisions or product documentation.
 
-If an active task exists, read its Backlog record when
-needed to determine the exact next action.
+If an active task exists on the current branch, read its
+Backlog record when needed to determine the next action.
+Report pending worker recovery information when relevant.
+
+Only when selecting new work, query a bounded ready-task
+shortlist using:
+`backlog task list --ready --sort priority --max-count 5 --plain`.
 
 Print a short brief:
 
@@ -28,7 +35,7 @@ Print a short brief:
 2. Game and overlay session status.
 3. Active VFS mode and farm/Overwrite state.
 4. Last verified check and its result.
-5. Active task, ready work and blocked task count.
+5. Active task, ready and blocked counts; shortlist only if needed.
 6. Next three steps.
 7. Relevant blockers or gotchas.
 
@@ -43,6 +50,5 @@ Do not edit files or start implementation.
 !`test -f "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/session.json" && echo "overlay session: active" || echo "overlay session: none"`
 !`test -d "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/layers/merged" && echo "farm: present" || echo "farm: absent"`
 !`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "In Progress" --plain || echo "backlog query unavailable"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --ready --sort priority --plain || echo "backlog query unavailable"`
 !`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --count --plain || echo "backlog query unavailable"`
 !`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --ready --count --plain || echo "backlog query unavailable"`
