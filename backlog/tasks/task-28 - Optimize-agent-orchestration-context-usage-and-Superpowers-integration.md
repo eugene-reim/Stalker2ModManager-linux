@@ -1,10 +1,10 @@
 ---
 id: TASK-28
 title: Optimize agent orchestration, context usage and Superpowers integration
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-05T10:09:31Z'
-updated_date: '2026-12-05T13:53:31Z'
+updated_date: '2026-12-05T14:01:56Z'
 labels: []
 dependencies: []
 references:
@@ -57,17 +57,16 @@ Two measured OpenCode sessions demonstrated excessive primary-agent context grow
 - [x] #4 Backlog remains the canonical source of plans, decisions and durable progress.
 - [x] #5 Groma task links and architecture maintenance remain consistent with delegated execution.
 - [x] #6 Workflow rules have a single canonical owner without contradictory instructions.
-- [ ] #7 Compaction and handoff recovery preserve completed packages, pending work and applicable verification evidence.
+- [x] #7 The validated same-parent compaction recovery path with idle workers preserves completed packages, pending work, and applicable verification evidence; the documented handoff procedure identifies the state required for recovery.
 - [x] #8 Workflow documentation and regression tests cover the updated agent architecture.
-- [ ] #9 Required checks pass and the change satisfies the independent PR review gate.
+- [x] #9 Required checks pass and the change satisfies the independent PR review gate.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [x] #1 Relevant /check commands pass with quoted result lines
 - [x] #2 Tests added or updated for behavior changes
-- [ ] #3 i18n keys exist in en.json and ru.json with identical placeholders
-- [ ] #4 Change merged through the reviewed PR gate
+- [x] #3 Change merged through the reviewed PR gate
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -238,4 +237,12 @@ Net package 043ded8..da11a3f integrated locally without merge; exact HEAD da11a3
 Canonical /check passed on integrated da11a3f194ab479e1343867f8af06f01d9fe7cee (verifier report, all three commands exit 0). npm run check: ✓ built in 1.74s; version 0.3.1 is consistent across 6 files. cargo test --locked --manifest-path src-tauri/Cargo.toml: test result: ok. 166 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.01s; other groups 0, 9, 1, 0 passed, all 0 failed. cargo check --locked --features nexus --manifest-path src-tauri/Cargo.toml: Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s. Non-blocking unused-variable warning for path in cargo test. No smoke reruns, PR, release or merge. Positive exact-range package review is not the final PR merge gate; task remains In Progress.
 
 Pre-final-review acceptance audit: AC1 is evidenced at the configured model/role/permission contract level by resolved registrations, workflow regressions and approved net review 043ded8..da11a3f; final live permission behavior was not exercised. AC2 is evidenced by the isolated Implementer deliveries, independent Reviewer reports and integrated Verifier report. AC3 is evidenced by pinned SDD artifact smoke, canonical /check and retained gate coverage. AC4 is evidenced by this task ledger and the Backlog CLI record; AC5 by decision-15, package-boundary modified-file registration and prior Backlog doctor. AC6 is evidenced by workflow ownership consolidation, routing regressions and scoped net review; AC8 was already checked. AC7 remains open for the full recovery criterion: same-parent recovery with idle workers passed (89.5k to 54.5k); recovery with an active worker and fresh-parent handoff were not exercised end-to-end. AC9 remains open pending whole-branch /review. DoD3 is not applicable (no UI/i18n change), DoD4 is unmet (no PR or merge authorized). Safe live /release routing has not been exercised; do not run a real release. Previous decision-15 line 30 blank EOF finding is Backlog CLI-generated formatting only; proposed non-blocking disposition: leave generated file intact, subject to independent review. Previous adapter-only findings are obsolete under the approved instruction-led trust model (not a system sandbox).
+
+User-approved acceptance clarification: role separation is instruction-led, not a technical sandbox. Same-parent compaction with idle workers was validated (89.5k to 54.5k); the fresh-parent/automatic handoff procedure is documented, not exercised end to end. Active-worker recovery, automatic/fresh-parent handoff, final live OpenCode permissions and live Verifier-child /release routing are not verified; practical V2 use is the venue for those checks. No real release was run. Accepted nonblocking findings: Backlog CLI-generated blank EOF line at decision-15:30 and existing Rust unused-variable warning for path. The i18n DoD item is not applicable: workflow-only change, no locale keys changed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+TASK-28 delivered trusted, instruction-led agent orchestration with independent review, required checks, game-file safety, worktree isolation, Backlog/Groma and documented recovery. PR #55 was squash-merged as 6226d1fc9cf7399010738174c615598a161c6889. Independent review of 13155f5..b43c811 on GPT-6.2 Sol High: Ready to merge: Yes. Required GitHub check: pass (2m4s). Canonical /check at da11a3f: all three commands exited 0; npm built in 1.74s and version 0.3.1 was consistent across 6 files, Rust had 176 passed / 0 failed / 4 ignored, and Nexus check finished in 0.18s. Untested live scenarios and accepted findings are documented in the implementation notes.
+<!-- SECTION:FINAL_SUMMARY:END -->
