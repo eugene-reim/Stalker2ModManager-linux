@@ -5,12 +5,23 @@ description: Use before claiming an S2MM change is complete, before a commit or 
 
 # S2MM definition of done
 
-Do not claim done without running the checks and quoting the result lines.
+Do not claim done without applicable verification evidence and exact
+result lines.
+
+## Role boundaries
+
+- Implementers run targeted regression tests before worker commits.
+- Worker commits are intermediate artifacts, not task completion.
+- The verifier runs canonical checks and required runtime verification
+  on the integrated revision.
+- The orchestrator delegates verification and checks the evidence.
+- Build may execute verification directly when explicitly selected.
+- Never repeat valid verification solely because the agent changed.
 
 ## Verification standard
 
 `.opencode/commands/check.md` (`/check`) is the single verification standard:
-read it and run exactly the commands it defines. Do not add, skip or replace a
+follow its routing and execute exactly the commands it defines. Do not add, skip or replace a
 check. Report the exact result lines. If any section below and `check.md`
 differ, `check.md` wins.
 
@@ -35,7 +46,8 @@ typecheck, build, i18n, node tests and the version check.
 
 ## App-affecting changes
 
-Any change to frontend, Rust or Tauri config needs a fresh AppImage:
+Integrated changes to frontend, Rust or Tauri config need a fresh AppImage.
+The verifier executes the rebuild:
 
 ```sh
 scripts/rebuild-restart-appimage.sh

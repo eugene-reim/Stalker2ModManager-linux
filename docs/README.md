@@ -32,6 +32,7 @@ bundled Backlog.md work source (`groma plugin list`).
 | ------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | `AGENTS.md`                          | Agent rules, planning protocol, review and merge gate                                          |
 | `opencode.json`                      | OpenCode project configuration                                                                 |
+| `.opencode/agents/*.md` | Specialized agent roles, models and permissions |
 | `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review`                                         |
 | `.opencode/skills/*/SKILL.md`        | Project skills: `s2mm-task` (task lifecycle), `s2mm-done` (verification), game test, VFS debug |
 | `backlog/`                           | The Backlog.md board: the only future-work list                                                |
@@ -50,7 +51,7 @@ values. Home-relative tool paths such as `~/.config/opencode/` are allowed.
 | `docs/STATE.md`           | Current snapshot; machine-specific and short-lived   |
 | `docs/superpowers/specs/` | Historical pre-task specs (retired for new work)     |
 | `docs/superpowers/plans/` | Historical pre-task plans (retired for new work)     |
-| `.superpowers/sdd/`       | Subagent task reports and local review evidence      |
+| `.superpowers/sdd/` | Temporary SDD briefs, reports and review packages; not canonical memory |
 | `.opencode/tools/s2mm`    | Optional local agent helper; may be absent           |
 | `scripts/s2mm-cli.sh`     | Optional local convenience wrapper; may be absent    |
 | `~/.opencode/plan/`       | Draft plans kept across sessions; not project memory |
@@ -60,33 +61,31 @@ current priorities, and never commit them.
 
 ## Lifecycle
 
-1. `/start` reads the declared state and work queue: `docs/STATE.md` when
-   present, then the `backlog/` board.
-2. In Plan mode keep a cumulative checklist. Classify every follow-up as a
-   clarification, a replan or a new task, and show retained, changed, added and
-   removed items. A task is removed only when the user explicitly asks.
-3. New pre-task drafting uses `backlog draft create`, `draft edit` and
-   `draft promote`. When work becomes a task, its durable spec and plan content
-   **embeds into the task** (tracked, public, sanitized) through `backlog task
-edit <id> --plan`; the draft is then promoted or archived. The flow is
-   one-directional: draft → task. `docs/superpowers/` is history only. Tasks
-   are created only by the main session with the user; subagents never create
-   tasks.
-4. Board work follows the `s2mm-task` skill: search, activate, plan, refs and
-   modified files, notes and comments, acceptance criteria and Definition of
-   Done with evidence. Durable decisions become `backlog decision` records.
-   Implementation follows `test-driven-development` and `executing-plans`; run
-   `/check` before claiming completion.
-5. Review and merge follow the gate in `AGENTS.md`: request review on the exact
-   `base..head` range with `requesting-code-review`, then run
-   `/review <base>..<head>`. No file edits during review.
-6. `/handoff` closes the session: follow
-   `backlog instructions task-finalization`, check acceptance criteria and
-   Definition of Done with evidence, write the final summary and update
-   `docs/STATE.md`. There is no second chronology; history lives in PRs, task
-   summaries and decision records.
-7. One major roadmap item or pull request per session. A material scope change
-   ends with `/handoff`, a new session and `/start`.
+1. `/start` reconciles local STATE with the current branch
+   and Backlog. Load unrelated ready tasks only when selecting
+   new work.
+2. In Plan mode keep a cumulative checklist. Classify every
+   follow-up as a clarification, a replan or a new task.
+   Show retained, changed, added and removed items. Remove
+   an item only with explicit user approval.
+3. New pre-task drafting uses `backlog draft` then `promote`.
+   The task owns its durable specification and approved plan.
+   `docs/superpowers/` is history only. Only the primary session
+   creates tasks with the user.
+4. Follow `s2mm-task` for Backlog lifecycle and compatibility
+   with Superpowers and Groma. Follow AGENTS.md and the agent
+   definitions for role routing. SDD scratch artifacts are
+   temporary projections, not independent plans or ledgers.
+5. The primary session integrates specialist work and records
+   evidence. Review and merge follow the gate in AGENTS.md.
+   `/check` and `/review` define their respective procedures.
+6. `/handoff` preserves durable progress in Backlog and local
+   recovery details in STATE. Pending worker sessions and
+   worktrees must remain recoverable. History lives in PRs,
+   task summaries and decision records.
+7. One major roadmap item per branch or PR. Use fresh sessions
+   at major phase boundaries or material scope changes,
+   preserving progress through `/handoff` and `/start`.
 
 ## Language policy
 

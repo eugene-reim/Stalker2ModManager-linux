@@ -7,6 +7,15 @@ Prepare a compact handoff for a fresh session.
 A handoff does not imply task completion.
 Do not start new work or repeat successful verification.
 
+Collect available specialist reports and reconcile worker status.
+Preserve durable package progress, commit ranges and evidence in
+Backlog. Keep session IDs, absolute worktree paths, pending file
+lists and background operation details in local STATE.
+Do not report pending results as verified.
+
+Do not spawn new specialists during handoff. Preserve unfinished
+work and its exact continuation instructions.
+
 Load the `s2mm-task` skill if its body is not already
 available in context.
 
@@ -41,7 +50,9 @@ available in context.
 5. Update `docs/STATE.md` as a compact current snapshot:
    - current local date and time;
    - branch, HEAD, PR and working tree state;
-   - active task and current phase;
+   - active task, current phase and package;
+   - unfinished worker session IDs, worktrees, pending paths
+     and background operations when present;
    - relevant runtime state and decisions;
    - latest applicable verification evidence;
    - remaining work, blockers and exact next action;

@@ -1,6 +1,6 @@
 ---
 name: S2MM task
-description: Use for any work on a Backlog.md task or the board — search, activate, plan, refs, notes, acceptance criteria and Definition of Done, finalize — and to resolve conflicts between project instructions and Superpowers skills.
+description: Use when planning, activating, executing, updating or finalizing Backlog tasks, or resolving workflow conflicts with Superpowers. Not required for read-only startup or status queries.
 ---
 
 # S2MM task
@@ -18,37 +18,64 @@ step, this skill wins. The table is written against Superpowers v7.0.2
 
 ## Superpowers compatibility
 
-| Skill                                             | Its default                                                              | In S2MM                                                                                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed                       | design goes into the task description and `--plan`; new pre-task drafting uses `backlog draft` then `promote`, and `docs/superpowers/` is history |
-| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; default to `subagent-driven-development` for complex tasks with separable implementation units; use `executing-plans` inline for small or tightly coupled tasks                |
-| `using-superpowers`                               | asks for a todo per checklist item                                       | the Backlog task plan and its checklist are the tracking surface; no parallel markdown plan                                                       |
-| `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree                              | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                             |
-| `requesting-code-review`                          | ends with its own Assessment (the skill example says “Ready to proceed”) | `/review` owns the three `Ready to merge:` verdicts; the Assessment is advisory                                                                   |
-| `finishing-a-development-branch`                  | offers a local merge and branch deletion                                 | only PR + review + squash merge; never merge locally or push to `main`                                                                            |
-| `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                               | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                               |
+Only the project-specific adaptations below override the pinned
+Superpowers workflow. All other applicable skill requirements remain.
+
+| Skill | S2MM adaptation |
+| --- | --- |
+| `brainstorming` | Design belongs in the Backlog task description and plan; new pre-task work uses `backlog draft` then `promote`. |
+| `writing-plans` | Store the approved plan through `backlog task edit <id> --plan`; use `### Task N: Title` headings for SDD packages. |
+| `using-superpowers` | Load applicable skills for the assigned role and current phase. Reuse skill bodies already in context. The Backlog plan owns the checklist; read-only startup does not require implementation skills. |
+| `executing-plans` | Reserved for the explicitly selected Build fallback. |
+| `subagent-driven-development` | Follow the SDD process with the adaptations below. |
+| `requesting-code-review` | Use `/review` for the whole-branch merge gate and its scoped follow-ups. SDD package reviews retain their native review contracts. |
+| `finishing-a-development-branch` | Use the project PR and squash-merge workflow in AGENTS.md. |
+| `using-git-worktrees` | Consent is already given. Prefer native OpenCode worktree tools. Delegate setup and baseline checks. Failed isolation blocks implementation; no silent fallback to the primary checkout. |
+
+### SDD adaptations
+
+- Backlog owns the approved specification, plan and durable
+  progress ledger. Do not maintain a second canonical ledger.
+- Keep ignored `.superpowers/sdd/` scratch artifacts for task
+  briefs, reports and review packages.
+- Materialize only the approved plan into a temporary projection
+  with a stable task-specific filename. Preserve exact requirements
+  and Task headings; exclude Backlog metadata, notes and unrelated
+  post-implementation sections.
+- For existing plans without Task headings, project only the
+  remaining approved work into numbered scratch packages.
+  Preserve requirements and existing evidence. Do not restart
+  planning, reopen completed packages or expand scope merely
+  to satisfy the SDD script format.
+- Run the pinned SDD scripts with `-C` pointing to the primary
+  checkout so all workers share the same artifact workspace.
+  Pass absolute artifact paths and the assigned worker worktree.
+- Replace SDD progress.md ledger operations with Backlog notes,
+  including preflight, resuming, fix rounds and final rulings.
+  Preserve local recovery details in STATE.
+- Pass artifact paths instead of full plans, reports and diffs
+  in dispatch prompts. Preserve exact requirements and values.
+- Preserve preflight, batching, report handling, independent
+  specification and quality review, fix-loop escalation and
+  whole-branch review from the pinned SDD skill.
+- Use the specialist roles defined by the project.
+  Preserve DONE, DONE_WITH_CONCERNS, NEEDS_CONTEXT and BLOCKED.
+- Record package identity, commit range, review status, rulings
+  and applicable evidence in Backlog. Keep machine-specific
+  session IDs and worktree paths in local recovery state.
+- Reconcile durable progress with Git and live worker state
+  before dispatching after compaction.
+- Pending or parked blocking findings cannot authorize merge.
+  The project review gate remains authoritative.
 
 ## Execution strategy
 
-- Prefer subagent-driven-development for complex approved
-  plans with separable implementation units.
-- Use inline execution for small or tightly coupled changes.
-- The primary agent owns orchestration, Backlog updates,
-  integration, final verification and the PR lifecycle.
-- Delegate research to explore agents and implementation
-  to general agents.
-- Give each subagent only the relevant scope, acceptance
-  criteria, files, constraints and required skill names.
-- Subagents must load their required skills, not the
-  entire project history.
-- Use isolated worktrees for implementation subagents.
-  Do not modify overlapping files concurrently.
-- Return concise summaries, changed files, test results
-  and unresolved issues instead of raw tool output.
-- Preserve independent specification and code review.
-- Record progress in Backlog before switching sessions.
-- Do not repeat completed work without evidence that
-  its results are stale or invalid.
+The orchestrator owns delegated execution as defined in
+`.opencode/agents/orchestrator.md`.
+
+This skill governs Backlog lifecycle and project adaptations
+of Superpowers. Board mutations belong to the primary session;
+specialists receive scoped assignments and return evidence.
 
 ## Lifecycle
 
@@ -65,10 +92,8 @@ Backlog and groma may live in the user npm prefix; if `command -v backlog` or
    the project uses assignees).
 4. **Plan before code.** `backlog task edit <id> --plan "<plan>"`; extend with
    `--append-plan`. Do not write a parallel plan file.
-5. **Link before editing.** `backlog task edit <id> --add-ref <element-id or
-repo-relative path>` for planned scope. After each file change, record every
-   changed path with `--modified-file`, preserving the existing entries (the
-   flag replaces the whole list, so pass all of them).
+5. **Link planned and actual work.** Follow the Groma links section
+   below for references, modified files and delegated registration.
 6. **Record progress.** `--append-notes` for what changed and how it was
    verified; `--comment` for review questions. Do not wait until the end.
 7. **Finalize.** Read `backlog instructions task-finalization`. Check only
@@ -115,11 +140,48 @@ edit`; replace it with `--superseded-by decision-N`.
 
 ## Groma links
 
-For architecture-affecting work, follow `groma agent-instructions backlog`.
-Record planned element IDs or exact source files with `--add-ref`, and actual
-changed files with `--modified-file`; `groma view <file>` resolves a file to its
-component. A file only links once the map records its owner. The map reads the
-board through the bundled Backlog.md work source.
+Follow `groma agent-instructions backlog` with the project-specific
+delegation adaptation below.
+
+### Architecture navigation
+
+For architecture research, prefer targeted read-only map navigation:
+
+- `groma view --plain`
+- `groma view <component-id> --plain`
+- `groma view <source-file>`
+
+Use paging to bound large outputs. Pass this guidance to explore
+when relevant. Verify map findings against source code; the map
+may be incomplete or stale. Routine navigation does not require
+a scan or curation cycle.
+
+### Delegated file registration
+
+The primary session is the sole Backlog writer.
+
+- Before dispatch, register planned element IDs or exact source
+  paths using `--add-ref`.
+- Implementers track changed, added, renamed and removed paths
+  in their reports without mutating Backlog.
+- For isolated worker changes, registration at the integrated
+  work-package boundary explicitly replaces Groma's per-file
+  registration timing.
+- After integration and before dispatching the next package,
+  register all changed paths using `--modified-file`.
+- Preserve every existing entry: this flag replaces the full list.
+- Preserve pending file lists during blocked work and handoff.
+- For direct primary-session changes, retain the original
+  per-file registration requirement.
+
+### Structural architecture changes
+
+The primary session owns Groma structural operations and
+immediately records their changed paths, affected IDs and
+replacement IDs before another structural change.
+
+Specialists may propose architecture updates with evidence.
+Do not hand-edit Groma-owned Markdown files.
 
 ## Completion gate
 
