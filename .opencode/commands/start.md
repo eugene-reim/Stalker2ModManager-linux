@@ -36,7 +36,7 @@ Print a short brief:
 2. Game and overlay session status.
 3. Active VFS mode and farm/Overwrite state.
 4. Last verified check and its result.
-5. Active task, ready and blocked counts; shortlist only if needed.
+5. Active task, To Do total, ready and not-ready counts; shortlist only if needed.
 6. Next three steps.
 7. Relevant blockers or gotchas.
 
@@ -51,5 +51,4 @@ Do not edit files or start implementation.
 !`test -f "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/session.json" && echo "overlay session: active" || echo "overlay session: none"`
 !`test -d "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/layers/merged" && echo "farm: present" || echo "farm: absent"`
 !`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "In Progress" --plain || echo "backlog query unavailable"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --count --plain || echo "backlog query unavailable"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --ready --count --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; total=$(backlog task list --status "To Do" --count --plain) && ready=$(backlog task list --status "To Do" --ready --count --plain) && [[ "$total" =~ ^[0-9]+$ && "$ready" =~ ^[0-9]+$ ]] && (( ready <= total )) && printf 'To Do total: %s; ready: %s; not ready: %s\\n' "$total" "$ready" "$((total-ready))" || echo "backlog counts unavailable"`
