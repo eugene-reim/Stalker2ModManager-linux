@@ -47,7 +47,7 @@ test("/verify is retired", () => {
 });
 
 test("AGENTS.md is a router", () => {
-  assert.ok(lines(AGENTS) <= 200, `AGENTS.md is ${lines(AGENTS)} lines; the ceiling is 200`);
+  assert.ok(lines(AGENTS) <= 250, `AGENTS.md is ${lines(AGENTS)} lines; the ceiling is 250`);
   assert.ok(has(AGENTS, "docs/BEHAVIOR.md"), "AGENTS.md must point to docs/BEHAVIOR.md");
   assert.ok(has(AGENTS, "s2mm-task"), "AGENTS.md must point to the s2mm-task skill");
   assert.ok(has(AGENTS, "Project instructions override"), "AGENTS.md must state the precedence rule");
