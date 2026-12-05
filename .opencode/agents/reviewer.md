@@ -13,31 +13,7 @@ permissions:
     resource: "*"
     effect: deny
   - action: shell
-    resource: "git status *"
-    effect: allow
-  - action: shell
-    resource: "git diff *"
-    effect: allow
-  - action: shell
-    resource: "git diff-tree *"
-    effect: allow
-  - action: shell
-    resource: "git branch --contains *"
-    effect: allow
-  - action: shell
-    resource: "od -An -tx1"
-    effect: allow
-  - action: shell
-    resource: "git show *"
-    effect: allow
-  - action: shell
-    resource: "git log *"
-    effect: allow
-  - action: shell
-    resource: "git rev-parse *"
-    effect: allow
-  - action: shell
-    resource: "git merge-base *"
+    resource: "node scripts/reviewer-git.mjs *"
     effect: allow
   - action: shell
     resource: "backlog instructions *"
@@ -69,7 +45,13 @@ You are the independent review specialist.
 - Inspect relevant tests, edge cases and regressions.
 - Follow the review criteria in AGENTS.md and /review.
 - Use native read, grep and glob tools for inspection.
-- Use the shell tool's workdir parameter for Git inspection.
+- Use the shell tool's workdir parameter for Git inspection and invoke
+  `node scripts/reviewer-git.mjs` from a trusted checkout. Supported operations:
+  `head`, `status`, `diff BASE HEAD`, `files BASE HEAD`, `log BASE HEAD`,
+  `commit OID`, `file OID PATH`, `merge-base BASE HEAD`, and `contains OID`.
+  Supply full lowercase commit object IDs, not revision expressions.
+  The adapter trusts its script, Node, Git on PATH, repository-local config
+  and the host environment. It is not an OS sandbox.
 - Prefer small independent shell calls using allowed commands.
   If a compound command is denied, isolate the blocked operation
   instead of abandoning the entire verification.

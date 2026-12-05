@@ -245,7 +245,7 @@ v2Test("V2: read-only startup avoids task lifecycle skills", () => {
 });
 
 
-v2Test("V2: reviewer permits exact-range Git inspection", () => {
+v2Test("V2: reviewer routes Git inspection through the restricted adapter", () => {
   const agent = v2Agent("reviewer");
 
   v2Assert.match(
@@ -253,14 +253,15 @@ v2Test("V2: reviewer permits exact-range Git inspection", () => {
     /action: shell\s+resource: "\*"\s+effect: deny/
   );
 
-  for (const command of [
-    "git diff-tree *",
-    "git branch --contains *",
-    "od -An -tx1",
-  ]) {
-    v2Assert.ok(
-      agent.includes(`resource: "${command}"\n    effect: allow`),
-      command
-    );
-  }
+  v2Assert.match(agent, /resource: "node scripts\/reviewer-git\.mjs \*"\s+effect: allow/);
+  v2Assert.doesNotMatch(agent, /resource: "git [^"]*\*"\s+effect: allow/);
+});
+
+v2Test("V2: release routes to a verifier child without relaxing npm restrictions", () => {
+  const release = v2File(".opencode/commands/release.md");
+  const agent = v2Agent("orchestrator");
+  v2Assert.match(release, /^agent: verifier$/m);
+  v2Assert.match(release, /^subagent: true$/m);
+  v2Assert.match(release, /npm run release/);
+  v2Assert.match(agent, /resource: "npm \*"\s+effect: deny/);
 });
