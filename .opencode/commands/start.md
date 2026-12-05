@@ -18,7 +18,8 @@ invocation. Reuse them without repeating commands unless
 the information is missing, inconsistent or stale.
 
 Do not read this command file again.
-Do not load implementation skills for this read-only brief.
+Do not load `s2mm-task` or implementation skills for this
+read-only brief. The Backlog overview requirement still applies.
 Do not read unrelated tasks, decisions or product documentation.
 
 If an active task exists on the current branch, read its

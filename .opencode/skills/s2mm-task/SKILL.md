@@ -1,6 +1,6 @@
 ---
 name: S2MM task
-description: Use for any work on a Backlog.md task or the board — search, activate, plan, refs, notes, acceptance criteria and Definition of Done, finalize — and to resolve conflicts between project instructions and Superpowers skills.
+description: Use when planning, activating, executing, updating or finalizing Backlog tasks, or resolving workflow conflicts with Superpowers. Not required for read-only startup or status queries.
 ---
 
 # S2MM task

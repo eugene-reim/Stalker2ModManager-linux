@@ -4,7 +4,7 @@ title: Optimize agent orchestration, context usage and Superpowers integration
 status: In Progress
 assignee: []
 created_date: '2026-12-05T10:09:31Z'
-updated_date: '2026-12-05T10:40:28Z'
+updated_date: '2026-12-05T10:52:39Z'
 labels: []
 dependencies: []
 references:
@@ -189,4 +189,6 @@ Configured the orchestrator as the project default agent and documented authoriz
 Pinned SDD workspace, task-brief and exact-range review-package smoke tests passed. Git state remained unchanged. Added 12 V2 regression tests; all 26 workflow and memory tests passed. Legacy approved plans can be projected into numbered scratch packages without restarting planning. Canonical project checks passed. Live agent delegation and recovery validation remain pending.
 
 Canonical verification: npm run check passed with 42 tests, 0 failures; version 0.3.1 consistent across 6 files. Rust: 166 unit tests passed, 4 ignored, 9 integration tests passed, 1 overlay VFS test passed, 0 failures. Nexus cargo check finished successfully. Bounded Backlog query and backlog doctor passed. No application or localization changes; AppImage rebuild is not applicable.
+
+Initial V2 startup smoke test confirmed automatic orchestrator selection with GPT-6.2 Sol Medium. Startup consumed 11 model steps, 10 tool calls, 55701 uncached input tokens and 185856 cache-read tokens. Three shell permission prompts and unnecessary task skill loading were observed. Relaxed orchestrator shell defaults while retaining explicit deny rules, narrowed task skill activation and added a regression test. Runtime retest pending.
 <!-- SECTION:NOTES:END -->

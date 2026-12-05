@@ -32,7 +32,7 @@ permissions:
     effect: allow
   - action: shell
     resource: "*"
-    effect: ask
+    effect: allow
   - action: shell
     resource: "git *"
     effect: allow

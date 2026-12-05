@@ -219,3 +219,27 @@ v2Test("V2: canonical checks remain intact", () => {
     v2Assert.ok(check.includes(command), command);
   }
 });
+
+
+v2Test("V2: read-only startup avoids task lifecycle skills", () => {
+  const agent = v2Agent("orchestrator");
+  const task = v2File(".opencode/skills/s2mm-task/SKILL.md");
+  const start = v2File(".opencode/commands/start.md");
+  const router = v2File("AGENTS.md");
+
+  v2Assert.match(
+    agent,
+    /action: shell\s+resource: "\*"\s+effect: allow/
+  );
+
+  for (const command of ["npm", "npx", "cargo"]) {
+    v2Assert.ok(
+      agent.includes(`resource: "${command} *"\n    effect: deny`)
+    );
+  }
+
+  v2Assert.match(task, /Not required for read-only startup/);
+  v2Assert.match(start, /Do not load `s2mm-task`/);
+  v2Assert.match(router, /Read-only startup and status queries/);
+  v2Assert.match(start, /Backlog overview requirement still applies/);
+});

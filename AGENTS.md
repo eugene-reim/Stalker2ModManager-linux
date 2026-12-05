@@ -49,6 +49,9 @@ The compatibility table is in `.opencode/skills/s2mm-task/SKILL.md`; when a
 skill and this file disagree, this file wins.
 
 Primary sessions use `/start` to load STATE and board status.
+Read-only startup and status queries do not require `s2mm-task`
+or implementation skills. Load task workflow skills when beginning
+the corresponding task lifecycle work.
 For an active task, read its Backlog record before acting.
 Read `docs/README.md`, relevant sections of `docs/BEHAVIOR.md`
 and decision records (via `backlog decision`) only when needed. In a fresh clone without
