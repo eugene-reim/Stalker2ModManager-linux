@@ -253,8 +253,9 @@ v2Test("V2: reviewer routes Git inspection through the restricted adapter", () =
     /action: shell\s+resource: "\*"\s+effect: deny/
   );
 
-  v2Assert.match(agent, /resource: "node scripts\/reviewer-git\.mjs \*"\s+effect: allow/);
+  v2Assert.match(agent, /resource: "node scripts\/reviewer-git\.mjs \*"\s+effect: ask/);
   v2Assert.doesNotMatch(agent, /resource: "git [^"]*\*"\s+effect: allow/);
+  v2Assert.doesNotMatch(agent, /action: shell\s+resource: "[^"]+\*"\s+effect: allow/);
 });
 
 v2Test("V2: release routes to a verifier child without relaxing npm restrictions", () => {

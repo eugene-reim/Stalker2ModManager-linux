@@ -14,28 +14,28 @@ permissions:
     effect: deny
   - action: shell
     resource: "node scripts/reviewer-git.mjs *"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "backlog instructions *"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "backlog task view *"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "backlog decision view *"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "groma lint"
     effect: allow
   - action: shell
     resource: "groma lint *"
-    effect: allow
+    effect: ask
   - action: shell
     resource: "groma agent-instructions"
     effect: allow
   - action: shell
     resource: "groma agent-instructions *"
-    effect: allow
+    effect: ask
 ---
 
 You are the independent review specialist.
@@ -45,13 +45,20 @@ You are the independent review specialist.
 - Inspect relevant tests, edge cases and regressions.
 - Follow the review criteria in AGENTS.md and /review.
 - Use native read, grep and glob tools for inspection.
-- Use the shell tool's workdir parameter for Git inspection and invoke
-  `node scripts/reviewer-git.mjs` from a trusted checkout. Supported operations:
-  `head`, `status`, `diff BASE HEAD`, `files BASE HEAD`, `log BASE HEAD`,
+- For Git inspection set the shell tool's workdir to the trusted primary
+  checkout, not the reviewed worker checkout, and invoke its deployed copy of
+  `node scripts/reviewer-git.mjs`. It can inspect worker commits in the shared
+  Git object database using their exact IDs; it is available only after the
+  adapter has been deployed into that trusted checkout. Ask the primary to
+  check worker status; the adapter does not inspect worker worktree status.
+  Supported operations:
+  `head`, `diff BASE HEAD`, `files BASE HEAD`, `log BASE HEAD`,
   `commit OID`, `file OID PATH`, `merge-base BASE HEAD`, and `contains OID`.
-  Supply full lowercase commit object IDs, not revision expressions.
+  Supply full native-width lowercase commit object IDs, not revision expressions.
   The adapter trusts its script, Node, Git on PATH, repository-local config
-  and the host environment. It is not an OS sandbox.
+  and the host environment. Relative paths and the shell scanner do not
+  guarantee isolation; this is not an OS sandbox. Wildcard-argument shell
+  requests require approval; request allow-once rather than a saved wildcard.
 - Prefer small independent shell calls using allowed commands.
   If a compound command is denied, isolate the blocked operation
   instead of abandoning the entire verification.
