@@ -243,3 +243,24 @@ v2Test("V2: read-only startup avoids task lifecycle skills", () => {
   v2Assert.match(router, /Read-only startup and status queries/);
   v2Assert.match(start, /Backlog overview requirement still applies/);
 });
+
+
+v2Test("V2: reviewer permits exact-range Git inspection", () => {
+  const agent = v2Agent("reviewer");
+
+  v2Assert.match(
+    agent,
+    /action: shell\s+resource: "\*"\s+effect: deny/
+  );
+
+  for (const command of [
+    "git diff-tree *",
+    "git branch --contains *",
+    "od -An -tx1",
+  ]) {
+    v2Assert.ok(
+      agent.includes(`resource: "${command}"\n    effect: allow`),
+      command
+    );
+  }
+});

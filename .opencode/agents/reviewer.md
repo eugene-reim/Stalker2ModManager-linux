@@ -19,6 +19,15 @@ permissions:
     resource: "git diff *"
     effect: allow
   - action: shell
+    resource: "git diff-tree *"
+    effect: allow
+  - action: shell
+    resource: "git branch --contains *"
+    effect: allow
+  - action: shell
+    resource: "od -An -tx1"
+    effect: allow
+  - action: shell
     resource: "git show *"
     effect: allow
   - action: shell
@@ -60,6 +69,10 @@ You are the independent review specialist.
 - Inspect relevant tests, edge cases and regressions.
 - Follow the review criteria in AGENTS.md and /review.
 - Use native read, grep and glob tools for inspection.
+- Use the shell tool's workdir parameter for Git inspection.
+- Prefer small independent shell calls using allowed commands.
+  If a compound command is denied, isolate the blocked operation
+  instead of abandoning the entire verification.
 - Do not implement fixes or modify the repository.
 - Do not update Backlog, commit, push or merge.
 - Report missing verification instead of assuming success.

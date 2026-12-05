@@ -4,7 +4,7 @@ title: Optimize agent orchestration, context usage and Superpowers integration
 status: In Progress
 assignee: []
 created_date: '2026-12-05T10:09:31Z'
-updated_date: '2026-12-05T10:58:36Z'
+updated_date: '2026-12-05T11:22:21Z'
 labels: []
 dependencies: []
 references:
@@ -193,4 +193,6 @@ Canonical verification: npm run check passed with 42 tests, 0 failures; version 
 Initial V2 startup smoke test confirmed automatic orchestrator selection with GPT-6.2 Sol Medium. Startup consumed 11 model steps, 10 tool calls, 55701 uncached input tokens and 185856 cache-read tokens. Three shell permission prompts and unnecessary task skill loading were observed. Relaxed orchestrator shell defaults while retaining explicit deny rules, narrowed task skill activation and added a regression test. Runtime retest pending.
 
 Startup retest on e94b890 succeeded in 20.1 seconds with 5 model steps, 4 tool calls, zero skill loads and zero permission prompts. Stats delta: 20109 uncached input and 65792 cache-read tokens. Total input volume decreased by 16.8% relative to V1. Startup correctly rejected stale STATE from another branch. Fixed ambiguous unlabeled ready-task counts. Delegation and recovery smoke tests remain pending.
+
+Live delegation smoke on 409df61 confirmed native worktree isolation, Terra Medium implementer routing, asynchronous result delivery, ignored SDD reports and continuation of the same child session. Two isolated commits were independently verified; primary checkout remained unchanged. Combined delegation and continuation: Sol 13 steps, 391588 total input tokens; Terra 13 steps, 266610 total input tokens. Mean Sol input per step: 30122 tokens. Reviewer successfully accessed all three shared SDD artifacts but independent Git verification was blocked by shell permissions. Extended the read-only command allowlist and added a regression test. Reviewer retest, verifier, model escalation and recovery validation remain pending.
 <!-- SECTION:NOTES:END -->
