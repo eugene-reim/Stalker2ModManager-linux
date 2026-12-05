@@ -233,10 +233,9 @@ v2Test("V2: read-only startup avoids task lifecycle skills", () => {
   );
 
   for (const command of ["npm", "npx", "cargo"]) {
-    v2Assert.ok(
-      agent.includes(`resource: "${command} *"\n    effect: deny`)
-    );
+    v2Assert.doesNotMatch(agent, new RegExp(`resource: "${command} \\*"\\s+effect: deny`));
   }
+  v2Assert.doesNotMatch(agent, /action: skill\s+resource: "[^"]+"\s+effect: deny/);
 
   v2Assert.match(task, /Not required for read-only startup/);
   v2Assert.match(start, /Do not load `s2mm-task`/);
@@ -245,24 +244,20 @@ v2Test("V2: read-only startup avoids task lifecycle skills", () => {
 });
 
 
-v2Test("V2: reviewer routes Git inspection through the restricted adapter", () => {
+v2Test("V2: reviewer can inspect Git directly without routine approval", () => {
   const agent = v2Agent("reviewer");
 
   v2Assert.match(
     agent,
-    /action: shell\s+resource: "\*"\s+effect: deny/
+    /action: shell\s+resource: "\*"\s+effect: allow/
   );
-
-  v2Assert.match(agent, /resource: "node scripts\/reviewer-git\.mjs \*"\s+effect: ask/);
-  v2Assert.doesNotMatch(agent, /resource: "git [^"]*\*"\s+effect: allow/);
-  v2Assert.doesNotMatch(agent, /action: shell\s+resource: "[^"]+\*"\s+effect: allow/);
+  v2Assert.doesNotMatch(agent, /resource: "git [^"]*"\s+effect: (?:ask|deny)/);
+  v2Assert.match(agent, /Do not implement fixes or modify the repository/);
 });
 
-v2Test("V2: release routes to a verifier child without relaxing npm restrictions", () => {
+v2Test("V2: release routes to a verifier child", () => {
   const release = v2File(".opencode/commands/release.md");
-  const agent = v2Agent("orchestrator");
   v2Assert.match(release, /^agent: verifier$/m);
   v2Assert.match(release, /^subagent: true$/m);
   v2Assert.match(release, /npm run release/);
-  v2Assert.match(agent, /resource: "npm \*"\s+effect: deny/);
 });

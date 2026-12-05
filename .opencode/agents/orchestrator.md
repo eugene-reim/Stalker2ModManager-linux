@@ -49,35 +49,11 @@ permissions:
     resource: "pgrep *"
     effect: allow
   - action: shell
-    resource: "npm *"
-    effect: deny
-  - action: shell
-    resource: "npx *"
-    effect: deny
-  - action: shell
-    resource: "cargo *"
-    effect: deny
-  - action: shell
     resource: "scripts/rebuild-restart-appimage.sh*"
     effect: deny
   - action: shell
     resource: "scripts/rebuild-restart-appimage.sh --status"
     effect: allow
-  - action: skill
-    resource: "systematic-debugging"
-    effect: deny
-  - action: skill
-    resource: "test-driven-development"
-    effect: deny
-  - action: skill
-    resource: "executing-plans"
-    effect: deny
-  - action: skill
-    resource: "s2mm-vfs-debug"
-    effect: deny
-  - action: skill
-    resource: "s2mm-game-test"
-    effect: deny
 ---
 
 You are the primary task orchestrator, not an implementer.
