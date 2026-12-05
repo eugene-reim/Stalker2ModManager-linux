@@ -45,13 +45,17 @@ method; this repository supplies the artifacts, locations, verdicts and gates.
 The compatibility table is in `.opencode/skills/s2mm-task/SKILL.md`; when a
 skill and this file disagree, this file wins.
 
-Read in this order: `docs/STATE.md` (current snapshot, local checkout), the
-board (`backlog task list --ready --sort priority --plain`), `docs/README.md`
-(artifact map), then `docs/BEHAVIOR.md` for product behavior. Decisions are
-records: list them with `backlog decision list --plain`, read one with
-`backlog decision view decision-N --plain`. In a fresh public clone `STATE.md`
-does not exist: start from `docs/README.md` and the board. Do not ask where the
-project lives; read these files.
+Primary sessions use `/start` to load STATE and board status.
+For an active task, read its Backlog record before acting.
+Read `docs/README.md`, relevant sections of `docs/BEHAVIOR.md`
+and decision records (via `backlog decision`) only when needed. In a fresh clone without
+STATE, use README and the board. Subagents load task-specific
+context only. Reuse available information and avoid duplicate
+reads, skill loads and tool calls.
+
+After compaction, reload STATE only if the current task state or next
+action is unclear. Subagents receive scoped context from their parent
+and do not load STATE by default.
 
 ## Project memory
 
@@ -74,8 +78,8 @@ in `docs/BEHAVIOR.md`.
   status/notes as instructed, never create or rewrite them.
 - Do not take the next task until the previous one is verified — in the real
   game for game-affecting changes — and committed. Core before interface.
-- One major roadmap item or PR per session. A material scope change ends with
-  `/handoff`, a new session and `/start`.
+- One major roadmap item per branch or PR, not per session. Use `/handoff`
+  and a fresh session at major phase boundaries or material scope changes.
 - Durable spec and plan content lives inside the Backlog task (`--plan`,
   description). New pre-task drafting uses `backlog draft` then `promote`;
   `docs/superpowers/` is history only.
@@ -89,10 +93,10 @@ in `docs/BEHAVIOR.md`.
 - All AI-facing artifacts are English; product UI is English + Russian. The
   full language policy and localization conventions are in `docs/README.md` and
   `docs/BEHAVIOR.md`. Never add a third dictionary without asking.
-- Superpowers process skills are mandatory: load the skill body, never work from
-  memory of a skill, and state in one line which skill you use and why.
-  Subagents do not inherit the bootstrap; put the skill and workflow in their
-  prompt.
+- Superpowers process skills are mandatory. Load each required skill once
+  while its body remains available in context; state which skill you use and why.
+  Subagents do not inherit the bootstrap; provide the relevant skill names,
+  scoped workflow and constraints in their prompt.
 
 ## Safety rules
 
@@ -178,8 +182,7 @@ written against that version; after a deliberate plugin update, re-read it.
 MCP: `mcpmarket`, `github` (token `~/.config/opencode/github-token`, mode 600)
 and `backlog` are global; `playwright` is project-local. Built-in formatters
 are on (Prettier in `.prettierrc.json`, `rustfmt` for Rust); do not reformat
-unrelated files. `.opencode/plugins/state-context.js` injects `docs/STATE.md`
-after compaction. LSP, `sccache` and `mold` are off; `cargo-audit` is at
+unrelated files. LSP, `sccache` and `mold` are off; `cargo-audit` is at
 `~/.cargo/bin/cargo-audit`.
 
 ## Architecture map
@@ -195,6 +198,7 @@ scanner attributes `overlay/vfs.rs`, `ns.rs` and `launch.rs` directly.
 
 ## When you finish
 
-Run `/handoff` (it follows `backlog instructions task-finalization` and checks
-the acceptance criteria and Definition of Done with evidence), update this file
-if conventions changed, and rebuild for app-affecting changes.
+Rebuild the application for app-affecting changes before handoff.
+Run `/handoff` to persist progress before ending a session.
+Finalize tasks only when all completion gates are satisfied.
+Update this file if conventions changed.

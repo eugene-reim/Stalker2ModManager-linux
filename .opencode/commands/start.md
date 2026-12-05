@@ -2,33 +2,47 @@
 description: Load S2MM state and show the next step
 ---
 
-Read `docs/STATE.md` and the `backlog/` board; read a decision record when the
-task points at one. Load the `s2mm-task` skill before touching any task.
+Prepare a concise, read-only startup brief.
 
-If `docs/STATE.md` is absent (fresh public clone), read `docs/README.md` and the
-`backlog/` board instead and continue with the same brief; mark the missing
-local file as unavailable.
+Read `docs/STATE.md` once if it is not already available
+in context. If absent, use `docs/README.md` and the board.
 
-If `command -v backlog` or `command -v groma` fails, prepend the user npm
-prefix: `export PATH="$HOME/.npm-global/bin:$PATH"`.
+Follow the Backlog overview requirement in AGENTS.md.
+Use the CLI as the primary Backlog interface.
+Do not fetch equivalent MCP instructions.
 
-Then print a short brief:
+The shell outputs below are already collected for this
+invocation. Reuse them without repeating commands unless
+the information is missing, inconsistent or stale.
+
+Do not read this command file again.
+Do not load implementation skills for this read-only brief.
+Do not read unrelated tasks, decisions or product documentation.
+
+If an active task exists, read its Backlog record when
+needed to determine the exact next action.
+
+Print a short brief:
 
 1. Branch, HEAD and PR state.
-2. Whether the game or an overlay session is running.
-3. The active VFS mode and the farm/Overwrite state.
-4. The last verified check and its result.
-5. Ready work in priority order, and how many To Do tasks are blocked
-   (total To Do minus ready To Do).
-6. The next three steps.
-7. Blockers or gotchas that matter now.
+2. Game and overlay session status.
+3. Active VFS mode and farm/Overwrite state.
+4. Last verified check and its result.
+5. Active task, ready work and blocked task count.
+6. Next three steps.
+7. Relevant blockers or gotchas.
 
-Do not edit files.
+Distinguish recorded state from live observations.
+Mark unavailable information as unknown.
+
+Do not edit files or start implementation.
 
 !`git status --short --branch`
+!`git log -1 --oneline`
 !`pgrep -x GameThread >/dev/null && echo "game: running" || echo "game: stopped"`
 !`test -f "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/session.json" && echo "overlay session: active" || echo "overlay session: none"`
 !`test -d "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/layers/merged" && echo "farm: present" || echo "farm: absent"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; command -v backlog >/dev/null && backlog task list --ready --sort priority --plain || echo "backlog CLI unavailable"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; command -v backlog >/dev/null && backlog task list --status "To Do" --count --plain || true`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; command -v backlog >/dev/null && backlog task list --status "To Do" --ready --count --plain || true`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "In Progress" --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --ready --sort priority --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --count --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --ready --count --plain || echo "backlog query unavailable"`

@@ -1,27 +1,75 @@
 ---
-description: Hand off the session with STATE and the board up to date
+description: Persist progress and hand off the current session
 ---
 
-Close out the current session. Load the `s2mm-task` skill and follow
-`backlog instructions task-finalization`.
+Prepare a compact handoff for a fresh session.
 
-1. Update `docs/STATE.md` as the current snapshot: branch and HEAD, active
-   work, decision IDs, what was verified, next steps and gotchas. Set its
-   `Updated:` line to the current local date and time.
-2. For every completed task, finish it on the board with evidence:
-   - check only proven items: `backlog task edit <id> --check-ac <n> --check-dod <n>`;
-   - append what changed and how it was verified: `--append-notes`;
+A handoff does not imply task completion.
+Do not start new work or repeat successful verification.
+
+Load the `s2mm-task` skill if its body is not already
+available in context.
+
+1. Inspect the current Git state and active Backlog task.
+   Reuse existing observations when they are still valid.
+
+2. For unfinished tasks:
+   - follow `backlog instructions task-execution`;
+   - preserve the approved plan and current status;
+   - append concise implementation notes;
+   - record completed work, changed files, verification
+     evidence, pending acceptance criteria and blockers;
+   - record the exact next action;
+   - keep the task open.
+
+3. For completed tasks:
+   - follow `backlog instructions task-finalization`;
+   - check only proven items:
+     `backlog task edit <id> --check-ac <n> --check-dod <n>`;
    - confirm the recorded plan matches the solution;
+   - append missing verification evidence;
    - write `--final-summary` with the PR reference and result;
-   - run `backlog doctor`, then `backlog task edit <id> -s Done`.
-     If `command -v backlog` fails, prepend `$HOME/.npm-global/bin` to `PATH`.
-3. Record durable decisions made this session as `backlog decision` records
-   (context, decision, consequences, alternatives) and reference their IDs from
-   STATE. Supersede a changed record with `--superseded-by`. Do not write a
-   separate chronology; history lives in PRs, task summaries and decisions.
-4. Update `AGENTS.md` if conventions, commands or architecture changed.
-5. Run only read-only checks (`git status`, `git log`, `git diff`, file reads);
-   do not run builds, tests or installs. The edits in steps 1–4 are the only
-   allowed writes.
-6. Do not commit, stage, push or merge anything.
-7. Report the exact files changed and the checks you used.
+   - run `backlog doctor`;
+   - move to Done only when all completion and review
+     gates are satisfied.
+
+4. Record durable decisions as `backlog decision` records
+   with context, decision, consequences and alternatives.
+   Reference their IDs from STATE.
+   Supersede changed records with `--superseded-by`.
+
+5. Update `docs/STATE.md` as a compact current snapshot:
+   - current local date and time;
+   - branch, HEAD, PR and working tree state;
+   - active task and current phase;
+   - relevant runtime state and decisions;
+   - latest applicable verification evidence;
+   - remaining work, blockers and exact next action;
+   - relevant gotchas.
+
+   Preserve the `## Decisions` section with only relevant
+   decision IDs, formatted as `- decision-N — summary`.
+   Include `backlog decision list --plain` and
+   `backlog decision view decision-N --plain` for full records.
+
+   STATE is not a chronology. Remove obsolete history
+   already recorded in PRs, tasks and decision records.
+   Preserve unresolved findings before removing old notes.
+   Aim for 40-60 lines without losing essential information.
+
+6. Update `AGENTS.md` only if durable conventions,
+   commands or architecture changed.
+   Preserve its existing size constraint.
+
+7. Run only read-only verification commands.
+   Do not run builds, tests or installs.
+   Only the documentation and Backlog updates described
+   above are permitted. Do not modify implementation files.
+
+8. Do not stage, commit, push or merge anything.
+
+If `command -v backlog` fails, prepend
+`$HOME/.npm-global/bin` to PATH.
+
+Report changed files, active task status, remaining
+blockers and the exact instruction for the next session.

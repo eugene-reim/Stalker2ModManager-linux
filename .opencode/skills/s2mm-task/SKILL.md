@@ -21,12 +21,34 @@ step, this skill wins. The table is written against Superpowers v7.0.2
 | Skill                                             | Its default                                                              | In S2MM                                                                                                                                           |
 | ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `brainstorming`                                   | design doc in `docs/superpowers/specs/`, committed                       | design goes into the task description and `--plan`; new pre-task drafting uses `backlog draft` then `promote`, and `docs/superpowers/` is history |
-| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; execution follows `executing-plans` (inline) unless the user asks for subagents                |
+| `writing-plans`                                   | plan in `docs/superpowers/plans/`, then a Native/SDD menu                | plan of record is `backlog task edit <id> --plan`; default to `subagent-driven-development` for complex tasks with separable implementation units; use `executing-plans` inline for small or tightly coupled tasks                |
 | `using-superpowers`                               | asks for a todo per checklist item                                       | the Backlog task plan and its checklist are the tracking surface; no parallel markdown plan                                                       |
 | `executing-plans` / `subagent-driven-development` | ledger file, commits per task, one worktree                              | ledger is `--append-notes`; one PR per roadmap item; subagents use isolated worktrees and never merge                                             |
 | `requesting-code-review`                          | ends with its own Assessment (the skill example says “Ready to proceed”) | `/review` owns the three `Ready to merge:` verdicts; the Assessment is advisory                                                                   |
 | `finishing-a-development-branch`                  | offers a local merge and branch deletion                                 | only PR + review + squash merge; never merge locally or push to `main`                                                                            |
 | `using-git-worktrees`                             | asks consent and defaults to `.worktrees/`                               | consent is already given; agents use OpenCode's native worktree tool, the main session works in the repository root                               |
+
+## Execution strategy
+
+- Prefer subagent-driven-development for complex approved
+  plans with separable implementation units.
+- Use inline execution for small or tightly coupled changes.
+- The primary agent owns orchestration, Backlog updates,
+  integration, final verification and the PR lifecycle.
+- Delegate research to explore agents and implementation
+  to general agents.
+- Give each subagent only the relevant scope, acceptance
+  criteria, files, constraints and required skill names.
+- Subagents must load their required skills, not the
+  entire project history.
+- Use isolated worktrees for implementation subagents.
+  Do not modify overlapping files concurrently.
+- Return concise summaries, changed files, test results
+  and unresolved issues instead of raw tool output.
+- Preserve independent specification and code review.
+- Record progress in Backlog before switching sessions.
+- Do not repeat completed work without evidence that
+  its results are stale or invalid.
 
 ## Lifecycle
 
@@ -101,8 +123,10 @@ board through the bundled Backlog.md work source.
 
 ## Completion gate
 
-- Every acceptance criterion and Definition of Done item is checked with
-  objective evidence from this session, not inferred from the diff.
+- Every acceptance criterion and Definition of Done item requires
+  objective evidence applicable to the current revision, not inferred
+  from the diff. Reuse recorded evidence from previous sessions when
+  relevant changes have not invalidated it.
 - `npm run check` (or the checks `/check` names) passed and the result lines are
   quoted in the final summary or notes.
 - A canceled review is not a passing review; `/review` must end with

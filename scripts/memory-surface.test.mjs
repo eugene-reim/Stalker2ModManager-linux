@@ -23,17 +23,22 @@ test("decision records exist", () => {
   assert.ok(decisionFiles().length >= 12, `expected at least 12 decision records, found ${decisionFiles().length}`);
 });
 
-test("STATE references decision IDs", { skip: !existsSync(STATE) }, () => {
-  const ids = new Set(read(STATE).match(/decision-\d+/g) ?? []);
-  assert.ok(ids.size >= 10, `expected at least 10 decision IDs in STATE, found ${ids.size}`);
+test("STATE points to durable decision records", { skip: !existsSync(STATE) }, () => {
+  const state = read(STATE);
+  assert.ok(state.includes("backlog decision list"), "STATE must point to the full decision list");
+  assert.ok(state.includes("backlog decision view"), "STATE must explain how to read decision records");
 });
 
-test("STATE keeps the decision index, not prose", { skip: !existsSync(STATE) }, () => {
-  const section = read(STATE).split("## Decisions")[1]?.split("## Verified")[0] ?? "";
+test("STATE keeps a selective decision index, not prose", { skip: !existsSync(STATE) }, () => {
+  const section = read(STATE).split(/^## Decisions[ \t]*$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section !== undefined, "STATE must have a Decisions section");
   const bullets = section.split("\n").filter((line) => line.startsWith("- "));
-  assert.ok(bullets.length >= 10, `expected at least 10 decision bullets, found ${bullets.length}`);
+  const ids = new Set();
   for (const bullet of bullets) {
     assert.match(bullet, /^- decision-\d+ — /, `decision prose returned to STATE: ${bullet}`);
+    const id = bullet.match(/decision-\d+/)[0];
+    assert.ok(!ids.has(id), `duplicate decision in STATE: ${id}`);
+    ids.add(id);
   }
 });
 

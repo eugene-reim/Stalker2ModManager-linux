@@ -34,7 +34,6 @@ bundled Backlog.md work source (`groma plugin list`).
 | `opencode.json`                      | OpenCode project configuration                                                                 |
 | `.opencode/commands/*.md`            | Project commands such as `/start`, `/check`, `/review`                                         |
 | `.opencode/skills/*/SKILL.md`        | Project skills: `s2mm-task` (task lifecycle), `s2mm-done` (verification), game test, VFS debug |
-| `.opencode/plugins/state-context.js` | Project plugin: STATE injection after compaction                                               |
 | `backlog/`                           | The Backlog.md board: the only future-work list                                                |
 | `groma/`                             | The groma.md architecture map (C4, OKF Markdown)                                               |
 | `docs/README.md`                     | AI workflow standard and artifact map                                                          |
