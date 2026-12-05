@@ -47,6 +47,11 @@ available in context.
    - remaining work, blockers and exact next action;
    - relevant gotchas.
 
+   Preserve the `## Decisions` section with only relevant
+   decision IDs, formatted as `- decision-N — summary`.
+   Include `backlog decision list --plain` and
+   `backlog decision view decision-N --plain` for full records.
+
    STATE is not a chronology. Remove obsolete history
    already recorded in PRs, tasks and decision records.
    Preserve unresolved findings before removing old notes.

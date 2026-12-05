@@ -42,7 +42,7 @@ Do not edit files or start implementation.
 !`pgrep -x GameThread >/dev/null && echo "game: running" || echo "game: stopped"`
 !`test -f "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/session.json" && echo "overlay session: active" || echo "overlay session: none"`
 !`test -d "$HOME/.local/share/de.s2mm.stalker2modmanager/overlay/layers/merged" && echo "farm: present" || echo "farm: absent"`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "In Progress" --plain`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --ready --sort priority --plain`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --count --plain`
-!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --ready --count --plain`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "In Progress" --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --ready --sort priority --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --count --plain || echo "backlog query unavailable"`
+!`export PATH="$HOME/.npm-global/bin:$PATH"; backlog task list --status "To Do" --ready --count --plain || echo "backlog query unavailable"`

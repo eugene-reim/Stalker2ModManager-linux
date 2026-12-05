@@ -198,6 +198,7 @@ scanner attributes `overlay/vfs.rs`, `ns.rs` and `launch.rs` directly.
 
 ## When you finish
 
+Rebuild the application for app-affecting changes before handoff.
 Run `/handoff` to persist progress before ending a session.
 Finalize tasks only when all completion gates are satisfied.
 Update this file if conventions changed.
