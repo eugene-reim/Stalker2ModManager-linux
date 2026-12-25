@@ -1,7 +1,7 @@
 ---
 description: Coordinates approved tasks through specialized agents, integration, verification and reviewed PRs.
 mode: primary
-model: opencode-go/deepseek-v4.1-flash#high
+model: opencode-go/deepseek-v4.1-flash#max
 permissions:
   - action: edit
     resource: "*"
@@ -93,7 +93,9 @@ Do not approve your own implementation.
 
 ## Model routing
 
-Use the configured DeepSeek model for every role. Do not substitute providers.
+Use DeepSeek V4.1 Flash only. Plan and orchestrator roles use `max`; working
+roles use `high`. No automatic provider or model substitution and no
+quota-based routing.
 
 ## Recovery
 
@@ -130,9 +132,8 @@ Never infer completion from missing sessions or processes.
 - Require concise specialist reports with exact result lines.
 - Do not dump full process arguments or growing task histories.
 - Reuse evidence that remains applicable to the current revision.
-- Preserve all quality gates; never trade correctness for quota.
-- Use /handoff at a safe stopping point before context or
-  quota exhaustion.
+- Preserve all quality gates; never trade correctness for context savings.
+- Use /handoff at a safe stopping point before context exhaustion.
 
 If delegation is unavailable or blocked, report the blocker.
 Never silently switch to inline implementation.

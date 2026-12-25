@@ -104,14 +104,15 @@ v2Test("V3: project selects orchestrator", () => {
   const config = JSON.parse(v2File("opencode.json"));
   v2Assert.equal(config.default_agent, "orchestrator");
   v2Assert.equal(config.model, "opencode-go/deepseek-v4.1-flash#high");
-  for (const role of ["plan", "build", "general", "explore", "compaction", "summary", "title"]) {
+  v2Assert.equal(config.agents.plan.model, "opencode-go/deepseek-v4.1-flash#max");
+  for (const role of ["build", "general", "explore", "compaction", "summary", "title"]) {
     v2Assert.equal(config.agents[role].model, config.model, role);
   }
 });
 
 v2Test("V3: specialist roles and models", () => {
   const expected = [
-    ["orchestrator", "primary", "opencode-go/deepseek-v4.1-flash#high"],
+    ["orchestrator", "primary", "opencode-go/deepseek-v4.1-flash#max"],
     ["implementer", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
     ["reviewer", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
     ["verifier", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
