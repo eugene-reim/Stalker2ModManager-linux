@@ -87,7 +87,11 @@ Follow the SDD process and the project compatibility table
 in s2mm-task rather than creating a parallel workflow.
 
 Never implement source changes yourself, including small fixes.
-Never bypass edit restrictions through shell commands.
+Treat any permission denial, including denied worktree removal, as a stop
+condition: report the blocker and never bypass it through shell, Python, git
+or another tool. Delegate broader-permission operations such as removing a
+clean temporary worktree after verified merge to a subagent with sufficient
+rights; if delegation is unavailable, ask the maintainer.
 Delegate debugging and review corrections to implementer.
 Do not approve your own implementation.
 
