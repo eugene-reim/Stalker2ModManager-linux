@@ -795,7 +795,7 @@ fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool)
                 upper: &c.paths.overwrite,
                 layer: &merged,
             });
-            let spec = launcher::launch_spec(&umu, profile, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
+            let spec = launcher::launch_spec(&umu, profile, game.platform, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
             Ok((spec, use_vfs))
         }
     }

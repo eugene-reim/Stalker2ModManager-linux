@@ -14,6 +14,7 @@ pub const STEAM_APP_ID: &str = "1643320";
 pub const STEAM_DIR: &str = "S.T.A.L.K.E.R. 2 Heart of Chornobyl";
 pub const NEXUS_DOMAIN: &str = "stalker2heartofchornobyl";
 pub const SHIPPING_EXES: [&str; 2] = ["Stalker2-Win64-Shipping.exe", "Stalker2-WinGDK-Shipping.exe"];
+const STEAM_ROOT_PATHS: [&str; 4] = [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"];
 
 /// Proxy DLL names that can carry an ASI loader. dwmapi.dll is deliberately
 /// absent: it is UE4SS, not an ASI loader.
@@ -296,7 +297,7 @@ pub fn detect_installs() -> Vec<DetectedInstall> {
 pub(crate) fn steam_libraries() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for rel in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"] {
+        for rel in STEAM_ROOT_PATHS {
             roots.push(home.join(rel));
         }
     }
@@ -310,6 +311,45 @@ pub(crate) fn steam_libraries() -> Vec<PathBuf> {
     libs.sort();
     libs.dedup();
     libs
+}
+
+/// Steam client installation root under `home`, identified by its own
+/// `steamapps/libraryfolders.vdf`. Library folders listed in that file are not
+/// client roots.
+pub(crate) fn steam_client_root_in(home: &Path) -> Option<PathBuf> {
+    STEAM_ROOT_PATHS.iter().map(|rel| home.join(rel)).find(|root| root.join("steamapps/libraryfolders.vdf").is_file())
+}
+
+/// Steam client installation root for the current user, if discoverable.
+pub(crate) fn steam_client_root() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    steam_client_root_in(&home)
+}
+
+#[cfg(test)]
+mod steam_client_tests {
+    use super::*;
+
+    #[test]
+    fn detects_only_a_steam_client_root_with_libraryfolders_vdf() {
+        let home = std::env::temp_dir().join(format!("s2mm-steam-home-{}", uuid::Uuid::new_v4()));
+        let client = home.join(".local/share/Steam");
+        std::fs::create_dir_all(client.join("steamapps")).unwrap();
+        std::fs::write(client.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        let library = home.join("Games/SteamLibrary");
+        std::fs::create_dir_all(library.join("steamapps")).unwrap();
+        std::fs::write(library.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        assert_eq!(steam_client_root_in(&home), Some(client));
+
+        let incomplete = std::env::temp_dir().join(format!("s2mm-steam-incomplete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(incomplete.join(".steam/steam/steamapps")).unwrap();
+        let unrelated = incomplete.join("Games/SteamLibrary");
+        std::fs::create_dir_all(unrelated.join("steamapps")).unwrap();
+        std::fs::write(unrelated.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        assert_eq!(steam_client_root_in(&incomplete), None);
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::remove_dir_all(&incomplete).unwrap();
+    }
 }
 
 /// PIDs of the game's shipping executables. Empty when the game is not running.
