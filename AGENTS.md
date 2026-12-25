@@ -46,6 +46,9 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Never modify original game files. Classification/quarantine of game files
   requires explicit user approval; back up any selected config before changing it.
   Shell commands must not bypass edit restrictions or touch Lutris configuration.
+- Legacy Lutris DLL overrides (until #57 lands): only with Lutris launch and
+  `manage_lutris_overrides` enabled. Add missing `n,b` values only, never overwrite a different value;
+  remove only keys recorded in `lutris-overrides.json`; keep `dwmapi` for UE4SS.
 - File exclusions are logical mod paths, not install targets. Do not reintroduce
   filename or _P guessing in core logic.
 - DLL renaming is user-confirmed only, limited to root

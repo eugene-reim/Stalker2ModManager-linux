@@ -38,7 +38,7 @@ Use pinned Superpowers v7.0.2 (22f0b46) as written except these project adaptati
    prerequisite blocks activation. Only the primary agent creates tasks with
    user approval.
 3. Set Project #6 Status to In Progress and preserve Priority/Milestone.
-   Use `gh project item-list 6 --owner eugene-reim --format json`,
+   Use `gh project item-list 6 --owner eugene-reim --limit 100 --format json`,
    `gh project field-list 6 --owner eugene-reim --format json` and
    `gh project item-edit` with the returned IDs when changing fields.
    When creating a new issue, add it with `gh project item-add 6 --owner

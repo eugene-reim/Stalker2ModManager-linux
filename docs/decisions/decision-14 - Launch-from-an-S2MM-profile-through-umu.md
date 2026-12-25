@@ -3,6 +3,7 @@ id: decision-14
 title: Launch from an S2MM profile through umu
 date: '2026-12-04T18:17:49Z'
 status: accepted
+supersedes: [decision-1, decision-2, decision-3, decision-5]
 ---
 ## Context
 

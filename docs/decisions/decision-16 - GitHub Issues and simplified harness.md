@@ -16,9 +16,10 @@ project agents; do not modify global settings or add quota-routing layers.
 
 Retire the generated architecture map from the live workflow. Use Patchloom
 structural navigation and ordinary search, checking results against source.
-The live agent-level comparison is pending in issue #87; Patchloom is not a
-replacement for explaining the rationale of decisions. Git history retains
-the old map.
+The maintainer validated Patchloom effectiveness before this migration; no
+repeat comparison is required. Patchloom is not a replacement for explaining
+the rationale of decisions. Git history retains the old map. Live workflow
+acceptance evidence belongs in issue #87.
 
 ## Consequences
 

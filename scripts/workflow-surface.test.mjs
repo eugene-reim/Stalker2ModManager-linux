@@ -264,3 +264,21 @@ v2Test("V3: release routes to a verifier child", () => {
   v2Assert.match(release, /^subagent: true$/m);
   v2Assert.match(release, /npm run release/);
 });
+
+v2Test("V3: decisions are editable by the owning primary agent", () => {
+  v2Assert.match(v2Agent("orchestrator"), /action: edit\s+resource: "docs\/decisions\/\*\*"\s+effect: allow/);
+});
+
+v2Test("V3: Project item lookup covers the migrated board", () => {
+  v2Assert.match(v2File(TASK_SKILL), /gh project item-list 6 --owner eugene-reim --limit 100 --format json/);
+});
+
+v2Test("V3: legacy launcher constraints remain until their replacement lands", () => {
+  const agent = v2File(AGENTS);
+  for (const text of ["manage_lutris_overrides", "never overwrite a different value", "lutris-overrides.json", "keep `dwmapi` for UE4SS", "#57"]) {
+    v2Assert.ok(agent.includes(text), text);
+  }
+  const game = v2File(".opencode/skills/s2mm-game-test/SKILL.md");
+  v2Assert.match(game, /Steam fallback/);
+  v2Assert.match(game, /Lutris.*overlay/);
+});

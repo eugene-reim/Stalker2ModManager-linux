@@ -13,6 +13,9 @@ permissions:
     resource: "AGENTS.md"
     effect: allow
   - action: edit
+    resource: "docs/decisions/**"
+    effect: allow
+  - action: edit
     resource: ".superpowers/sdd/**"
     effect: allow
   - action: subagent

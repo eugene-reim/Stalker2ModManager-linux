@@ -15,7 +15,7 @@ S2MM data directory:
   downloads.json          # persistent download history
   downloads/              # downloaded archives
   vfs/s2mm-vfs.so         # extracted LD_PRELOAD shim
-  lutris-overrides.json   # DLL overrides added by S2MM (removed by TASK-1)
+  lutris-overrides.json   # DLL overrides added by S2MM (legacy path; removal pending #57)
   mods/<id>/files/        # extracted mod library
   vanilla-sicherung/      # vanilla/restore backups
 ```
