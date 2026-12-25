@@ -25,8 +25,10 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   fallback, not an automatic bypass. See the agent definitions.
 - One major roadmap item per branch or PR. Use `/handoff` at phase boundaries.
   Complete the current task before taking the next unless the user reprioritizes.
-- All project agents use DeepSeek V4.1 Flash High. No automatic provider/model
-  substitution. Keep global OpenCode configuration unchanged.
+- All project agents use DeepSeek V4.1 Flash only: plan and orchestrator use
+  `max`, working roles use `high`, and the project default remains `high`.
+  No automatic provider or model substitution and no quota-based routing.
+  Keep global OpenCode configuration unchanged.
 
 ## Navigation and memory
 
@@ -34,9 +36,9 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Durable decisions: `docs/decisions/`; supersede obsolete decisions explicitly.
 - Artifact map and language policy: `docs/README.md`.
 - Local, ignored recovery snapshot: `docs/STATE.md`, only when needed.
-- Prefer Patchloom structural search for architecture, symbols and references;
-  use rg for literal/IPC string lookups and as fallback. Verify results against
-  source. AST links are not proof of runtime behavior.
+- Navigate with `rg` for literal and source lookup and `mcpls` where structural
+  navigation is useful. Use Context Mode for large output and verify results against source.
+  Structural links are not proof of runtime behavior.
 - All AI-facing artifacts and code are English; UI is English and Russian.
   Preserve matching i18n placeholders. No third dictionary without asking.
   Use ASCII hyphens and no emoji in code or documentation.

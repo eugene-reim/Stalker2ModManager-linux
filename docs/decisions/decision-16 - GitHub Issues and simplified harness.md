@@ -6,6 +6,9 @@ status: accepted
 supersedes: [decision-11, decision-15]
 ---
 
+> Note: decision-19 supersedes the model-effort and Patchloom clauses of this
+> decision. The GitHub Issues and Project #6 workflow remains in force.
+
 ## Decision
 
 GitHub Issues and the dedicated S2MM Project #6 are the sole task management
