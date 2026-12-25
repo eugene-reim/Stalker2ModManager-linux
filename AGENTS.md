@@ -14,6 +14,9 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 
 - GitHub Issues and [S2MM Project #6](https://github.com/users/eugene-reim/projects/6)
   are the single task queue; the primary agent owns issue and board mutations.
+- In chat with the maintainer, call the GitHub Issues board simply "the board"
+  ("доска"); do not call it "Project #6". Technical commands, scripts and links
+  may still use the numeric project identifier.
 - Start with `/start`; read the active issue, relevant source and decisions only
   as needed. For read-only startup and status queries do not load implementation
   or lifecycle skills. Reuse valid evidence and context.
