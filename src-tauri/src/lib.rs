@@ -9,6 +9,7 @@ mod gvas;
 mod i18n;
 mod install;
 mod keybinds;
+mod launcher;
 mod layout;
 mod lutris;
 mod model;
@@ -20,6 +21,8 @@ mod plan;
 // Mode C staging: wired into apply/launch; some helpers are exercised by tests.
 #[allow(dead_code)]
 mod staging;
+#[doc(hidden)]
+pub use staging::scope::{exec_payload, PAYLOAD_ARG};
 mod tools;
 mod tweaks;
 mod util;
@@ -28,14 +31,15 @@ mod vanilla;
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, Deployment, LaunchMethod, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, Tool, UpdateInfo};
+use model::{Db, Deployment, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, Tool, UpdateInfo};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use tauri::{AppHandle, Emitter, Manager, State};
 use util::{now, read_json, write_json};
 
@@ -119,9 +123,8 @@ pub struct AppCore {
     downloads: Arc<Mutex<Vec<Download>>>,
     /// One background waiter at a time for a staged game/tool run.
     staging_watch: Arc<AtomicBool>,
-    /// Set by Stop so a waiting game watcher can leave the poll loop even if the
-    /// launcher (Steam/Lutris) never created a visible process.
-    stop_requested: Arc<AtomicBool>,
+    /// Only the watcher owns the launcher; Stop can borrow the current one.
+    staging_process: Arc<Mutex<Weak<WatchedProcess>>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -263,6 +266,9 @@ impl Core {
             (Some(g), Some(b)) => g.build.as_ref().map(|x| x != b).unwrap_or(false) && !self.deployment.files.is_empty(),
             _ => false,
         };
+        let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
+            launcher::target(game, &self.db.settings, self.db.settings.overlay_staging).err().map(|error| error.to_string())
+        });
         StateView {
             detected: if game.is_none() { game::detect_installs() } else { Vec::new() },
             settings: self.db.settings.clone(),
@@ -289,6 +295,7 @@ impl Core {
             conflict_errors: conflicts.errors.len(),
             tools: self.tools(),
             run: self.run_view(),
+            launch_issue,
             asi_loader,
             asi_plugins,
             recovery_warnings: self.recovery_warnings.clone(),
@@ -299,12 +306,11 @@ impl Core {
         let staging = staging::state::Staging::new(&self.paths.data, &self.paths.overwrite);
         let state = staging.status().ok().and_then(|status| status.run);
         let game_running = game::is_running();
-        let tool_alive = state
+        let process_group_alive = state
             .as_ref()
-            .and_then(|run| run.pid)
-            .map(game::process_group_alive)
+            .map(|run| staging.session_running(run).unwrap_or(true))
             .unwrap_or(false);
-        staging::state::classify_run(state.as_ref(), game_running, tool_alive)
+        staging::state::classify_run(state.as_ref(), game_running, process_group_alive)
     }
 
     fn tool_mod(&self, id: Option<&String>, name_hint: &str) -> ToolMod {
@@ -391,6 +397,7 @@ struct StateView {
     conflict_errors: usize,
     tools: ToolsView,
     run: staging::state::RunView,
+    launch_issue: Option<String>,
     asi_loader: Option<String>,
     asi_plugins: usize,
     recovery_warnings: Vec<String>,
@@ -619,6 +626,51 @@ async fn detect_lutris_games(path: Option<String>) -> Res<lutris::LutrisDiscover
 }
 
 #[tauri::command]
+async fn detect_proton_runners() -> Res<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(launcher::installed_proton)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn import_launch_profile(core: State<'_, AppCore>, id: u64) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let game = c.require_game()?;
+        let profile = lutris::import_profile(id, now())?;
+        launcher::validate_profile(&profile, &game)?;
+        c.db.settings.game_profile = Some(profile);
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_launch_profile(core: State<'_, AppCore>, exe: String, prefix: String, runner: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let game = c.require_game()?;
+        let mut profile = c.db.settings.game_profile.clone()
+            .filter(|profile| profile.root == game.path && profile.prefix == prefix)
+            .unwrap_or_default();
+        profile.root = game.path.clone();
+        profile.exe = exe;
+        profile.prefix = prefix;
+        profile.runner = runner;
+        launcher::validate_profile(&profile, &game)?;
+        if !Path::new(&profile.runner).is_absolute() || !lutris::proton_script_ready(Path::new(&profile.runner)) {
+            bail!(tr!(
+                "Select a folder containing an executable Proton script.",
+                "Выберите папку с исполняемым скриптом Proton."
+            ));
+        }
+        c.db.settings.game_profile = Some(profile);
+        c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_game_path(core: State<'_, AppCore>, path: String, platform: Option<Platform>) -> Res<StateView> {
     with_core(&core, move |c| {
         let root = game::normalize_root(Path::new(&path))
@@ -636,10 +688,9 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
     let _ = app;
     with_core(&core, move |c| {
         let mut settings = settings;
-        let manage_overrides_before = c.db.settings.manage_lutris_overrides;
         // The library is moved by `set_mod_library`, never by a generic settings save.
         settings.library_dir = c.db.settings.library_dir.clone();
-        // The profile is imported explicitly by the user, not by a settings save.
+        // Launch profiles have their own validated setup and import commands.
         settings.game_profile = c.db.settings.game_profile.clone();
         // Keep the stored language inside the supported set so the selector and
         // the backend cannot disagree for the rest of the session.
@@ -654,9 +705,6 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
             c.nexus_user = None;
         }
         c.db.settings = settings;
-        if manage_overrides_before && !c.db.settings.manage_lutris_overrides {
-            cleanup_lutris_overrides(c);
-        }
         c.save()?;
         Ok(c.state_view())
     })
@@ -668,7 +716,14 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     let app_core = core.inner().clone();
     with_core(&core, move |c| {
         let g = c.require_game()?;
+        let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
+        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.overlay_staging)?;
+        let own_process = !launcher::uses_steam(c.db.settings.launch_method, g.platform);
+        if own_process {
+            game::require_scope_manager()?;
+        }
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+        let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
         if !staging::launch::try_begin_run(&app_core.staging_watch) {
             bail!(tr!(
@@ -676,45 +731,23 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
         }
-        app_core.stop_requested.store(false, Ordering::SeqCst);
-        let overlay = overlay_ready(c, &g).unwrap_or_else(|error| {
-            eprintln!("overlay: {error:#}; using deployment mode");
-            None
-        });
         let result = (|| -> Result<StateView> {
-            let launched = match overlay {
-                Some(kind) => {
-                    let (session, plan) = begin_overlay_run(c, &g, &staging)?;
-                    let _ = kind;
-                    {
-                        let runtime = lutris::runtime_for_root(&g.root())?.ok_or_else(|| {
-                            anyhow!(tr!(
-                                "Lutris runtime not found",
-                                "Рантайм Lutris не найден"
-                            ))
-                        })?;
-                        let spec = direct_spec(&c.paths.data, &session, &runtime, &g, &plan)?;
-                        overlay::ns::spawn(&spec)?;
-                    }
-                    true
-                }
-                None => false,
-            };
-            if !launched {
-                apply_impl(c)?;
-                if let Err(error) = staging.record_session(staging::state::RunKind::Game, None, None, None) {
-                    let _ = staging.finish_run(Path::new(&g.path));
-                    let _ = clear_deployment(c);
-                    return Err(error);
-                }
-                if let Err(error) = game::launch(&g, &c.db.settings) {
-                    let _ = staging.finish_run(Path::new(&g.path));
-                    let _ = clear_deployment(c);
-                    return Err(error);
-                }
+            if use_vfs {
+                overlay::vfs::ensure_shim(&c.paths.data)?;
+                begin_overlay_run(c, &g, &staging)?;
+            } else {
+                apply_staged(c, &staging)?;
             }
+            let watched = std::fs::File::open(&staging.paths.lock)?;
+            let mut child = spawn_staged_game(c, &g, &staging, &spec, own_process)?;
+            drop(operation);
             let state = c.state_view();
-            spawn_game_watcher(app.clone(), app_core.clone(), PathBuf::from(&g.path), staging);
+            if own_process {
+                spawn_process_watcher(app.clone(), app_core.clone(), g.root(), staging, watched, child);
+            } else {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                spawn_game_watcher(app.clone(), app_core.clone(), g.root(), staging, watched);
+            }
             Ok(state)
         })();
         if result.is_err() {
@@ -725,62 +758,47 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     .await
 }
 
-/// How the overlay run exposes the mods to the game.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LaunchKind {
-    /// Start Proton ourselves with the LD_PRELOAD VFS (no Lutris launch).
-    Direct,
-}
-
-/// Overlay mode needs Linux, a Proton runtime from the Lutris configuration and
-/// an existing game prefix.
-///
-/// The `proton` script is checked here, before anything is purged: a plain Wine
-/// runner must fall back to deployment instead of failing after the previous
-/// deployment has already been removed.
-fn proton_runner_ready(runner: Option<&Path>, prefix: &Path) -> bool {
-    runner.is_some_and(lutris::proton_script_ready) && prefix.is_dir()
-}
-
-/// Decides whether a Run uses the overlay or falls back to deployment.
-fn overlay_ready(c: &mut Core, game: &GameInfo) -> Result<Option<LaunchKind>> {
-    if !c.db.settings.overlay_staging || c.db.settings.launch_method != LaunchMethod::Lutris {
-        return Ok(None);
-    }
-    let runtime = match lutris::runtime_for_root(&game.root()) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("overlay: could not read the Lutris runtime: {error:#}");
-            None
+fn spawn_staged_game(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    spec: &launcher::LaunchSpec,
+    own_process: bool,
+) -> Result<std::process::Child> {
+    let result = (|| -> Result<_> {
+        let kind = staging::state::RunKind::Game;
+        if own_process {
+            staging.spawn_session(spec.command(), kind, None, None)
+        } else {
+            staging.record_session(kind, None, None, None)?;
+            Ok(spec.command().spawn()?)
         }
-    };
-    if let Some(runtime) = &runtime {
-        if proton_runner_ready(runtime.runner.as_deref(), Path::new(&runtime.prefix)) {
-            // A wrapper from the old overlayfs mode would make plain Lutris
-            // launches depend on S2MM. The VFS starts Proton directly.
-            if let Some(config) = lutris::config_for_root(&game.root()) {
-                let wrapper = overlay::launch::wrapper_path(&c.paths.data);
-                if let Err(error) = overlay::launch::clear_prefix_command(&config, &wrapper) {
-                    eprintln!("overlay: could not clear the old Lutris wrapper: {error:#}");
-                }
-            }
-            return Ok(Some(LaunchKind::Direct));
-        }
+    })();
+    if result.is_err() && staging.finish_run_locked(&game.root()).is_ok() {
+        let _ = clear_deployment(c);
     }
-    eprintln!("overlay: Proton runtime not found; using deployment mode");
-    Ok(None)
+    result
 }
 
-/// Directory of the executable Lutris starts, relative to the game root.
-fn overlay_exe_dir(game: &GameInfo) -> Option<String> {
-    let runtime = lutris::runtime_for_root(&game.root()).ok().flatten();
-    let exe = runtime
-        .as_ref()
-        .and_then(|runtime| runtime.exe.clone())
-        .or_else(|| game.exe.as_deref().map(PathBuf::from))?;
-    let dir = exe.parent()?;
-    let rel = dir.strip_prefix(game.root()).ok()?;
-    Some(rel.to_string_lossy().replace('\\', "/"))
+fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool) -> Result<(launcher::LaunchSpec, bool)> {
+    let settings = &c.db.settings;
+    match launcher::target(game, settings, use_vfs)? {
+        launcher::Target::Steam => Ok((launcher::LaunchSpec {
+            cwd: game.root(),
+            argv: vec!["xdg-open".into(), launcher::steam_url(&settings.launch_args)],
+            env: BTreeMap::new(),
+        }, false)),
+        launcher::Target::Proton { profile, umu } => {
+            let merged = overlay::layers_root(&c.paths.data).join("merged");
+            let vfs_paths = use_vfs.then_some(launcher::VfsPaths {
+                data: &c.paths.data,
+                upper: &c.paths.overwrite,
+                layer: &merged,
+            });
+            let spec = launcher::launch_spec(&umu, profile, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
+            Ok((spec, use_vfs))
+        }
+    }
 }
 
 /// Builds the session (layers, Overwrite as upper, empty mounts) and a fresh
@@ -813,132 +831,31 @@ fn begin_overlay_run(
     c: &mut Core,
     game: &GameInfo,
     staging: &staging::state::Staging,
-) -> Result<(overlay::session::OverlaySession, plan::Plan)> {
-    let attempt = (|| -> Result<(overlay::session::OverlaySession, plan::Plan)> {
-        staging.recover_pending()?;
+) -> Result<()> {
+    staging.recover_pending_locked()?;
+    staging.begin_overlay(Path::new(&game.path))?;
+    let attempt = (|| -> Result<()> {
         if !c.deployment.files.is_empty() {
             deploy::purge(game, &c.deployment)?;
             c.deployment = Deployment::default();
             write_json(&c.paths.deployment, &c.deployment)?;
         }
+        std::fs::create_dir_all(&c.paths.overwrite)?;
         let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
         let layers = overlay::build_layers(&overlay::specs_from_plan(&plan, &c.db), &overlay::layers_root(&c.paths.data))?;
         overlay::reap_work(&c.paths.data, None);
         let session = new_overlay_session(c, game, &plan, &layers, "run")?;
-        staging.begin_overlay(Path::new(&game.path))?;
         if let Err(error) = session.save(&c.paths.data) {
             overlay::restore_deployed(Path::new(&game.path), &session.deployed);
             let _ = overlay::remove_work(Path::new(&session.work));
-            let _ = staging.finish_run(Path::new(&game.path));
             return Err(error);
         }
-        staging.record_session(staging::state::RunKind::Game, None, None, None)?;
-        Ok((session, plan))
+        Ok(())
     })();
     if attempt.is_err() {
-        let _ = overlay::session::OverlaySession::clear(&c.paths.data);
+        let _ = staging.finish_run_locked(Path::new(&game.path));
     }
     attempt
-}
-
-/// Environment for a direct Proton launch, mirroring what Lutris sets.
-fn format_dll_overrides(overrides: &BTreeMap<String, String>) -> String {
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, value) in overrides {
-        if value.is_empty() {
-            continue;
-        }
-        groups.entry(value.clone()).or_default().push(name.clone());
-    }
-    groups
-        .into_iter()
-        .map(|(value, names)| format!("{}={value}", names.join(",")))
-        .collect::<Vec<_>>()
-        .join(";")
-}
-
-fn direct_spec(
-    data: &Path,
-    session: &overlay::session::OverlaySession,
-    runtime: &lutris::Runtime,
-    game: &GameInfo,
-    plan: &plan::Plan,
-) -> Result<overlay::ExecSpec> {
-    let exe = runtime
-        .exe
-        .as_deref()
-        .or_else(|| game.exe.as_deref().map(Path::new))
-        .ok_or_else(|| anyhow!(tr!("No game executable found", "Исполняемый файл игры не найден")))?;
-    let runner = runtime
-        .runner
-        .as_deref()
-        .ok_or_else(|| anyhow!(tr!("Lutris runner not found", "Раннер Lutris не найден")))?;
-    let prefix = Path::new(&runtime.prefix);
-    let proton = Path::new(runner).join("proton");
-    if !proton.is_file() {
-        bail!(
-            "{}",
-            tr!(
-                "Proton not found in the Lutris runtime",
-                "Proton не найден в рантайме Lutris"
-            )
-        );
-    }
-    let layer = session
-        .layers
-        .first()
-        .ok_or_else(|| anyhow!("overlay: the mod layer is empty"))?;
-    let shim = overlay::vfs::ensure_shim(data)?;
-    let steam_client = data.join("overlay").join("steamclient");
-    std::fs::create_dir_all(&steam_client)?;
-    let cwd = Path::new(exe).parent().unwrap_or(Path::new(&session.game));
-
-    let mut overrides = runtime.overrides.clone();
-    for (name, value) in lutris_desired_overrides(game, plan) {
-        overrides.insert(name, value);
-    }
-    let mut env: BTreeMap<String, String> = runtime.env.clone();
-    env.remove("WINEPREFIX");
-    env.insert("STEAM_COMPAT_DATA_PATH".into(), prefix.to_string_lossy().into_owned());
-    env.insert(
-        "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-        steam_client.to_string_lossy().into_owned(),
-    );
-    env.insert("STEAM_COMPAT_INSTALL_PATH".into(), session.game.clone());
-    env.insert("WINEDLLOVERRIDES".into(), format_dll_overrides(&overrides));
-    env.insert("DXVK_LOG_LEVEL".into(), "error".into());
-    env.insert("DXVK_ENABLE_NVAPI".into(), "1".into());
-    env.insert("DXVK_NVAPIHACK".into(), "0".into());
-    env.insert("WINEESYNC".into(), "1".into());
-    env.insert("WINEFSYNC".into(), "1".into());
-    env.insert("WINEDEBUG".into(), "-all".into());
-    // MO2-style VFS: no mounts, no copies. The shim resolves every path below
-    // the game root through Overwrite > mod layer > real folder.
-    env.insert("LD_PRELOAD".into(), shim.to_string_lossy().into_owned());
-    env.insert("S2MM_VFS_ROOT".into(), session.game.clone());
-    env.insert("S2MM_VFS_UPPER".into(), session.upper.clone());
-    env.insert("S2MM_VFS_LAYER".into(), layer.clone());
-    env.insert(
-        "S2MM_VFS_ALIAS".into(),
-        overlay::vfs::aliases(prefix, Path::new(&session.game)).join("|"),
-    );
-    // Logs are not mod content: keep them in the game folder like before.
-    env.insert("S2MM_VFS_PASSTHROUGH".into(), "*.log|*.dmp".into());
-
-    Ok(overlay::ExecSpec {
-        game: session.game.clone(),
-        upper: session.upper.clone(),
-        work: session.work.clone(),
-        layers: session.layers.clone(),
-        cwd: cwd.to_string_lossy().into_owned(),
-        argv: vec![
-            proton.to_string_lossy().into_owned(),
-            "run".into(),
-            overlay::vfs::windows_exe(prefix, Path::new(exe)),
-        ],
-        env: env.into_iter().collect(),
-        mounts: Vec::new(),
-    })
 }
 
 #[tauri::command]
@@ -953,7 +870,10 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .find(|tool| tool.id == id)
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
+        let command = tools::command(&tool, &game)?;
+        game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+        let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
         if !staging::launch::try_begin_run(&app_core.staging_watch) {
             bail!(tr!(
@@ -961,32 +881,26 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
         }
-        app_core.stop_requested.store(false, Ordering::SeqCst);
         let result = (|| -> Result<StateView> {
-            apply_impl(c)?;
-            let mut child = match tools::launch(&tool, &game, &c.db.settings) {
+            apply_staged(c, &staging)?;
+            let watched = std::fs::File::open(&staging.paths.lock)?;
+            let child = match staging.spawn_session(
+                    command,
+                    staging::state::RunKind::Tool,
+                    Some(tool.id.clone()),
+                    Some(tool.name.clone()),
+                ).with_context(|| tr!("Could not start the tool.", "Не удалось запустить инструмент.")) {
                 Ok(child) => child,
                 Err(error) => {
-                    let _ = staging.finish_run(Path::new(&game.path));
-                    let _ = clear_deployment(c);
+                    if staging.finish_run_locked(Path::new(&game.path)).is_ok() {
+                        let _ = clear_deployment(c);
+                    }
                     return Err(error);
                 }
             };
-            let pid = child.id();
-            if let Err(error) = staging.record_session(
-                staging::state::RunKind::Tool,
-                Some(tool.id.clone()),
-                Some(tool.name.clone()),
-                Some(pid),
-            ) {
-                let _ = game::stop_process_tree(pid, true);
-                let _ = child.wait();
-                let _ = staging.finish_run(Path::new(&game.path));
-                let _ = clear_deployment(c);
-                return Err(error);
-            }
+            drop(operation);
             let state = c.state_view();
-            spawn_tool_watcher(app.clone(), app_core.clone(), PathBuf::from(&game.path), staging, child);
+            spawn_process_watcher(app.clone(), app_core.clone(), game.root(), staging, watched, child);
             Ok(state)
         })();
         if result.is_err() {
@@ -1001,42 +915,71 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
 async fn stop_run(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     let app_core = core.inner().clone();
     with_core(&core, move |c| {
-        let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
-        let status = staging.status()?;
-        let Some(state) = status.run else {
-            if game::is_running() {
-                bail!(tr!(
-                    "Stalker 2 was started outside S2MM and cannot be stopped here.",
-                    "Stalker 2 запущен вне S2MM и не может быть остановлен здесь."
-                ));
-            }
-            return Ok(c.state_view());
-        };
-        match state.kind {
-            staging::state::RunKind::Tool => {
-                let Some(pid) = state.pid else {
-                    bail!(tr!(
-                        "The tool process is unknown; the run is kept for recovery.",
-                        "Процесс инструмента неизвестен; запуск сохранён для восстановления."
-                    ));
-                };
-                game::stop_process_tree(pid, true)?;
-            }
-            staging::state::RunKind::Game => game::stop_running()?,
-        }
-        if app_core.staging_watch.load(Ordering::SeqCst) {
-            // The watcher owns finish. The flag also wakes a Steam/Lutris launch
-            // that never produced a visible game process.
-            app_core.stop_requested.store(true, Ordering::SeqCst);
-        } else {
-            // App restart: there is no watcher to finish the run.
-            staging.recover_pending()?;
-            clear_deployment(c)?;
+        stop_run_impl(c, &app_core, || {
             let _ = app.emit("state-changed", ());
-        }
-        Ok(c.state_view())
+        })
     })
     .await
+}
+
+fn stop_run_impl(c: &mut Core, app_core: &AppCore, notify: impl FnOnce()) -> Result<StateView> {
+    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    let _operation = staging.lock_operation()?;
+    let status = staging.status()?;
+    let Some(state) = status.run else {
+        if game::is_running() {
+            bail!(tr!(
+                "Stalker 2 was started outside S2MM and cannot be stopped here.",
+                "Stalker 2 запущен вне S2MM и не может быть остановлен здесь."
+            ));
+        }
+        return Ok(c.state_view());
+    };
+    {
+        let process = app_core.staging_process.lock().unwrap_or_else(|p| p.into_inner()).upgrade();
+        let mut launcher = process.as_ref()
+            .filter(|process| matches!(staging.is_watched_run(&process.watched), Ok(true)))
+            .map(|process| process.lock_launcher());
+        let mut live_at_dispatch = false;
+        let mut before_stop = || {
+            // Linearize Stop at the nonblocking child check at dispatch, after
+            // scope validation. Even an unscheduled watcher cannot miss an
+            // earlier exit. The same lock gates watcher reaping/classification
+            // until the outcome of this Stop is known.
+            live_at_dispatch = launcher.as_mut()
+                .is_some_and(|launcher| matches!(launcher.child.try_wait(), Ok(None)));
+        };
+        let stopped = if let Some(scope) = &state.process_scope {
+            staging.stop_scope(scope, before_stop)?
+        } else if let Some(token) = &state.process_token {
+            before_stop();
+            game::stop_session(token)?
+        } else {
+            if state.is_steam_dispatch() {
+                bail!(tr!(
+                    "Close the game through Steam or from its own window.",
+                    "Закройте игру через Steam или из её окна."
+                ));
+            }
+            if staging.session_running(&state)? {
+                bail!(tr!(
+                    "S2MM cannot verify the process from the previous version. Close it manually to recover the session.",
+                    "S2MM не может проверить процесс предыдущей версии. Закройте его вручную, чтобы восстановить сессию."
+                ));
+            }
+            false
+        };
+        if let Some(launcher) = launcher.as_mut() {
+            launcher.stopped |= stopped && live_at_dispatch;
+        }
+    }
+    if !app_core.staging_watch.load(Ordering::SeqCst) {
+        // App restart: there is no watcher to finish the run.
+        staging.recover_pending_locked()?;
+        clear_deployment(c)?;
+        notify();
+    }
+    Ok(c.state_view())
 }
 
 struct StagingWatchGuard(Arc<AtomicBool>);
@@ -1047,17 +990,27 @@ impl Drop for StagingWatchGuard {
     }
 }
 
-fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::state::Staging, game_path: &Path) {
-    match staging.finish_run(game_path) {
-        Ok(result) => {
-            let cleared = {
-                let mut c = app_core.lock();
-                clear_deployment(&mut c)
-            };
+fn finish_and_clear(
+    app_core: &AppCore,
+    staging: &staging::state::Staging,
+    game_path: &Path,
+    watched: &std::fs::File,
+    failed_exit: Option<ExitStatus>,
+    notify: impl FnOnce(&str, String),
+) {
+    let finished = {
+        let mut c = app_core.lock();
+        staging.lock_operation().and_then(|_operation| {
+            staging.finish_watched_run_locked(game_path, watched)
+                .map(|result| result.map(|result| (result, clear_deployment(&mut c))))
+        })
+    };
+    match finished {
+        Ok(None) => {}
+        Ok(Some((result, cleared))) => {
             if let Err(error) = cleared {
                 eprintln!("staging: deployment clear failed: {error:#}");
-                notice(
-                    app,
+                notify(
                     "error",
                     tr!(
                         "Staging finished, but deployment.json could not be cleared: {error:#}",
@@ -1071,8 +1024,19 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
                 "staging: run finished; {} removed, {} restored, {} moved to Overwrite, {} configs captured, {} folders cleaned",
                 result.removed, result.restored, result.moved_to_overwrite, result.captured, result.removed_dirs
             );
-            notice(
-                app,
+            if let Some(status) = failed_exit {
+                eprintln!("staging: owned process failed: {status}");
+                notify(
+                    "error",
+                    tr!(
+                        "The launched process exited unsuccessfully ({status}). Staging was cleaned up.",
+                        "Запущенный процесс завершился с ошибкой ({status}). Staging очищен.",
+                        status = status
+                    ),
+                );
+                return;
+            }
+            notify(
                 "success",
                 tr!(
                     "Staging finished: {removed} removed, {restored} restored, {moved} moved to Overwrite, {captured} config changes saved, {dirs} folders cleaned.",
@@ -1087,34 +1051,46 @@ fn finish_and_clear(app: &AppHandle, app_core: &AppCore, staging: &staging::stat
         }
         Err(error) => {
             eprintln!("staging: finish failed: {error:#}");
-            notice(
-                app,
-                "error",
+            let message = if let Some(status) = failed_exit {
+                tr!(
+                    "The launched process exited unsuccessfully ({status}) and staging cleanup failed: {error:#}. The run is kept for recovery.",
+                    "Запущенный процесс завершился с ошибкой ({status}), и не удалось очистить staging: {error:#}. Запуск сохранён для восстановления.",
+                    status = status, error = error
+                )
+            } else {
                 tr!(
                     "Staging after process exit failed: {error:#}. The run is kept for recovery.",
                     "Staging после завершения процесса не удался: {error:#}. Запуск сохранён для восстановления.",
                     error = error
-                ),
-            );
+                )
+            };
+            notify("error", message);
         }
     }
 }
 
 /// Waits off the UI thread and finishes the staging run once the game exits.
-fn spawn_game_watcher(app: AppHandle, app_core: AppCore, game_path: PathBuf, staging: staging::state::Staging) {
+fn spawn_game_watcher(
+    app: AppHandle,
+    app_core: AppCore,
+    game_path: PathBuf,
+    staging: staging::state::Staging,
+    watched: std::fs::File,
+) {
     std::thread::spawn(move || {
         let _guard = StagingWatchGuard(app_core.staging_watch.clone());
         let started = std::time::Instant::now();
-        let outcome = staging::launch::run_until_exit_with(
+        let outcome = staging::launch::run_until_exit(
             game::is_running,
-            || app_core.stop_requested.load(Ordering::SeqCst),
             &staging::launch::WaitTiming::default(),
             || started.elapsed(),
             std::thread::sleep,
         );
         match outcome {
             staging::launch::WaitOutcome::Exited | staging::launch::WaitOutcome::Cancelled => {
-                finish_and_clear(&app, &app_core, &staging, &game_path)
+                finish_and_clear(&app_core, &staging, &game_path, &watched, None, |kind, message| {
+                    notice(&app, kind, message);
+                });
             }
             staging::launch::WaitOutcome::NeverAppeared => {
                 eprintln!("staging: game did not appear within the grace period; keeping the run for recovery");
@@ -1143,32 +1119,99 @@ fn spawn_game_watcher(app: AppHandle, app_core: AppCore, game_path: PathBuf, sta
     });
 }
 
-fn spawn_tool_watcher(
+struct WatchedProcess {
+    watched: std::fs::File,
+    launcher: Mutex<WatchedLauncher>,
+}
+
+struct WatchedLauncher {
+    child: Child,
+    stopped: bool,
+}
+
+impl WatchedProcess {
+    fn register(app_core: &AppCore, watched: std::fs::File, child: Child) -> Arc<Self> {
+        let process = Arc::new(Self {
+            watched,
+            launcher: Mutex::new(WatchedLauncher { child, stopped: false }),
+        });
+        *app_core.staging_process.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(&process);
+        process
+    }
+
+    fn lock_launcher(&self) -> MutexGuard<'_, WatchedLauncher> {
+        self.launcher.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn wait_for_failure(&self) -> std::io::Result<Option<ExitStatus>> {
+        loop {
+            {
+                let mut launcher = self.lock_launcher();
+                if let Some(status) = launcher.child.try_wait()? {
+                    return Ok((!status.success() && !launcher.stopped).then_some(status));
+                }
+            }
+            // Do not block Stop (or hold the core or staging lock) while
+            // waiting on a live launcher.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+fn spawn_process_watcher(
     app: AppHandle,
     app_core: AppCore,
     game_path: PathBuf,
     staging: staging::state::Staging,
-    mut child: std::process::Child,
+    watched: std::fs::File,
+    child: Child,
 ) {
+    let process = WatchedProcess::register(&app_core, watched, child);
     std::thread::spawn(move || {
         let _guard = StagingWatchGuard(app_core.staging_watch.clone());
-        match child.wait() {
-            Ok(_) => finish_and_clear(&app, &app_core, &staging, &game_path),
-            Err(error) => {
-                eprintln!("staging: tool wait failed: {error:#}");
-                notice(
-                    &app,
-                    "error",
-                    tr!(
-                        "The tool could not be watched: {error:#}. The run is kept for recovery.",
-                        "Не удалось отследить инструмент: {error:#}. Запуск сохранён для восстановления.",
-                        error = error
-                    ),
-                );
-            }
-        }
+        finish_owned_process(
+            &app_core, &staging, &game_path, &process,
+            || wait_for_owned_shutdown(&staging),
+            |kind, message| notice(&app, kind, message),
+        );
         let _ = app.emit("state-changed", ());
     });
+}
+
+fn finish_owned_process(
+    app_core: &AppCore,
+    staging: &staging::state::Staging,
+    game_path: &Path,
+    process: &WatchedProcess,
+    wait_for_shutdown: impl FnOnce(),
+    notify: impl FnOnce(&str, String),
+) {
+    match process.wait_for_failure() {
+        Ok(failed_exit) => {
+            wait_for_shutdown();
+            finish_and_clear(app_core, staging, game_path, &process.watched, failed_exit, notify);
+        }
+        Err(error) => {
+            eprintln!("staging: process wait failed: {error:#}");
+            notify(
+                "error",
+                tr!(
+                    "Could not wait for the process: {error:#}. The run is kept for recovery.",
+                    "Не удалось дождаться завершения процесса: {error:#}. Запуск сохранён для восстановления.",
+                    error = error
+                ),
+            );
+        }
+    }
+}
+
+fn wait_for_owned_shutdown(staging: &staging::state::Staging) {
+    let started = std::time::Instant::now();
+    staging::launch::wait_for_shutdown(
+        || staging.ensure_run_stopped().is_err(),
+        || started.elapsed(),
+        std::thread::sleep,
+    );
 }
 
 #[tauri::command]
@@ -2124,7 +2167,7 @@ fn capture_changed_generated(c: &mut Core, g: &GameInfo, library: &Path) -> Resu
     Ok(adopted)
 }
 
-fn lutris_desired_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
+fn desired_dll_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
     let prefix = format!("{}/", game.binaries_dir);
     let mut desired = BTreeMap::new();
     for file in &plan.files {
@@ -2148,63 +2191,24 @@ fn lutris_desired_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<Stri
     desired
 }
 
-fn sync_lutris_overrides(c: &mut Core, game: &GameInfo, plan: &plan::Plan) {
-    if !c.db.settings.manage_lutris_overrides || c.db.settings.launch_method != LaunchMethod::Lutris {
-        return;
-    }
-    let Some(config) = crate::lutris::config_for_root(&game.root()) else {
-        c.recovery_warnings.push(tr!(
-            "The Lutris configuration for this game was not found; DLL overrides were not set.",
-            "Конфигурация Lutris для этой игры не найдена; DLL-overrides не были заданы."
-        ));
-        return;
-    };
-    let desired = lutris_desired_overrides(game, plan);
-    let state = c.paths.data.join("lutris-overrides.json");
-    match crate::lutris::sync_overrides(&config, &desired, &state) {
-        Ok(report) => {
-            for key in report.conflicts {
-                c.recovery_warnings.push(tr!(
-                    "Lutris DLL override “{key}” was left unchanged because a different value is already set.",
-                    "DLL-override Lutris «{key}» не изменён, так как уже задано другое значение.",
-                    key = key
-                ));
-            }
-        }
-        Err(e) => c.recovery_warnings.push(tr!(
-            "Could not update Lutris DLL overrides: {e:#}",
-            "Не удалось обновить DLL-overrides Lutris: {e:#}",
-            e = e
-        )),
-    }
-}
-
-fn cleanup_lutris_overrides(c: &mut Core) {
-    let state = c.paths.data.join("lutris-overrides.json");
-    if let Err(e) = crate::lutris::cleanup_overrides(&state) {
-        c.recovery_warnings.push(tr!(
-            "Could not remove Lutris DLL overrides: {e:#}",
-            "Не удалось удалить DLL-overrides Lutris: {e:#}",
-            e = e
-        ));
-    }
-}
-
 /// Recovers a leftover staging run before a flow that rewrites the deployment.
 /// The recovery check refuses while the game is running and changes nothing then.
-fn recover_active_staging_run(c: &Core) -> Result<()> {
+fn lock_and_recover_staging(c: &mut Core) -> Result<staging::state::OperationLock> {
     let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    let operation = staging.lock_operation()?;
     let status = staging.status()?;
-    if !status.running && !status.stale_lock {
-        return Ok(());
+    if status.running || status.stale_lock {
+        staging.recover_pending_locked().with_context(|| {
+            tr!(
+                "The previous staging run could not be recovered; the operation was aborted.",
+                "Предыдущий staging-запуск не удалось восстановить; операция прервана."
+            )
+        })?;
     }
-    staging.recover_pending().with_context(|| {
-        tr!(
-            "The previous staging run could not be recovered; the operation was aborted.",
-            "Предыдущий staging-запуск не удалось восстановить; операция прервана."
-        )
-    })?;
-    Ok(())
+    if status.running {
+        clear_deployment(c)?;
+    }
+    Ok(operation)
 }
 
 fn clear_deployment(c: &mut Core) -> Result<()> {
@@ -2213,22 +2217,36 @@ fn clear_deployment(c: &mut Core) -> Result<()> {
 }
 
 fn apply_impl(c: &mut Core) -> Result<ApplyOutcome> {
+    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    let _operation = staging.lock_operation()?;
+    apply_staged(c, &staging)
+}
+
+fn apply_staged(c: &mut Core, staging: &staging::state::Staging) -> Result<ApplyOutcome> {
     let g = c.require_game()?;
     let library = c.mods_dir();
-    let mut generated = capture_changed_generated(c, &g, &library)?;
+    let mut generated = Vec::new();
+    let recovered = staging.prepare_apply_locked(|previous_game| {
+        let deployment_game = if c.deployment.game_path.is_empty() { &g.path } else { &c.deployment.game_path };
+        if previous_game == Path::new(deployment_game) {
+            let previous = game::inspect(previous_game, &c.db.settings);
+            generated.extend(capture_changed_generated(c, &previous, &library)?);
+        }
+        Ok(())
+    }).with_context(|| tr!(
+        "Could not prepare staging for Apply.",
+        "Не удалось подготовить staging к применению."
+    ))?;
+    if recovered {
+        clear_deployment(c)?;
+    } else {
+        generated.extend(capture_changed_generated(c, &g, &library)?);
+    }
     generated.extend(adopt_unmanaged_generated(c, &g, &library)?);
     let plan = plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite));
-    // Mode C: snapshot before touching the game. A run left over from an
-    // earlier apply/launch is recovered first; recovery refuses while the
-    // game/tool is running and never deploys on top of stale state.
-    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
-    if let Err(error) = staging.begin_apply_run(Path::new(&g.path), &plan, &c.deployment) {
+    // Take the new baseline after recovery and generated-file processing.
+    if let Err(error) = staging.begin_run(Path::new(&g.path), &plan, &c.deployment) {
         match error {
-            staging::state::BeginRunError::Recovery(error) => bail!(tr!(
-                "The previous staging run could not be recovered: {error:#}. Run `staging recover` first.",
-                "Предыдущий staging-запуск не удалось восстановить: {error:#}. Сначала выполните «staging recover».",
-                error = error
-            )),
             staging::state::BeginRunError::AlreadyRunning { .. } => bail!(tr!(
                 "A staging run is already active. Run `staging recover` first.",
                 "Staging-запуск уже активен. Сначала выполните «staging recover»."
@@ -2242,7 +2260,6 @@ fn apply_impl(c: &mut Core) -> Result<ApplyOutcome> {
     staging.record_deployment(Path::new(&g.path), &plan, &r.deployment)?;
     c.deployment = r.deployment;
     write_json(&c.paths.deployment, &c.deployment)?;
-    sync_lutris_overrides(c, &g, &plan);
     Ok(ApplyOutcome { state: c.state_view(), placed: r.placed, removed: r.removed, kept: r.kept, generated })
 }
 
@@ -2314,11 +2331,10 @@ async fn overwrite_clear(core: State<'_, AppCore>) -> Res<StateView> {
 async fn purge(core: State<'_, AppCore>) -> Res<StateView> {
     with_core(&core, |c| {
         let g = c.require_game()?;
-        recover_active_staging_run(c)?;
+        let _operation = lock_and_recover_staging(c)?;
         deploy::purge(&g, &c.deployment)?;
         c.deployment = Deployment::default();
         write_json(&c.paths.deployment, &c.deployment)?;
-        cleanup_lutris_overrides(c);
         Ok(c.state_view())
     })
     .await
@@ -2335,14 +2351,13 @@ struct VanillaOutcome {
 async fn restore_vanilla(core: State<'_, AppCore>, options: vanilla::VanillaOptions) -> Res<VanillaOutcome> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
-        recover_active_staging_run(c)?;
+        let _operation = lock_and_recover_staging(c)?;
         let config = vanilla::config_dirs(config_dir(c).as_deref());
         let report = vanilla::restore(&g, &c.deployment, options, &c.paths.data.join("vanilla-sicherung"), &config)?;
         c.deployment = Deployment::default();
         write_json(&c.paths.deployment, &c.deployment)?;
         c.db.active_profile = model::VANILLA_ID.into();
         c.db.settings.first_run_done = true;
-        cleanup_lutris_overrides(c);
         c.save()?;
         Ok(VanillaOutcome { state: c.state_view(), report })
     })
@@ -3330,9 +3345,11 @@ pub(crate) fn portable_data_dir() -> PathBuf {
     PathBuf::from("S2MM-Daten")
 }
 
-fn load_headless_core() -> Result<Core> {
+fn load_headless_core(read_only: bool) -> Result<Core> {
     let paths = Arc::new(Paths::new(portable_data_dir()));
-    std::fs::create_dir_all(&paths.data)?;
+    if !read_only {
+        std::fs::create_dir_all(&paths.data)?;
+    }
     let (mut db, warnings) = persistence::load(&paths.data, &paths.mods)?;
     db.normalize();
     if db.settings.language != "auto" {
@@ -3342,10 +3359,24 @@ fn load_headless_core() -> Result<Core> {
     Ok(Core { paths, db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings: warnings })
 }
 
+fn cli_apply_yes(core: &mut Core, g: &GameInfo, library: &Path) -> Result<(deploy::ApplyResult, Vec<String>)> {
+    let _operation = lock_and_recover_staging(core)?;
+    if game::is_running() {
+        bail!(tr!("Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
+    }
+    let mut generated = capture_changed_generated(core, g, library)?;
+    generated.extend(adopt_unmanaged_generated(core, g, library)?);
+    let plan = plan::build_with_overwrite(&core.db, g, library, Some(&core.paths.overwrite));
+    let result = deploy::apply(g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
+    core.deployment = result.deployment.clone();
+    write_json(&core.paths.deployment, &core.deployment)?;
+    Ok((result, generated))
+}
+
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "overlay" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "overlay" | "launch" | "help" | "--help" | "-h")
     )
 }
 
@@ -3375,6 +3406,7 @@ fn cli_usage() {
            s2mm overlay farm [--json]\n\
            s2mm overlay run -- <command> [args...]\n\
            s2mm overlay launch [--dry-run]\n\
+           s2mm launch --dry-run\n\
            s2mm overlay session [--json]\n\
            s2mm overlay finish [--json]\n\
          \n\
@@ -3406,7 +3438,10 @@ pub fn run_cli() -> Result<()> {
         _ => {}
     }
 
-    let mut core = load_headless_core()?;
+    let subcommand = args.get(1).map(String::as_str);
+    let launch_dry_run = matches!((command, subcommand), ("launch", Some("--dry-run")))
+        || (matches!((command, subcommand), ("overlay", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
+    let mut core = load_headless_core(launch_dry_run)?;
     match command {
         "state" => {
             let profile = core.db.profile().clone();
@@ -3532,14 +3567,7 @@ pub fn run_cli() -> Result<()> {
                 });
                 return Ok(());
             }
-            recover_active_staging_run(&core)?;
-            let mut generated = capture_changed_generated(&mut core, &g, &library)?;
-            generated.extend(adopt_unmanaged_generated(&mut core, &g, &library)?);
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
-            let result = deploy::apply(&g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
-            core.deployment = result.deployment;
-            write_json(&core.paths.deployment, &core.deployment)?;
-            sync_lutris_overrides(&mut core, &g, &plan);
+            let (result, generated) = cli_apply_yes(&mut core, &g, &library)?;
             println!(
                 "applied: {} placed, {} removed, {} kept{}",
                 result.placed,
@@ -3730,11 +3758,11 @@ pub fn run_cli() -> Result<()> {
                     });
                 }
                 "recover" => {
+                    let _operation = staging.lock_operation()?;
                     let had_run = staging.status()?.running;
-                    let outcome = staging.recover_pending()?;
+                    let outcome = staging.recover_pending_locked()?;
                     if had_run {
-                        core.deployment = Deployment::default();
-                        write_json(&core.paths.deployment, &core.deployment)?;
+                        clear_deployment(&mut core)?;
                     }
                     let value = serde_json::to_value(&outcome)?;
                     json_or(json, value, || {
@@ -3858,25 +3886,67 @@ pub fn run_cli() -> Result<()> {
                 _ => bail!("unknown profile command: {sub}"),
             }
         }
+        "launch" => {
+            if !launch_dry_run {
+                bail!("usage: s2mm launch --dry-run");
+            }
+            let game = core.require_game()?;
+            let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
+            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.overlay_staging)?;
+            println!("{}", serde_json::to_string_pretty(&spec)?);
+        }
         "overlay" => {
             let game = core.require_game()?;
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
-            let specs = overlay::specs_from_plan(&plan, &core.db);
-            let layers = overlay::build_layers(&specs, &overlay::layers_root(&core.paths.data))?;
             let sub = args.get(1).map(String::as_str).unwrap_or("farm");
-            match sub {
-                "farm" => {
-                    let value = serde_json::json!({
-                        "game": game.path,
-                        "upper": core.paths.overwrite,
-                        "layers": layers,
-                    });
-                    json_or(json, value, || {
-                        print!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                    });
+            if sub == "launch" {
+                let (spec, use_vfs) = game_launch_spec(&core, &game, &plan, true)?;
+                if !use_vfs {
+                    bail!("Steam does not support S2MM's VFS launch");
                 }
-                "run" => {
+                if launch_dry_run {
+                    println!("{}", serde_json::to_string_pretty(&spec)?);
+                    return Ok(());
+                }
+                game::require_scope_manager()?;
+                let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+                let operation = staging.lock_operation()?;
+                staging.ensure_run_stopped()?;
+                overlay::vfs::ensure_shim(&core.paths.data)?;
+                begin_overlay_run(&mut core, &game, &staging)?;
+                let watched = std::fs::File::open(&staging.paths.lock)?;
+                let mut child = spawn_staged_game(&mut core, &game, &staging, &spec, true)?;
+                drop(operation);
+                let status = child.wait()?;
+                wait_for_owned_shutdown(&staging);
+                let _operation = staging.lock_operation()?;
+                if staging.finish_watched_run_locked(&game.root(), &watched)?.is_some() {
+                    clear_deployment(&mut core)?;
+                }
+                if !status.success() {
+                    bail!("The Proton launch did not exit successfully");
+                }
+                return Ok(());
+            }
+            let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+            match sub {
+                "farm" | "run" => {
+                    let _operation = staging.lock_operation()?;
+                    staging.ensure_run_stopped()?;
+                    let specs = overlay::specs_from_plan(&plan, &core.db);
+                    let layers = overlay::build_layers(&specs, &overlay::layers_root(&core.paths.data))?;
+                    if sub == "farm" {
+                        let value = serde_json::json!({
+                            "game": game.path,
+                            "upper": core.paths.overwrite,
+                            "layers": layers,
+                        });
+                        json_or(json, value, || {
+                            print!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                        });
+                        return Ok(());
+                    }
                     let argv: Vec<String> = match args.iter().position(|arg| arg == "--") {
                         Some(index) => args[index + 1..].to_vec(),
                         None => bail!("usage: s2mm overlay run -- <command> [args...]"),
@@ -3907,43 +3977,6 @@ pub fn run_cli() -> Result<()> {
                         }
                     }
                 }
-                "launch" => {
-                    // Builds the same direct Proton spec the app uses for a Run.
-                    let dry_run = args.iter().any(|arg| arg == "--dry-run");
-                    {
-                        let runtime = lutris::runtime_for_root(&game.root())?
-                            .ok_or_else(|| anyhow!("no Lutris runtime for this game"))?;
-                        if dry_run {
-                            let exe_dir = overlay_exe_dir(&game);
-                            let (mounts, _) = overlay::plan_layout(&plan, exe_dir.as_deref());
-                            let session = overlay::session::OverlaySession {
-                                game: game.path.clone(),
-                                upper: core.paths.overwrite.to_string_lossy().into_owned(),
-                                work: String::new(),
-                                layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
-                                started_at: now(),
-                                origins: overlay::session::origins_from_plan(&plan),
-                                upper_before: Default::default(),
-                                mounts,
-                                deployed: vec![],
-                                vfs: true,
-                            };
-                            let spec = direct_spec(&core.paths.data, &session, &runtime, &game, &plan)?;
-                            println!("{}", serde_json::to_string_pretty(&spec)?);
-                            return Ok(());
-                        }
-                        std::fs::create_dir_all(&core.paths.overwrite)?;
-                        let session = new_overlay_session(&core, &game, &plan, &layers, "cli")?;
-                        let spec = direct_spec(&core.paths.data, &session, &runtime, &game, &plan)?;
-                        session.save(&core.paths.data)?;
-                        println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                        let status = overlay::ns::execute(&spec)?;
-                        overlay::session::finish(&core.paths.data, &core.paths.overwrite)?;
-                        if !status.success() {
-                            bail!("command exited with {status}");
-                        }
-                    }
-                }
                 "session" => {
                     match overlay::session::OverlaySession::load(&core.paths.data)? {
                         Some(session) => {
@@ -3961,6 +3994,10 @@ pub fn run_cli() -> Result<()> {
                     }
                 }
                 "finish" => {
+                    let _operation = staging.lock_operation()?;
+                    if staging.status()?.running {
+                        bail!("Use `s2mm staging recover` to finish a staged game or tool.");
+                    }
                     let report = overlay::session::finish(&core.paths.data, &core.paths.overwrite)?;
                     let value = serde_json::to_value(&report)?;
                     json_or(json, value, || {
@@ -4021,15 +4058,20 @@ pub fn run() {
             // Mode C: a crash during a previous staging run leaves a manifest and
             // baseline behind. Restore the game before the UI offers another run.
             let staging = staging::state::Staging::new(&paths.data, &paths.overwrite);
-            let had_run = staging.status().map(|status| status.running).unwrap_or(false);
-            match staging.recover_pending() {
-                Ok(outcome) => {
-                    if had_run {
+            let recovery = (|| -> Result<_> {
+                let _operation = staging.lock_operation()?;
+                let had_run = staging.status()?.running;
+                let outcome = staging.recover_pending_locked()?;
+                if had_run {
                         // The game folder is clean after recovery; do not reuse
                         // stale backup paths or keep the deployment marked applied.
                         deployment = Deployment::default();
                         write_json(&paths.deployment, &deployment)?;
-                    }
+                }
+                Ok(outcome)
+            })();
+            match recovery {
+                Ok(outcome) => {
                     if outcome.actions > 0 {
                         recovery_warnings.push(tr!(
                             "Staging recovery: {removed} removed, {restored} restored, {moved} moved to Overwrite, {dirs} folders cleaned.",
@@ -4094,7 +4136,7 @@ pub fn run() {
                 paths,
                 downloads: Arc::new(Mutex::new(downloads)),
                 staging_watch: Arc::new(AtomicBool::new(false)),
-                stop_requested: Arc::new(AtomicBool::new(false)),
+                staging_process: Default::default(),
             };
             app.manage(app_core.clone());
 
@@ -4117,6 +4159,9 @@ pub fn run() {
             get_state,
             detect_games,
             detect_lutris_games,
+            detect_proton_runners,
+            import_launch_profile,
+            save_launch_profile,
             set_game_path,
             save_settings,
             set_mod_library,
@@ -4205,59 +4250,6 @@ pub fn run() {
 mod library_tests {
     use super::*;
 
-    #[test]
-    fn dll_overrides_are_grouped_by_value() {
-        let overrides = BTreeMap::from([
-            ("dwmapi".to_string(), "n,b".to_string()),
-            ("version".to_string(), "n,b".to_string()),
-            ("winmm".to_string(), "b".to_string()),
-            ("ignored".to_string(), String::new()),
-        ]);
-        let text = format_dll_overrides(&overrides);
-        assert!(text.contains("dwmapi,version=n,b"), "{text}");
-        assert!(text.contains("winmm=b"), "{text}");
-        assert!(!text.contains("ignored"), "{text}");
-    }
-
-    #[test]
-    fn overlay_needs_a_proton_script_and_a_prefix() {
-        let dir = std::env::temp_dir().join(format!("s2mm-proton-ready-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let runner = dir.join("runner");
-        let prefix = dir.join("prefix");
-        std::fs::create_dir_all(&prefix).unwrap();
-
-        assert!(!proton_runner_ready(None, &prefix), "no runner configured");
-        assert!(
-            !proton_runner_ready(Some(&runner), &prefix),
-            "a plain Wine runner has no proton script"
-        );
-
-        std::fs::create_dir_all(&runner).unwrap();
-        assert!(
-            !proton_runner_ready(Some(&runner), &prefix),
-            "a proton directory is not a script"
-        );
-
-        std::fs::write(runner.join("proton"), b"#!/bin/sh\n").unwrap();
-        assert!(
-            !proton_runner_ready(Some(&runner), &prefix),
-            "a proton script must be executable"
-        );
-
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(runner.join("proton")).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(runner.join("proton"), permissions).unwrap();
-        assert!(proton_runner_ready(Some(&runner), &prefix));
-        assert!(
-            !proton_runner_ready(Some(&runner), &dir.join("missing-prefix")),
-            "an overlay run needs the Lutris prefix"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     fn core_with_library(data: &Path) -> Core {
         Core {
             paths: Arc::new(Paths::new(data.to_path_buf())),
@@ -4267,6 +4259,445 @@ mod library_tests {
             nexus_user: None,
             recovery_warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn apply_captures_generated_changes_only_after_ownership_is_safe() {
+        let root = std::env::temp_dir().join(format!("s2mm-apply-busy-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let game = root.join("game");
+        let target = "Stalker2/Content/Paks/~mods/patch.pak";
+        let logical = "patch.pak";
+        let source = data.join("mods/patch/files").join(logical);
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks/~mods")).unwrap();
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"original").unwrap();
+
+        let mut core = core_with_library(&data);
+        core.db = persistence::load(&data, &core.paths.mods).unwrap().0;
+        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
+        let entry = core.db.find_mod_mut("patch").unwrap();
+        entry.generated_from = Some("base".into());
+        entry.fixed_targets.insert(logical.into(), target.into());
+        core.deployment.game_path = game.to_string_lossy().into_owned();
+        core.deployment.files.push(model::DeployedFile {
+            target: target.into(),
+            source: source.to_string_lossy().into_owned(),
+            mod_id: "patch".into(),
+            size: 8,
+            mtime: 0,
+            backup: None,
+        });
+        let plan = plan::Plan {
+            files: vec![plan::PlannedFile {
+                mod_id: "patch".into(),
+                src: source.clone(),
+                logical: logical.into(),
+                target: target.into(),
+                kind: layout::TargetKind::Pak,
+                size: 8,
+                mtime: 0,
+            }],
+            ..Default::default()
+        };
+        let staging = staging::state::Staging::new(&data, &core.paths.overwrite);
+        staging.begin_run(&game, &plan, &core.deployment).unwrap();
+        std::fs::write(game.join(target), b"changed content").unwrap();
+        let mut run: staging::state::RunState = read_json(&staging.paths.run).unwrap();
+        run.process_scope = Some("invalid.scope".into());
+        write_json(&staging.paths.run, &run).unwrap();
+
+        let error = apply_impl(&mut core).err().expect("Apply must refuse unknown ownership");
+        let contents = std::fs::read(&source).unwrap();
+        let run_after: staging::state::RunState = read_json(&staging.paths.run).unwrap();
+        assert_eq!(run_after, run);
+
+        run.process_scope = None;
+        write_json(&staging.paths.run, &run).unwrap();
+        let applied = apply_impl(&mut core).unwrap();
+        let captured = std::fs::read(&source).unwrap();
+        let recovered = !game.join(target).exists();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(format!("{error:#}").contains("invalid S2MM scope name"));
+        assert_eq!(contents, b"original");
+        assert_eq!(applied.generated.len(), 1);
+        assert_eq!(captured, b"changed content");
+        assert!(recovered);
+    }
+
+    #[test]
+    fn cli_apply_refuses_running_game_without_mutating_generated_files() {
+        fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+            let mut entries = walkdir::WalkDir::new(root).into_iter().map(|entry| {
+                let entry = entry.unwrap();
+                let content = entry.file_type().is_file().then(|| std::fs::read(entry.path()).unwrap());
+                (entry.path().strip_prefix(root).unwrap().to_path_buf(), content)
+            }).collect::<Vec<_>>();
+            entries.sort();
+            entries
+        }
+        let root = std::env::temp_dir().join(format!("s2mm-cli-busy-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let game = root.join("game");
+        let target = "Stalker2/Content/Paks/~mods/patch.pak";
+        let source = data.join("mods/patch/files/patch.pak");
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks/~mods")).unwrap();
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"library-original").unwrap();
+        std::fs::write(game.join(target), b"game-generated").unwrap();
+        let mut core = core_with_library(&data);
+        core.db = persistence::load(&data, &core.paths.mods).unwrap().0;
+        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
+        let patch = core.db.find_mod_mut("patch").unwrap();
+        patch.generated_from = Some("base".into());
+        patch.fixed_targets.insert("patch.pak".into(), target.into());
+        core.db.profile_mut().mods.iter_mut().find(|m| m.id == "patch").unwrap().enabled = true;
+        let g = core.require_game().unwrap();
+        let library = core.mods_dir();
+        let before_game = snapshot(&game);
+        let before_library = snapshot(&library);
+        let result = game::with_test_running(true, || cli_apply_yes(&mut core, &g, &library));
+        assert_eq!(snapshot(&game), before_game);
+        assert_eq!(snapshot(&library), before_library);
+        assert_eq!(std::fs::read(&source).unwrap(), b"library-original");
+        assert_eq!(std::fs::read(game.join(target)).unwrap(), b"game-generated");
+        let error = result.err().expect("running game must be refused");
+        assert!(format!("{error:#}").contains("running"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unsuccessful_owned_exit_cleans_staging_and_reports_an_error_once() {
+        let run = WatchTestRun::new();
+        let token = run.legacy_token();
+        // Keep the launcher alive during this no-op Stop. It is not a member
+        // of the token session, so Stop must not suppress a subsequent failure.
+        let mut child = std::process::Command::new("sh").args(["-c", "read -r action && exit 127"])
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let process = run.track(child);
+        assert_eq!(game::session_pid(&token).unwrap(), None);
+        run.stop();
+        use std::io::Write;
+        writeln!(input, "fail").unwrap();
+        WatchTestRun::assert_failed_exit(&run.finish(&process, || {}));
+        run.assert_cleaned();
+        assert!(run.finish(&process, || {}).is_empty());
+    }
+
+    #[test]
+    fn failed_launcher_before_stop_of_remaining_member_is_reported() {
+        let run = WatchTestRun::new();
+        let token = run.legacy_token();
+        let mut member = TestChild(std::process::Command::new("sleep").arg("30")
+            .env(game::RUN_TOKEN_ENV, &token).spawn().unwrap());
+        let process = run.track(failing_test_launcher());
+        let notices = run.finish(&process, || {
+            assert_eq!(game::session_pid(&token).unwrap(), Some(member.0.id()));
+            run.stop();
+            assert!(!member.0.wait().unwrap().success());
+        });
+        run.assert_cleaned();
+        WatchTestRun::assert_failed_exit(&notices);
+    }
+
+    struct WatchTestRun {
+        app_core: AppCore,
+        staging: staging::state::Staging,
+        game: PathBuf,
+        watched: std::fs::File,
+    }
+
+    impl WatchTestRun {
+        fn new() -> Self {
+            let data = std::env::temp_dir().join(format!("s2mm-watch-test-{}", uuid::Uuid::new_v4()));
+            let game = data.join("game");
+            std::fs::create_dir_all(&game).unwrap();
+            let core = core_with_library(&data);
+            let staging = staging::state::Staging::new(&data, &core.paths.overwrite);
+            staging.begin_run(&game, &plan::Plan::default(), &core.deployment).unwrap();
+            let watched = std::fs::File::open(&staging.paths.lock).unwrap();
+            let app_core = AppCore {
+                paths: core.paths.clone(),
+                core: Arc::new(Mutex::new(core)),
+                downloads: Default::default(),
+                staging_watch: Arc::new(AtomicBool::new(true)),
+                staging_process: Default::default(),
+            };
+            Self { app_core, staging, game, watched }
+        }
+
+        fn stop(&self) {
+            stop_run_impl(&mut self.app_core.lock(), &self.app_core, || panic!("watcher owns cleanup")).unwrap();
+        }
+
+        fn legacy_token(&self) -> String {
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            let mut state: staging::state::RunState = read_json(&self.staging.paths.run).unwrap();
+            state.process_token = Some(token.clone());
+            write_json(&self.staging.paths.run, &state).unwrap();
+            token
+        }
+
+        fn track(&self, child: Child) -> Arc<WatchedProcess> {
+            WatchedProcess::register(&self.app_core, self.watched.try_clone().unwrap(), child)
+        }
+
+        fn finish(&self, process: &WatchedProcess, wait: impl FnOnce()) -> Vec<(String, String)> {
+            let mut notices = Vec::new();
+            finish_owned_process(
+                &self.app_core, &self.staging, &self.game, process, wait,
+                |kind, message| notices.push((kind.to_owned(), message)),
+            );
+            notices
+        }
+
+        fn assert_cleaned(&self) {
+            assert!(!self.staging.paths.run.exists());
+            assert!(!self.staging.paths.lock.exists());
+        }
+
+        fn assert_failed_exit(notices: &[(String, String)]) {
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].0, "error");
+            assert!(notices[0].1.contains("127"));
+        }
+    }
+
+    impl Drop for WatchTestRun {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.app_core.paths.data);
+        }
+    }
+
+    struct TestChild(std::process::Child);
+
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn token_stop_preserves_failed_launcher_before_watcher_observes_exit() {
+        let run = WatchTestRun::new();
+        let token = run.legacy_token();
+        let mut member = TestChild(std::process::Command::new("sleep").arg("30")
+            .env(game::RUN_TOKEN_ENV, &token).spawn().unwrap());
+        let child = failing_test_launcher();
+        let pid = child.id();
+        let process = run.track(child);
+        wait_for_test_condition(|| !game::process_alive(pid));
+        assert_eq!(game::session_pid(&token).unwrap(), Some(member.0.id()));
+        run.stop();
+        assert!(!member.0.wait().unwrap().success());
+        let notices = run.finish(&process, || wait_for_owned_shutdown(&run.staging));
+        run.assert_cleaned();
+        WatchTestRun::assert_failed_exit(&notices);
+    }
+
+    fn failing_test_launcher() -> Child {
+        std::process::Command::new("sh").args(["-c", "exit 127"]).spawn().unwrap()
+    }
+
+    #[test]
+    fn failed_scope_stop_after_dispatch_preserves_error_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("S2MM_TEST_FAILED_STOP").is_none() {
+            let dir = std::env::temp_dir().join(format!("s2mm-failed-stop-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.join("systemctl");
+            std::fs::write(&script, r#"#!/bin/sh
+case "$2" in
+  show)
+    if [ -e "$S2MM_TEST_FAILED_STOP/stopped" ]; then
+      printf 'LoadState=not-found\nActiveState=inactive\n'
+    else
+      printf 'LoadState=loaded\nActiveState=active\n'
+    fi ;;
+  stop)
+    touch "$S2MM_TEST_FAILED_STOP/stopped"
+    sleep 0.3
+    exit 5 ;;
+esac
+"#).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "library_tests::failed_scope_stop_after_dispatch_preserves_error_and_cleans_up", "--nocapture"])
+                .env("S2MM_TEST_FAILED_STOP", &dir).env("PATH", path).status().unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let run = WatchTestRun::new();
+        let mut state: staging::state::RunState = read_json(&run.staging.paths.run).unwrap();
+        state.process_scope = Some(format!("s2mm-run-{}.scope", uuid::Uuid::new_v4().simple()));
+        write_json(&run.staging.paths.run, &state).unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"while [ ! -e "$S2MM_TEST_FAILED_STOP/stopped" ]; do sleep 0.01; done; exit 127"#])
+            .spawn().unwrap();
+        let process = run.track(child);
+        run.stop();
+        let notices = run.finish(&process, || {});
+        run.assert_cleaned();
+        WatchTestRun::assert_failed_exit(&notices);
+    }
+
+    fn wait_for_test_condition(mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "test child did not reach expected state");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    struct WatchTestScope(String);
+
+    impl WatchTestScope {
+        fn spawn(run: &WatchTestRun, payload: &str) -> (Self, Child) {
+            game::require_scope_manager().unwrap();
+            // The UUID is unique to this test; the production validator requires
+            // the standard scope name format.
+            let scope = Self(format!("s2mm-run-{}.scope", uuid::Uuid::new_v4().simple()));
+            let mut state: staging::state::RunState = read_json(&run.staging.paths.run).unwrap();
+            state.process_scope = Some(scope.0.clone());
+            write_json(&run.staging.paths.run, &state).unwrap();
+            let child = std::process::Command::new("systemd-run")
+                .args(["--user", "--scope", "--quiet", "--collect", "--property=TimeoutStopSec=7s", "--unit"])
+                .arg(&scope.0)
+                .args(["--", "sh", "-c", payload, "s2mm-watcher-test"])
+                .arg(&run.app_core.paths.data)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            (scope, child)
+        }
+    }
+
+    impl Drop for WatchTestScope {
+        fn drop(&mut self) {
+            let _ = game::stop_scope(&self.0, || {});
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a running systemd user manager"]
+    fn scope_stop_preserves_failed_launcher_before_watcher_observes_exit() {
+        let run = WatchTestRun::new();
+        let (scope, mut launcher) = WatchTestScope::spawn(&run, "
+            sleep 30 </dev/null &
+            echo \"$!\" > \"$1/member\"
+            read -r action && exit 127
+        ");
+        let pid = launcher.id();
+        let mut input = launcher.stdin.take().unwrap();
+        let process = run.track(launcher);
+        let member_file = run.app_core.paths.data.join("member");
+        let mut member = None;
+        wait_for_test_condition(|| {
+            member = std::fs::read_to_string(&member_file).ok().and_then(|pid| pid.trim().parse::<u32>().ok());
+            member.is_some()
+        });
+        use std::io::Write;
+        writeln!(input, "fail").unwrap();
+        // A zombie proves exit without consuming the status the watcher needs.
+        wait_for_test_condition(|| !game::process_alive(pid));
+        assert!(game::process_alive(member.unwrap()));
+        assert!(game::scope_running(&scope.0).unwrap());
+
+        // Do not schedule the watcher until Stop has drained the live scope.
+        run.stop();
+        assert!(!game::scope_running(&scope.0).unwrap());
+        assert!(!game::process_alive(member.unwrap()));
+        let notices = run.finish(&process, || wait_for_owned_shutdown(&run.staging));
+        run.assert_cleaned();
+        WatchTestRun::assert_failed_exit(&notices);
+    }
+
+    #[test]
+    #[ignore = "requires a running systemd user manager"]
+    fn scope_stop_terminates_live_launcher_without_reporting_failure() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let run = WatchTestRun::new();
+        let (scope, launcher) = WatchTestScope::spawn(&run, "exec sleep 30");
+        let executable = format!("/proc/{}/exe", launcher.id());
+        let process = run.track(launcher);
+        wait_for_test_condition(|| std::fs::read_link(&executable).is_ok_and(|path| path.ends_with("sleep")));
+        assert!(game::scope_running(&scope.0).unwrap());
+
+        let notices = std::thread::scope(|threads| {
+            let watcher = threads.spawn(|| run.finish(&process, || wait_for_owned_shutdown(&run.staging)));
+            run.stop();
+            watcher.join().unwrap()
+        });
+        assert!(!game::scope_running(&scope.0).unwrap());
+        assert_eq!(process.lock_launcher().child.try_wait().unwrap().unwrap().signal(), Some(libc::SIGTERM));
+        run.assert_cleaned();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "success");
+    }
+
+    #[test]
+    fn intentional_stop_cleans_staging_without_reporting_process_failure() {
+        let run = WatchTestRun::new();
+        let token = run.legacy_token();
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .env(game::RUN_TOKEN_ENV, &token)
+            .spawn()
+            .unwrap();
+
+        let pid = child.id();
+        let process = run.track(child);
+        assert_eq!(game::session_pid(&token).unwrap(), Some(pid));
+        run.stop();
+        run.stop();
+        let notices = run.finish(&process, || wait_for_owned_shutdown(&run.staging));
+        run.assert_cleaned();
+        assert!(!process.lock_launcher().child.try_wait().unwrap().unwrap().success());
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "success");
+    }
+
+    #[test]
+    fn failed_launcher_and_failed_cleanup_are_reported_together() {
+        let run = WatchTestRun::new();
+        let process = run.track(failing_test_launcher());
+        std::fs::remove_file(&run.staging.paths.manifest).unwrap();
+        let notices = run.finish(&process, || {});
+        WatchTestRun::assert_failed_exit(&notices);
+        assert!(notices[0].1.contains("manifest"));
+        assert!(run.staging.paths.run.exists());
+        assert!(run.staging.paths.lock.exists());
+    }
+
+    #[test]
+    fn deployment_clear_error_takes_precedence_after_failed_launcher_cleanup() {
+        let run = WatchTestRun::new();
+        let process = run.track(failing_test_launcher());
+        std::fs::create_dir(&run.app_core.paths.deployment).unwrap();
+        let notices = run.finish(&process, || {});
+        run.assert_cleaned();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, "error");
+        assert!(notices[0].1.contains("deployment.json"));
+        assert!(!notices[0].1.contains("exit status: 127"));
+    }
+
+    #[test]
+    fn failed_late_watcher_leaves_replacement_run_unchanged_and_silent() {
+        let run = WatchTestRun::new();
+        let process = run.track(failing_test_launcher());
+        let notices = run.finish(&process, || {
+            run.staging.finish_run(&run.game).unwrap();
+            run.staging.begin_run(&run.game, &plan::Plan::default(), &Deployment::default()).unwrap();
+        });
+        assert!(notices.is_empty());
+        assert!(run.staging.paths.run.exists());
+        assert!(run.staging.paths.lock.exists());
     }
 
     #[test]

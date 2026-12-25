@@ -210,18 +210,21 @@ let mods: ModView[] = [
   },
 ];
 
+const mockGamePath = params.has("lutris")
+  ? "/home/stalker/Games/stalker2"
+  : "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl";
+const mockProtonPath = "/home/stalker/.local/share/Steam/compatibilitytools.d/GE-Proton";
 const state = (): AppState => ({
   recoveryWarnings: params.has("recovery")
     ? [params.get("lang") === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
     : [],
   settings: {
-    gamePath: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl",
-    platform: "steam",
+    gamePath: mockGamePath,
+    platform: params.has("lutris") ? "gog" : "steam",
     configDir: null,
-    launchMethod: params.has("lutris") ? "lutris" : "auto",
+    launchMethod: "auto",
     launchArgs: "",
-    lutrisId: params.has("lutris") ? 7 : null,
-    manageLutrisOverrides: false,
+    gameProfile: null,
     useHardlinks: true,
     addPSuffix: true,
     preserveStructure: true,
@@ -238,14 +241,14 @@ const state = (): AppState => ({
     overlayStaging: false,
   },
   game: {
-    path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl",
-    platform: "steam",
+    path: mockGamePath,
+    platform: params.has("lutris") ? "gog" : "steam",
     valid: true,
     binariesDir: "Stalker2/Binaries/Win64",
     modsDir: "Stalker2/Content/Paks/~mods",
     ue4ssModsDir: "Stalker2/Binaries/Win64/ue4ss/Mods",
     ue4ssInstalled: true,
-    exe: "Stalker2.exe",
+    exe: params.has("lutris") ? `${mockGamePath}/Stalker2.exe` : "Stalker2.exe",
     configDir: "C:\\Users\\stalker\\AppData\\Local\\Stalker2\\Saved\\Config\\Windows",
     build: "26123434",
   },
@@ -276,6 +279,13 @@ const state = (): AppState => ({
   },
   externalTools,
   run: mockRun,
+  launchIssue:
+    (settingsOverride.launchMethod === "proton" || (params.has("lutris") && settingsOverride.launchMethod !== "steam")) &&
+    !settingsOverride.gameProfile
+      ? params.get("lang") === "ru"
+        ? "Настройте профиль Proton в настройках запуска."
+        : "Set up a Proton profile in Launch settings."
+      : null,
   asiLoader: params.has("asiMissing") ? null : "dsound.dll",
   asiPlugins: params.has("asiMissing") ? 2 : 0,
 });
@@ -612,6 +622,26 @@ export function install() {
         };
       case "detect_games":
         return [];
+      case "detect_proton_runners":
+        return [mockProtonPath];
+      case "save_launch_profile":
+        settingsOverride.gameProfile = {
+          root: mockGamePath,
+          exe: a.exe as string,
+          prefix: a.prefix as string,
+          runner: a.runner as string,
+          lutrisId: settingsOverride.gameProfile?.lutrisId ?? null,
+        };
+        return state();
+      case "import_launch_profile":
+        settingsOverride.gameProfile = {
+          root: mockGamePath,
+          exe: `${mockGamePath}/Stalker2.exe`,
+          prefix: "/home/stalker/Games/prefix",
+          runner: mockProtonPath,
+          lutrisId: Number(a.id),
+        };
+        return state();
       case "detect_lutris_games":
         return {
           games: [

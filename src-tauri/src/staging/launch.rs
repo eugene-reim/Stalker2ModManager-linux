@@ -86,6 +86,25 @@ pub fn run_until_exit_with(
     }
 }
 
+/// Give the game and its process group time to exit after the launcher exits.
+/// The caller still checks that cleanup is safe once this bounded wait ends.
+pub fn wait_for_shutdown(
+    is_running: impl Fn() -> bool,
+    mut now: impl FnMut() -> Duration,
+    mut sleep: impl FnMut(Duration),
+) {
+    let start = now();
+    let timeout = Duration::from_secs(10);
+    let poll = Duration::from_millis(100);
+    while is_running() {
+        let remaining = timeout.saturating_sub(now().saturating_sub(start));
+        if remaining.is_zero() {
+            break;
+        }
+        sleep(poll.min(remaining));
+    }
+}
+
 /// Single-flight gate for one S2MM-owned game/tool process per instance.
 pub fn try_begin_run(gate: &AtomicBool) -> bool {
     gate.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
@@ -107,6 +126,24 @@ mod tests {
             timeout: Duration::from_millis(timeout_ms),
             settle: Duration::from_millis(settle_ms),
         }
+    }
+
+    #[test]
+    fn launcher_exit_waits_for_remaining_game_processes() {
+        let clock = Cell::new(Duration::ZERO);
+        wait_for_shutdown(
+            || clock.get() < Duration::from_millis(250),
+            || clock.get(),
+            |step| clock.set(clock.get() + step),
+        );
+        assert_eq!(clock.get(), Duration::from_millis(300));
+    }
+
+    #[test]
+    fn launcher_exit_does_not_wait_forever_for_a_remaining_process() {
+        let clock = Cell::new(Duration::ZERO);
+        wait_for_shutdown(|| true, || clock.get(), |step| clock.set(clock.get() + step));
+        assert_eq!(clock.get(), Duration::from_secs(10));
     }
 
     #[test]

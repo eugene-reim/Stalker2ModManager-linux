@@ -170,6 +170,36 @@ mod tests {
     }
 
     #[test]
+    fn legacy_launch_methods_keep_the_primary_state_readable() {
+        for method in ["direct", "lutris"] {
+            let dir = temp();
+            let path = dir.join("state.json");
+            let state = serde_json::json!({
+                "mods": [entry("retained")],
+                "profiles": [],
+                "settings": {
+                    "launchMethod": method,
+                    "launchArgs": "-nosplash"
+                }
+            });
+            let bytes = serde_json::to_vec(&state).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+
+            let result = load(&dir, &dir.join("mods"));
+            let after = std::fs::read(path).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+
+            let (db, warnings) = result.unwrap();
+            assert!(warnings.is_empty());
+            assert!(db.find_mod("retained").is_some());
+            assert_eq!(db.settings.launch_method, crate::model::LaunchMethod::Proton);
+            assert_eq!(db.settings.launch_args, "-nosplash");
+            assert!(db.settings.game_profile.is_none());
+            assert_eq!(after, bytes);
+        }
+    }
+
+    #[test]
     #[ignore = "requires S2MM_TEST_DATA; reads user data but writes only to a temporary folder"]
     fn real_state_roundtrips_without_touching_original() {
         let data = std::path::PathBuf::from(std::env::var_os("S2MM_TEST_DATA").expect("Set S2MM_TEST_DATA"));

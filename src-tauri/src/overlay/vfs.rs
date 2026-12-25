@@ -36,23 +36,18 @@ pub fn ensure_shim(data: &Path) -> Result<PathBuf> {
 
 /// Prefixes Wine may use for the game directory.
 ///
-/// Wine addresses `C:` through `<prefix>/dosdevices/c:` and, when Proton sets
-/// `WINEPREFIX` to `<prefix>/pfx/`, through `<prefix>/pfx/dosdevices/c:`.
-/// Both are aliases of the same real game root; the shim maps them to the same
-/// relative paths and never resolves the symlink itself.
+/// Wine can address the game through `C:` when it lives in `drive_c`, and
+/// through `Z:` for host paths. Proton may spell either path through `pfx`.
 pub fn aliases(prefix: &Path, game: &Path) -> Vec<String> {
-    let Ok(relative) = game.strip_prefix(prefix.join("drive_c")) else {
-        return Vec::new();
-    };
-    let relative = relative.to_string_lossy().replace('\\', "/");
     let mut result = Vec::new();
-    for base in [
-        prefix.join("dosdevices").join("c:"),
-        prefix.join("pfx").join("dosdevices").join("c:"),
+    for (drive, relative) in [
+        ("c:", game.strip_prefix(prefix.join("drive_c"))),
+        ("z:", game.strip_prefix("/")),
     ] {
-        let alias = format!("{}/{}", base.to_string_lossy(), relative);
-        if !result.iter().any(|existing| existing == &alias) {
-            result.push(alias);
+        if let Ok(relative) = relative {
+            for base in [prefix.to_path_buf(), prefix.join("pfx")] {
+                result.push(base.join("dosdevices").join(drive).join(relative).to_string_lossy().into_owned());
+            }
         }
     }
     result
@@ -81,15 +76,23 @@ mod tests {
             vec![
                 "/mnt/games/Stalker 2/dosdevices/c:/GOG Games/STALKER2".to_string(),
                 "/mnt/games/Stalker 2/pfx/dosdevices/c:/GOG Games/STALKER2".to_string(),
+                "/mnt/games/Stalker 2/dosdevices/z:/mnt/games/Stalker 2/drive_c/GOG Games/STALKER2".to_string(),
+                "/mnt/games/Stalker 2/pfx/dosdevices/z:/mnt/games/Stalker 2/drive_c/GOG Games/STALKER2".to_string(),
             ]
         );
     }
 
     #[test]
-    fn game_outside_drive_c_has_no_c_alias_but_uses_z() {
+    fn game_outside_drive_c_has_z_aliases_and_uses_z() {
         let prefix = Path::new("/mnt/games/Stalker 2");
         let game = Path::new("/mnt/data/STALKER2");
-        assert!(aliases(prefix, game).is_empty());
+        assert_eq!(
+            aliases(prefix, game),
+            [
+                "/mnt/games/Stalker 2/dosdevices/z:/mnt/data/STALKER2",
+                "/mnt/games/Stalker 2/pfx/dosdevices/z:/mnt/data/STALKER2",
+            ]
+        );
         assert_eq!(
             windows_exe(prefix, Path::new("/mnt/data/STALKER2/Stalker2.exe")),
             "Z:\\mnt\\data\\STALKER2\\Stalker2.exe"

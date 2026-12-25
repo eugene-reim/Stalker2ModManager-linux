@@ -260,7 +260,7 @@ function ProfileMenu() {
 }
 
 export function TopBar() {
-  const { state, run, setState, refresh } = useStore();
+  const { state, run, setState, setPage, refresh } = useStore();
   const runTrigger = useRef<HTMLButtonElement>(null);
   const [runAnchor, setRunAnchor] = useState<{ x: number; y: number } | null>(null);
   if (!state) return null;
@@ -268,6 +268,7 @@ export function TopBar() {
   const runState = state.run;
   const owned = runState.kind === "owned";
   const external = runState.kind === "external";
+  const launchIssue = state.launchIssue;
 
   const confirmConflicts = async () => {
     if (state.dllConflicts.length === 0) return true;
@@ -277,6 +278,7 @@ export function TopBar() {
 
   const start = async (toolId?: string) => {
     setRunAnchor(null);
+    if (!toolId && launchIssue) return;
     if (!(await confirmConflicts())) return;
     const next = await run(() => (toolId ? api.runTool(toolId) : api.runGame()), {
       busy: toolId ? t("common.state.startingTool") : t("common.state.startingGame"),
@@ -320,8 +322,8 @@ export function TopBar() {
               className="rounded-r-none"
               icon={<Play size={16} />}
               onClick={() => start()}
-              disabled={!game?.valid || external}
-              title={external ? t("shell.topbar.externalGame") : undefined}
+              disabled={!game?.valid || external || !!launchIssue}
+              title={external ? t("shell.topbar.externalGame") : (launchIssue ?? undefined)}
             >
               {t("shell.topbar.run")}
             </Button>
@@ -331,7 +333,7 @@ export function TopBar() {
               aria-label={t("shell.topbar.runMenu")}
               aria-haspopup="menu"
               aria-expanded={!!runAnchor}
-              disabled={!game?.valid || external}
+              disabled={!game?.valid || external || (!!launchIssue && state.externalTools.length === 0)}
               onClick={() => {
                 if (!runTrigger.current) return;
                 const box = runTrigger.current.getBoundingClientRect();
@@ -353,6 +355,8 @@ export function TopBar() {
                     key: "run",
                     label: t("shell.topbar.runGame"),
                     icon: <Play size={15} />,
+                    disabled: !!launchIssue,
+                    hint: launchIssue ?? undefined,
                     onSelect: () => start(),
                   },
                   ...state.externalTools.map((tool, index) => ({
@@ -367,6 +371,20 @@ export function TopBar() {
               />
             )}
           </div>
+        )}
+        {!owned && !external && launchIssue && (
+          <button
+            type="button"
+            className="max-w-52 text-right text-xs text-accent hover:underline"
+            title={launchIssue}
+            onClick={() => {
+              setPage("settings");
+              requestAnimationFrame(() => document.getElementById("launch-settings")?.scrollIntoView());
+            }}
+          >
+            <span className="block truncate text-muted">{launchIssue}</span>
+            <span>{t("settings.section.launch")}</span>
+          </button>
         )}
         {external && (
           <span className="max-w-56 text-right text-[11px] leading-tight text-dim" title={t("shell.topbar.externalGame")}>

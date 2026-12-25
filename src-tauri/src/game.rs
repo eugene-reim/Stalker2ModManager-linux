@@ -2,11 +2,12 @@
 
 use crate::tr;
 
-use crate::model::{LaunchMethod, Platform, Settings};
+use crate::model::{Platform, Settings};
 use crate::util::hidden_command;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 pub const STEAM_APP_ID: &str = "1643320";
@@ -108,14 +109,17 @@ pub fn guess_platform(root: &Path) -> Platform {
 }
 
 pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
-    if let Ok(mut g) = GAME_ROOT.write() {
-        *g = Some(root.to_path_buf());
-    }
     let valid = root.join("Stalker2").join("Content").join("Paks").is_dir();
     let platform = match settings.platform {
         Platform::Unknown => guess_platform(root),
         p => p,
     };
+    if let Ok(mut location) = GAME_LOCATION.write() {
+        let prefix = settings.game_profile.as_ref()
+            .filter(|profile| !crate::launcher::uses_steam(settings.launch_method, platform) && Path::new(&profile.root) == root)
+            .map(|profile| PathBuf::from(&profile.prefix));
+        *location = Some(GameLocation { root: root.to_path_buf(), prefix });
+    }
     let bin_name = if root.join("Stalker2/Binaries/WinGDK").is_dir() && !root.join("Stalker2/Binaries/Win64").is_dir() {
         "WinGDK"
     } else {
@@ -149,15 +153,23 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
     }
 }
 
-/// Game root of the last inspected install; on Linux it locates the Proton prefix.
-static GAME_ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+struct GameLocation {
+    root: PathBuf,
+    prefix: Option<PathBuf>,
+}
+
+static GAME_LOCATION: std::sync::RwLock<Option<GameLocation>> = std::sync::RwLock::new(None);
 
 /// The game's `%LOCALAPPDATA%` inside a Wine prefix (Lutris/Bottles/Heroic) or the
 /// Steam Proton prefix
 /// (`steamapps/compatdata/1643320/pfx/drive_c/users/steamuser/AppData/Local`).
 pub fn local_appdata() -> Option<PathBuf> {
-    let root = GAME_ROOT.read().ok()?.clone()?;
-    if let Some(local) = wine_local_appdata(&root) {
+    let location = GAME_LOCATION.read().ok()?;
+    let GameLocation { root, prefix } = location.as_ref()?;
+    if let Some(prefix) = prefix {
+        return appdata_in_prefix(prefix);
+    }
+    if let Some(local) = wine_local_appdata(root) {
         return Some(local);
     }
     let steamapps = root.parent()?.parent()?;
@@ -177,7 +189,11 @@ fn wine_prefix(root: &Path) -> Option<PathBuf> {
 
 /// `%LOCALAPPDATA%` inside a Wine prefix (Lutris, Bottles, Heroic, manual Wine).
 fn wine_local_appdata(root: &Path) -> Option<PathBuf> {
-    let users = wine_prefix(root)?.join("drive_c/users");
+    appdata_in_prefix(&wine_prefix(root)?)
+}
+
+fn appdata_in_prefix(prefix: &Path) -> Option<PathBuf> {
+    let users = prefix.join("drive_c/users");
     let preferred = users.join("steamuser/AppData/Local");
     if preferred.is_dir() {
         return Some(preferred);
@@ -277,7 +293,7 @@ pub fn detect_installs() -> Vec<DetectedInstall> {
     found
 }
 
-fn steam_libraries() -> Vec<PathBuf> {
+pub(crate) fn steam_libraries() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for rel in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"] {
@@ -318,7 +334,25 @@ pub fn running_pids() -> Vec<u32> {
 }
 
 pub fn is_running() -> bool {
+    #[cfg(test)]
+    if let Some(value) = TEST_RUNNING.with(|running| running.get()) {
+        return value;
+    }
     !running_pids().is_empty()
+}
+
+#[cfg(test)]
+thread_local! { static TEST_RUNNING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
+#[cfg(test)]
+pub(crate) fn with_test_running<T>(running: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_RUNNING.with(|value| value.set(None)); }
+    }
+    TEST_RUNNING.with(|value| value.set(Some(running)));
+    let _reset = Reset;
+    f()
 }
 
 /// True while a process exists and is not a zombie. Linux reads /proc.
@@ -326,6 +360,129 @@ pub fn process_alive(pid: u32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
     let Some((_, rest)) = stat.rsplit_once(')') else { return false };
     !matches!(rest.split_whitespace().next(), Some("Z") | Some("X"))
+}
+
+pub(crate) fn require_scope_manager() -> Result<()> {
+    let output = crate::util::external_command("systemctl").args(["--user", "show", "--property=Version", "--value"]).output();
+    if output.is_ok_and(|output| output.status.success() && !output.stdout.is_empty()) {
+        return Ok(());
+    }
+    bail!(tr!(
+        "Starting this game or tool requires a running systemd user session.",
+        "Для запуска этой игры или инструмента нужен работающий пользовательский сеанс systemd."
+    ))
+}
+
+pub(crate) fn scope_running(unit: &str) -> Result<bool> {
+    let id = unit.strip_prefix("s2mm-run-").and_then(|name| name.strip_suffix(".scope"));
+    if !id.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))) {
+        bail!("invalid S2MM scope name");
+    }
+    let output = crate::util::external_command("systemctl")
+        .args(["--user", "show", "--property=LoadState", "--property=ActiveState", "--", unit])
+        .output()
+        .context("query systemd user scope")?;
+    if !output.status.success() {
+        bail!("could not query S2MM scope: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    let properties = std::str::from_utf8(&output.stdout)?;
+    let load = properties.lines().find_map(|line| line.strip_prefix("LoadState="));
+    let active = properties.lines().find_map(|line| line.strip_prefix("ActiveState="));
+    match (load, active) {
+        (Some("loaded" | "not-found"), Some("inactive")) => Ok(false),
+        (Some("loaded"), Some("active" | "activating" | "deactivating" | "reloading" | "refreshing")) => Ok(true),
+        _ => bail!("could not determine S2MM scope state: {properties}"),
+    }
+}
+
+pub(crate) fn stop_scope(unit: &str, before_stop: impl FnOnce()) -> Result<bool> {
+    if !scope_running(unit)? {
+        return Ok(false);
+    }
+    let mut command = crate::util::external_command("systemctl");
+    command.args(["--user", "stop", "--", unit]);
+    before_stop();
+    let output = command.output().context("stop systemd user scope")?;
+    if scope_running(unit)? {
+        bail!("S2MM scope is still running after Stop ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+    }
+    // Inactivity permits cleanup, but only an accepted Stop can be
+    // attributed to this dispatch by the launcher watcher.
+    Ok(output.status.success())
+}
+
+pub(crate) const RUN_TOKEN_ENV: &str = "S2MM_RUN_TOKEN";
+
+fn has_run_token(pid: u32, marker: &[u8]) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|byte| *byte == 0).any(|entry| entry == marker))
+}
+
+fn owned_processes(marker: &[u8]) -> Result<Vec<u32>> {
+    Ok(std::fs::read_dir("/proc")?
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|&pid| has_run_token(pid, marker) && process_alive(pid))
+        .collect())
+}
+
+pub(crate) fn session_pid(token: &str) -> Result<Option<u32>> {
+    let marker = format!("{RUN_TOKEN_ENV}={token}");
+    Ok(owned_processes(marker.as_bytes())?.into_iter().min())
+}
+
+pub(crate) fn stop_session(token: &str) -> Result<bool> {
+    let marker = format!("{RUN_TOKEN_ENV}={token}");
+    let mut pids = owned_processes(marker.as_bytes())?;
+    if pids.is_empty() {
+        return Ok(false);
+    }
+    for (signal, attempts) in [(libc::SIGTERM, 100), (libc::SIGKILL, 40)] {
+        for attempt in 0..attempts {
+            if attempt == 0 || signal == libc::SIGKILL {
+                for &pid in &pids {
+                    signal_session_member(pid, marker.as_bytes(), signal)?;
+                }
+            }
+            pids = owned_processes(marker.as_bytes())?;
+            if pids.is_empty() {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    bail!(tr!(
+        "The S2MM session processes could not be terminated.",
+        "Процессы сессии S2MM не удалось завершить."
+    ))
+}
+
+fn signal_session_member(pid: u32, marker: &[u8], signal: libc::c_int) -> Result<()> {
+    // Pin the process before rechecking its token, so PID reuse cannot redirect
+    // a signal to a process that replaced it after the check.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        return Err(error).context("open process handle");
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as _) };
+    if !has_run_token(pid, marker) {
+        return Ok(());
+    }
+    let result = unsafe {
+        libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0)
+    };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        return Err(error).context("signal owned process");
+    }
+    Ok(())
 }
 
 /// Tool processes are started in their own process group, so the group leader's
@@ -339,18 +496,22 @@ pub fn process_group_alive(pgid: u32) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 fn signal(args: &[&str]) {
     let _ = hidden_command("kill").args(args).stderr(std::process::Stdio::null()).status();
 }
 
+#[cfg(test)]
 fn signal_pid(pid: u32, signal_name: &str) {
     signal(&[signal_name, "--", &pid.to_string()]);
 }
 
+#[cfg(test)]
 fn signal_group(pgid: u32, signal_name: &str) {
     signal(&[signal_name, "--", &format!("-{pgid}")]);
 }
 
+#[cfg(test)]
 fn descendants(root: u32) -> Vec<u32> {
     use std::collections::HashMap;
     let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -379,6 +540,7 @@ fn descendants(root: u32) -> Vec<u32> {
 }
 
 /// Terminates a process or its process group: SIGTERM first, then SIGKILL.
+#[cfg(test)]
 pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
     if group {
         if !process_group_alive(pid) {
@@ -441,70 +603,6 @@ pub fn stop_process_tree(pid: u32, group: bool) -> Result<()> {
         "Процесс {pid} не удалось завершить.",
         pid = pid
     ));
-}
-
-/// Stops every game process found by `running_pids`.
-pub fn stop_running() -> Result<()> {
-    let pids = running_pids();
-    if pids.is_empty() {
-        return Ok(());
-    }
-    let mut first_error = None;
-    for pid in pids {
-        if let Err(error) = stop_process_tree(pid, false) {
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
-        }
-    }
-    if !running_pids().is_empty() {
-        return Err(first_error.unwrap_or_else(|| {
-            anyhow!(tr!(
-                "Stalker 2 is still running and could not be stopped.",
-                "Stalker 2 всё ещё работает, и его не удалось остановить."
-            ))
-        }));
-    }
-    Ok(())
-}
-
-/// Opens a URL with the system handler (used for steam:// links).
-fn open_url(url: &str) -> Result<()> {
-    crate::util::open_external(url)?;
-    Ok(())
-}
-
-pub fn launch(game: &GameInfo, settings: &Settings) -> Result<()> {
-    let use_steam = match settings.launch_method {
-        LaunchMethod::Steam => true,
-        LaunchMethod::Direct => false,
-        LaunchMethod::Lutris => {
-            let id = settings.lutris_id.ok_or_else(|| {
-                anyhow!(tr!(
-                    "No Lutris game selected. Choose one in Settings under “Launch”.", "Игра Lutris не выбрана. Выберите её в настройках в разделе «Запуск»."
-                ))
-            })?;
-            return crate::lutris::launch(id);
-        }
-        // On Linux Auto always opens Steam; a non-Steam install needs an
-        // explicit launch method.
-        LaunchMethod::Auto => true,
-    };
-    if use_steam {
-        let mut url = format!("steam://rungameid/{STEAM_APP_ID}");
-        if !settings.launch_args.trim().is_empty() {
-            url = format!("steam://run/{STEAM_APP_ID}//{}/", settings.launch_args.trim());
-        }
-        return open_url(&url);
-    }
-    let Some(exe) = &game.exe else {
-        bail!(tr!("No game executable found. Choose the “Steam” launch method or check the game folder.", "Исполняемый файл игры не найден. Выберите способ запуска «Steam» или проверьте папку игры."));
-    };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.current_dir(Path::new(exe).parent().unwrap_or(Path::new(".")));
-    cmd.args(settings.launch_args.split_whitespace());
-    cmd.spawn()?;
-    Ok(())
 }
 
 #[cfg(test)]

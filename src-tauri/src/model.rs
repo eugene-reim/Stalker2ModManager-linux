@@ -20,27 +20,26 @@ pub enum LaunchMethod {
     #[default]
     Auto,
     Steam,
-    Direct,
-    Lutris,
+    // Historical non-Steam selections still require an explicit game profile.
+    #[serde(alias = "direct", alias = "lutris")]
+    Proton,
 }
 
 fn yes() -> bool {
     true
 }
 
-/// Everything a Run needs, imported from one Lutris entry. The import only
-/// reads Lutris; the run path switches to this profile in 0.4.0-b PR2.
+/// Everything an S2MM-managed game launch needs, entered manually or imported.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GameProfile {
     /// Game folder (`.../STALKER2`).
     pub root: String,
     pub prefix: String,
-    /// Runner directory as Lutris configured it (a plain Wine runner also has
-    /// one); `proton_runner_ready` decides whether it can launch.
+    /// Runner directory containing the Proton script.
     pub runner: String,
     pub wine: String,
-    /// Executable Lutris starts, as an absolute path inside the prefix.
+    /// Absolute path of the Windows executable.
     pub exe: String,
     pub env: BTreeMap<String, String>,
     pub overrides: BTreeMap<String, String>,
@@ -58,12 +57,8 @@ pub struct Settings {
     pub config_dir: Option<String>,
     pub launch_method: LaunchMethod,
     pub launch_args: String,
-    /// Numeric ID of the matching entry in Lutris' database (Linux only).
-    pub lutris_id: Option<u64>,
-    /// Imported game profile. A Run needs it and never reads Lutris again.
+    /// Saved launch configuration; the game launcher never reads Lutris.
     pub game_profile: Option<GameProfile>,
-    /// Manage Wine DLL overrides in the selected Lutris game config.
-    pub manage_lutris_overrides: bool,
     #[serde(default = "yes")]
     pub use_hardlinks: bool,
     /// Append `_P` to deployed pak names so they get patch priority over the base game.
@@ -93,7 +88,7 @@ pub struct Settings {
     #[serde(default = "auto_language")]
     pub language: String,
     /// Experimental: expose mods through a per-process VFS instead of copying
-    /// them into the game folder (Linux, Lutris with a Proton runtime).
+    /// them into the game folder when S2MM owns the Proton launch.
     #[serde(default)]
     pub overlay_staging: bool,
 }
@@ -110,9 +105,7 @@ impl Default for Settings {
             config_dir: None,
             launch_method: LaunchMethod::Auto,
             launch_args: String::new(),
-            lutris_id: None,
             game_profile: None,
-            manage_lutris_overrides: false,
             use_hardlinks: true,
             add_p_suffix: true,
             preserve_structure: true,
@@ -449,6 +442,12 @@ pub struct Deployment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_proton_as_a_launch_method() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
+        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+    }
 
     #[test]
     fn migrates_old_state_and_guards_vanilla() {
