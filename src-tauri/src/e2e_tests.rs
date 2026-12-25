@@ -167,7 +167,7 @@ fn full_cycle() {
     let renamed = plan::build(&db, &g, &mods_root);
     assert!(renamed.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/version.dll"), "{:?}", renamed.files.iter().map(|f| &f.target).collect::<Vec<_>>());
     assert!(!renamed.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
-    let desired = crate::lutris_desired_overrides(&g, &renamed);
+    let desired = crate::desired_dll_overrides(&g, &renamed);
     assert_eq!(desired.get("version").map(String::as_str), Some("n,b"));
     assert!(!desired.contains_key("dwmapi"));
     db.find_mod_mut(&d_id).unwrap().dll_targets.insert("dwmapi.dll".into(), "../evil.dll".into());

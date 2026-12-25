@@ -26,6 +26,36 @@ fn write(path: &Path, text: &str) {
 }
 
 #[test]
+fn relative_enumeration_with_symlinked_root_includes_overlay() {
+    let dir = temp("symlink");
+    let root = dir.join("root");
+    let link = dir.join("game-link");
+    let layer = dir.join("layer");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    write(&root.join("dir/real.txt"), "real");
+    write(&layer.join("dir/mod.txt"), "mod");
+    let shim = dir.join("vfs.so");
+    fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
+    let output = Command::new("/bin/sh")
+        .args(["-c", r#"
+set -eu
+[ "$(ls "$1/dir" | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
+[ "$(ls "$2/dir" | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
+cd "$1/dir"
+[ "$(ls . | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
+[ "$(cat mod.txt)" = "mod" ]
+"#, "sh"])
+        .arg(&link)
+        .arg(&root)
+        .env("LD_PRELOAD", &shim)
+        .env("S2MM_VFS_ROOT", &link)
+        .env("S2MM_VFS_UPPER", dir.join("upper"))
+        .env("S2MM_VFS_LAYER", &layer)
+        .output().unwrap();
+    assert!(output.status.success(), "relative symlink listing failed: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
 fn union_copy_up_whiteout_and_passthrough() {
     let dir = temp("basic");
     let root = dir.join("root");
@@ -52,6 +82,15 @@ R="$1"; U="$2"; L="$3"
 [ "$(cat "$R/dir/mod-dir.txt")" = "mod-dir" ]
 [ "$(cat "$R/newdir/x.txt")" = "mod-newdir" ]
 [ "$(ls "$R" | sort | tr '\n' ' ')" = "dir mod-only.txt newdir real.txt " ]
+
+# Wine changes into the real directory before enumerating it with opendir(".").
+(
+    cd "$R/dir"
+    [ "$(ls . | LC_ALL=C sort | tr '\n' ' ')" = "mod-dir.txt real.txt real2.txt " ] ||
+        { echo "relative directory listing did not include both layers" >&2; exit 1; }
+    [ -f mod-dir.txt ]
+    [ "$(cat mod-dir.txt)" = "mod-dir" ]
+)
 
 echo changed > "$R/real.txt"
 [ "$(cat "$R/real.txt")" = "changed" ]

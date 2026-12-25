@@ -17,5 +17,6 @@
 pub(crate) mod launch;
 pub(crate) mod manifest;
 pub(crate) mod recovery;
+pub(crate) mod scope;
 pub(crate) mod snapshot;
 pub(crate) mod state;

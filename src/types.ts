@@ -1,7 +1,18 @@
 export type Platform = "steam" | "gamePass" | "gog" | "epic" | "unknown";
-export type LaunchMethod = "auto" | "steam" | "direct" | "lutris";
+export type LaunchMethod = "auto" | "steam" | "proton";
 export type TargetKind = "pak" | "zoneKit" | "ue4ss" | "binary" | "asi" | "gameFile";
 export type GroupKind = "exactlyOne" | "atMostOne" | "atLeastOne" | "any" | "all";
+
+export interface LaunchProfile {
+  exe: string;
+  prefix: string;
+  runner: string;
+}
+
+export interface SavedLaunchProfile extends LaunchProfile {
+  root: string;
+  lutrisId: number | null;
+}
 
 export interface Settings {
   gamePath: string | null;
@@ -9,8 +20,7 @@ export interface Settings {
   configDir: string | null;
   launchMethod: LaunchMethod;
   launchArgs: string;
-  lutrisId: number | null;
-  manageLutrisOverrides: boolean;
+  gameProfile: SavedLaunchProfile | null;
   useHardlinks: boolean;
   addPSuffix: boolean;
   preserveStructure: boolean;
@@ -219,6 +229,7 @@ export interface DllConflict {
 }
 
 export interface AppState {
+  launchIssue: string | null;
   recoveryWarnings: string[];
   settings: Settings;
   game: GameInfo | null;

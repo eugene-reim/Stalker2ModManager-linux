@@ -274,11 +274,20 @@ v2Test("V3: Project item lookup covers the migrated board", () => {
   v2Assert.match(v2File(TASK_SKILL), /gh project item-list 6 --owner eugene-reim --limit 100 --format json/);
 });
 
-v2Test("V3: legacy launcher constraints remain until their replacement lands", () => {
+v2Test("V3: legacy launcher guidance is retired after #57", () => {
   const agent = v2File(AGENTS);
-  for (const text of ["manage_lutris_overrides", "never overwrite a different value", "lutris-overrides.json", "keep `dwmapi` for UE4SS", "#57"]) {
-    v2Assert.ok(agent.includes(text), text);
+  for (const text of [
+    "Legacy Lutris DLL overrides",
+    "manage_lutris_overrides",
+    "never overwrite a different value",
+    "lutris-overrides.json",
+    "keep `dwmapi` for UE4SS",
+  ]) {
+    v2Assert.equal(agent.includes(text), false, `retired legacy guidance still in AGENTS.md: ${text}`);
   }
+  v2Assert.match(agent, /Shell commands must not bypass edit restrictions or touch Lutris configuration/);
+  v2Assert.match(agent, /GOG and Lutris remain supported/);
+  v2Assert.match(agent, /Steam-first independent launch must respect normal ownership and DRM/);
   const game = v2File(".opencode/skills/s2mm-game-test/SKILL.md");
   v2Assert.match(game, /Steam fallback/);
   v2Assert.match(game, /Lutris.*overlay/);

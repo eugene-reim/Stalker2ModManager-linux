@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 pub(crate) const RUN_STATE_VERSION: u32 = 1;
 
@@ -101,9 +103,13 @@ pub struct RunState {
     pub tool_id: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
-    /// Process id (game process is discovered by exe; tool is the group leader).
+    /// Process id from older run files. It is not proof of process ownership.
     #[serde(default)]
     pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_scope: Option<String>,
     #[serde(default)]
     pub process_started_at: u64,
     /// Physical deployment or per-process overlay.
@@ -125,6 +131,8 @@ impl Default for RunState {
             tool_id: None,
             tool_name: None,
             pid: None,
+            process_token: None,
+            process_scope: None,
             process_started_at: 0,
             mode: RunMode::Deploy,
         }
@@ -143,8 +151,6 @@ struct LockInfo {
 #[derive(Debug)]
 pub enum BeginRunError {
     AlreadyRunning { lock: PathBuf, run: PathBuf },
-    /// An active run existed and could not be recovered before starting a new one.
-    Recovery(anyhow::Error),
     Staging(anyhow::Error),
 }
 
@@ -155,7 +161,6 @@ impl fmt::Display for BeginRunError {
                 f,
                 "a staging run is already active; run `staging recover` first"
             ),
-            BeginRunError::Recovery(error) => write!(f, "the active staging run could not be recovered: {error:#}"),
             BeginRunError::Staging(error) => write!(f, "{error:#}"),
         }
     }
@@ -165,7 +170,7 @@ impl std::error::Error for BeginRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             BeginRunError::AlreadyRunning { .. } => None,
-            BeginRunError::Recovery(error) | BeginRunError::Staging(error) => Some(error.as_ref()),
+            BeginRunError::Staging(error) => Some(error.as_ref()),
         }
     }
 }
@@ -247,7 +252,7 @@ pub enum RunView {
 }
 
 /// Classifies a persisted run plus current process liveness for the top bar.
-pub fn classify_run(state: Option<&RunState>, game_running: bool, tool_alive: bool) -> RunView {
+pub fn classify_run(state: Option<&RunState>, game_running: bool, process_group_alive: bool) -> RunView {
     let Some(state) = state else {
         return if game_running {
             RunView::External { label: "Stalker 2".into() }
@@ -255,9 +260,16 @@ pub fn classify_run(state: Option<&RunState>, game_running: bool, tool_alive: bo
             RunView::None
         };
     };
+    if state.is_steam_dispatch() {
+        return if game_running || state.steam_start_pending() {
+            RunView::External { label: "Stalker 2".into() }
+        } else {
+            RunView::None
+        };
+    }
     let (label, alive) = match state.kind {
-        RunKind::Game => ("Stalker 2".to_string(), game_running),
-        RunKind::Tool => (state.tool_name.clone().unwrap_or_else(|| "Tool".into()), tool_alive),
+        RunKind::Game => ("Stalker 2".to_string(), game_running || process_group_alive),
+        RunKind::Tool => (state.tool_name.clone().unwrap_or_else(|| "Tool".into()), process_group_alive),
     };
     RunView::Owned {
         label,
@@ -270,11 +282,57 @@ pub fn classify_run(state: Option<&RunState>, game_running: bool, tool_alive: bo
     }
 }
 
+impl RunState {
+    pub(crate) fn is_steam_dispatch(&self) -> bool {
+        self.kind == RunKind::Game && self.process_started_at != 0
+            && self.process_scope.is_none() && self.process_token.is_none() && self.pid.is_none()
+    }
+
+    fn steam_start_pending(&self) -> bool {
+        self.is_steam_dispatch()
+            && now().saturating_sub(self.process_started_at) < super::launch::WaitTiming::default().grace.as_secs()
+    }
+
+    fn ensure_steam_start_finished(&self) -> Result<()> {
+        if self.steam_start_pending() {
+            bail!(tr!(
+                "Steam is still starting the game. Try again shortly.",
+                "Steam ещё запускает игру. Повторите попытку чуть позже."
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Context for one S2MM data directory/Overwrite layer.
 pub struct Staging {
     pub paths: StagingPaths,
     data: PathBuf,
     overwrite: PathBuf,
+}
+
+pub(crate) struct OperationLock(std::fs::File);
+
+impl Drop for OperationLock {
+    fn drop(&mut self) {
+        // A concurrent fork may still have the close-on-exec descriptor.
+        // Release the flock immediately; this guard is never handed to a child.
+        let _ = self.0.unlock();
+    }
+}
+
+struct RunLock {
+    file: std::fs::File,
+    handed_off: bool,
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Only a successful scope launch needs the child to retain this lock.
+        if !self.handed_off {
+            let _ = self.file.unlock();
+        }
+    }
 }
 
 impl Staging {
@@ -284,6 +342,22 @@ impl Staging {
             data: data.to_path_buf(),
             overwrite: overwrite.to_path_buf(),
         }
+    }
+
+    /// Serializes preparation, launch dispatch and recovery across app/CLI instances.
+    /// This inode stays in place even when there is no run to recover.
+    pub(crate) fn lock_operation(&self) -> Result<OperationLock> {
+        std::fs::create_dir_all(&self.paths.root)?;
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.paths.root.join("operation.lock"))?;
+        lock.try_lock().with_context(|| tr!(
+            "Another S2MM operation is preparing or recovering staging. Try again.",
+            "Другая операция S2MM готовит или восстанавливает staging. Повторите попытку."
+        ))?;
+        Ok(OperationLock(lock))
     }
 
     /// Takes the pre-deployment baseline, writes the manifest and takes the lock.
@@ -365,6 +439,8 @@ impl Staging {
                 tool_id: None,
                 tool_name: None,
                 pid: None,
+                process_token: None,
+                process_scope: None,
                 process_started_at: 0,
                 mode: RunMode::Deploy,
             };
@@ -411,38 +487,26 @@ impl Staging {
         Ok(())
     }
 
-    /// Starts a deployment run, recovering leftover state first when necessary.
-    ///
-    /// Manual apply followed quickly by an auto-apply/launch must not fail with a
-    /// hard lock error. A stopped game is recovered and a fresh baseline is taken;
-    /// a running game is refused by `recover_pending` before anything is modified.
-    pub fn begin_apply_run(
+    /// Validates ownership and recovers leftover state before planning an Apply.
+    /// The hook can capture deployed files after validation, before recovery removes them.
+    pub(crate) fn prepare_apply_locked(
         &self,
-        game_path: &Path,
-        plan: &Plan,
-        deployment: &Deployment,
-    ) -> std::result::Result<StartedRun, BeginRunError> {
-        self.begin_apply_run_with(game_path, plan, deployment, default_game_running)
+        before_restore: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<bool> {
+        self.prepare_apply_locked_with(default_game_running, before_restore)
     }
 
-    /// Testable variant with an injected "game is running" predicate.
-    pub fn begin_apply_run_with(
+    fn prepare_apply_locked_with(
         &self,
-        game_path: &Path,
-        plan: &Plan,
-        deployment: &Deployment,
         is_game_running: impl Fn() -> bool,
-    ) -> std::result::Result<StartedRun, BeginRunError> {
-        if self.load_run_state().map_err(BeginRunError::Staging)?.is_none() {
-            ensure_game_stopped_with(is_game_running()).map_err(BeginRunError::Staging)?;
+        before_restore: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<bool> {
+        let pending = self.load_run_state()?.is_some();
+        if !pending {
+            ensure_game_stopped_with(is_game_running())?;
         }
-        match self.begin_run(game_path, plan, deployment) {
-            Ok(started) => return Ok(started),
-            Err(BeginRunError::AlreadyRunning { .. }) => {}
-            Err(error) => return Err(error),
-        }
-        self.recover_pending_with(is_game_running).map_err(BeginRunError::Recovery)?;
-        self.begin_run(game_path, plan, deployment)
+        self.recover_pending_locked_with(is_game_running, before_restore)?;
+        Ok(pending)
     }
 
     /// Takes the run lock for an overlay run. No baseline/manifest: the real
@@ -500,8 +564,7 @@ impl Staging {
         Ok(())
     }
 
-    /// Records what was launched (game/tool, pid) so an app restart can still
-    /// offer Stop and target the right process tree.
+    /// Records an unowned Steam launch (or a legacy PID when reading old runs).
     pub fn record_session(
         &self,
         kind: RunKind,
@@ -521,10 +584,99 @@ impl Staging {
         Ok(())
     }
 
+    pub fn spawn_session(
+        &self,
+        command: Command,
+        kind: RunKind,
+        tool_id: Option<String>,
+        tool_name: Option<String>,
+    ) -> Result<Child> {
+        let mut lock = self.lock_run()?.context("no staging lock for launch")?;
+        let Some(mut state) = self.load_run_state()? else {
+            bail!(tr!("No staging run is active", "Нет активного staging-запуска"));
+        };
+        let scope = format!("s2mm-run-{}.scope", uuid::Uuid::new_v4().simple());
+        state.kind = kind;
+        state.tool_id = tool_id;
+        state.tool_name = tool_name;
+        state.pid = None;
+        state.process_token = None;
+        state.process_scope = Some(scope.clone());
+        state.process_started_at = now();
+        write_json(&self.paths.run, &state)?;
+
+        #[cfg(not(test))]
+        let executable = std::env::current_exe()?;
+        #[cfg(test)]
+        let executable = PathBuf::from(std::env::var_os("S2MM_TEST_BINARY").context("set S2MM_TEST_BINARY to the built S2MM executable")?);
+        let child = super::scope::spawn(&scope, &executable, &command, &lock.file, kind == RunKind::Tool)?;
+        lock.handed_off = true;
+        Ok(child)
+    }
+
+    fn lock_run(&self) -> Result<Option<RunLock>> {
+        let lock = match std::fs::File::open(&self.paths.lock) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        lock.try_lock()?;
+        let lock = RunLock { file: lock, handed_off: false };
+        // A competing cleanup can unlink the lock after open and before flock.
+        // Never start or recover a different run while holding its old inode.
+        let opened = lock.file.metadata()?;
+        let current = std::fs::metadata(&self.paths.lock)?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            bail!("staging lock changed; retry");
+        }
+        Ok(Some(lock))
+    }
+
+    fn session_process_running(state: &RunState) -> Result<bool> {
+        if let Some(scope) = &state.process_scope {
+            return crate::game::scope_running(scope);
+        }
+        if let Some(token) = &state.process_token {
+            return Ok(crate::game::session_pid(token)?.is_some());
+        }
+        Ok(state.pid.is_some_and(crate::game::process_group_alive))
+    }
+
+    pub(crate) fn stop_scope(&self, scope: &str, before_stop: impl FnOnce()) -> Result<bool> {
+        if !crate::game::scope_running(scope)? {
+            // If registration has not finished, the launch still owns the
+            // lock. Refuse Stop rather than treating a pending scope as gone.
+            let _lock = self.lock_run().context("S2MM scope is still starting; retry Stop")?;
+            return crate::game::stop_scope(scope, before_stop);
+        }
+        crate::game::stop_scope(scope, before_stop)
+    }
+
+    pub fn session_running(&self, state: &RunState) -> Result<bool> {
+        let _lock = match self.lock_run() {
+            Ok(lock) => lock,
+            Err(error) if matches!(error.downcast_ref(), Some(std::fs::TryLockError::WouldBlock)) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        Self::session_process_running(state)
+    }
+
+    fn ensure_state_stopped(state: &RunState, game_running: bool) -> Result<()> {
+        if Self::session_process_running(state)? {
+            bail!(tr!(
+                "The staging session still has running processes. Wait or use “Stop”.",
+                "Процессы staging-сессии ещё работают. Подождите или нажмите «Остановить»."
+            ));
+        }
+        ensure_game_stopped_with(game_running)
+    }
+
     /// Rejects a new run/apply while a staged game or tool is still alive.
     pub fn ensure_run_stopped(&self) -> Result<()> {
+        let _lock = self.lock_run()?;
         if let Some(state) = self.load_run_state()? {
-            ensure_state_stopped(&state, default_game_running())?;
+            state.ensure_steam_start_finished()?;
+            Self::ensure_state_stopped(&state, default_game_running())?;
         } else {
             ensure_game_stopped()?;
         }
@@ -532,11 +684,40 @@ impl Staging {
     }
 
     /// Executes recovery for the current run and clears its state.
+    #[cfg(test)]
     pub fn finish_run(&self, game_path: &Path) -> Result<RecoveryOutcome> {
+        let _operation = self.lock_operation()?;
+        self.finish_run_locked(game_path)
+    }
+
+    pub(crate) fn is_watched_run(&self, watched: &std::fs::File) -> Result<bool> {
+        // Holding the original file open prevents its inode from being reused.
+        let current = match std::fs::metadata(&self.paths.lock) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let watched = watched.metadata()?;
+        Ok((watched.dev(), watched.ino()) == (current.dev(), current.ino()))
+    }
+
+    pub(crate) fn finish_watched_run_locked(
+        &self,
+        game_path: &Path,
+        watched: &std::fs::File,
+    ) -> Result<Option<RecoveryOutcome>> {
+        if !self.is_watched_run(watched)? {
+            return Ok(None);
+        }
+        self.finish_run_locked(game_path).map(Some)
+    }
+
+    pub(crate) fn finish_run_locked(&self, game_path: &Path) -> Result<RecoveryOutcome> {
+        let _lock = self.lock_run()?;
         let Some(state) = self.load_run_state()? else {
             bail!(tr!("No staging run is active", "Нет активного staging-запуска"));
         };
-        ensure_state_stopped(&state, default_game_running())?;
+        Self::ensure_state_stopped(&state, default_game_running())?;
         if !state.game_path.is_empty() && !same_path(Path::new(&state.game_path), game_path) {
             bail!(tr!(
                 "Staging run belongs to a different game folder: {}",
@@ -549,21 +730,37 @@ impl Staging {
             self.clear_overlay_state()?;
             return Ok(RecoveryOutcome::default());
         }
-        self.recover_state(&state, game_path)
+        self.recover_state(&state, game_path, |_| Ok(()))
     }
 
     /// Restores a run left behind by a crash. Safe to call repeatedly.
+    #[cfg(test)]
     pub fn recover_pending(&self) -> Result<RecoveryOutcome> {
         self.recover_pending_with(default_game_running)
     }
 
     /// Testable recovery with an injected "game is running" predicate.
+    #[cfg(test)]
     pub fn recover_pending_with(&self, is_game_running: impl Fn() -> bool) -> Result<RecoveryOutcome> {
+        let _operation = self.lock_operation()?;
+        self.recover_pending_locked_with(is_game_running, |_| Ok(()))
+    }
+
+    pub(crate) fn recover_pending_locked(&self) -> Result<RecoveryOutcome> {
+        self.recover_pending_locked_with(default_game_running, |_| Ok(()))
+    }
+
+    fn recover_pending_locked_with(
+        &self,
+        is_game_running: impl Fn() -> bool,
+        before_restore: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<RecoveryOutcome> {
+        let lock = self.lock_run()?;
         let Some(state) = self.load_run_state()? else {
             // A crash between taking the lock and writing run.json leaves only a
             // stale lock. No deployment happened yet, so removing it is safe even
             // while the game is running: there is nothing to recover.
-            if self.paths.lock.exists() {
+            if lock.is_some() {
                 std::fs::remove_file(&self.paths.lock)
                     .with_context(|| tr!("Removing lock {}", "Удаление блокировки {}", self.paths.lock.display()))?;
             }
@@ -572,7 +769,8 @@ impl Staging {
         // Only a real pending run needs the game/tool to be stopped. Checking this
         // unconditionally made every startup during a game session report a
         // failed recovery even when there was nothing to recover.
-        ensure_state_stopped(&state, is_game_running())?;
+        state.ensure_steam_start_finished()?;
+        Self::ensure_state_stopped(&state, is_game_running())?;
         if state.mode == RunMode::Overlay {
             crate::overlay::session::finish(&self.data, &self.overwrite)?;
             self.clear_overlay_state()?;
@@ -586,7 +784,7 @@ impl Staging {
                 game_path.display()
             ));
         }
-        self.recover_state(&state, &game_path)
+        self.recover_state(&state, &game_path, before_restore)
     }
 
     pub fn status(&self) -> Result<StagingStatus> {
@@ -607,7 +805,12 @@ impl Staging {
         })
     }
 
-    fn recover_state(&self, state: &RunState, game_path: &Path) -> Result<RecoveryOutcome> {
+    fn recover_state(
+        &self,
+        state: &RunState,
+        game_path: &Path,
+        before_restore: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<RecoveryOutcome> {
         if !self.paths.manifest.exists() {
             bail!(tr!(
                 "Staging manifest is missing: {}",
@@ -625,6 +828,7 @@ impl Staging {
         let manifest = Manifest::load(&self.paths.manifest)?;
         let baseline: Snapshot = read_json(&self.paths.baseline)?;
         let current = snapshot(game_path, &self.snapshot_options())?;
+        before_restore(game_path)?;
         let captured = capture_runtime_configs(&manifest, &current, game_path, &self.overwrite);
         let plan = recovery_plan_with_known_baseline(&manifest, &baseline, &current);
         let mut outcome = execute_plan(&plan, game_path, &self.overwrite)?;
@@ -673,23 +877,6 @@ fn default_game_running() -> bool {
 
 fn ensure_game_stopped() -> Result<()> {
     ensure_game_stopped_with(default_game_running())
-}
-
-/// A staged tool is identified by its process-group leader. A game is identified
-/// by the shipping exe scan.
-fn ensure_state_stopped(state: &RunState, game_running: bool) -> Result<()> {
-    if state.kind == RunKind::Tool {
-        if let Some(pid) = state.pid.filter(|pid| crate::game::process_group_alive(*pid)) {
-            bail!(tr!(
-                "The tool is still running (PID {pid}). Wait or use “Stop”.",
-                "Инструмент всё ещё работает (PID {pid}). Подождите или нажмите «Stop».",
-                pid = pid
-            ));
-        }
-        // A tool run can also overlap an externally started game; keep the old
-        // game guard for that case.
-    }
-    ensure_game_stopped_with(game_running)
 }
 
 fn ensure_game_stopped_with(running: bool) -> Result<()> {
@@ -1466,7 +1653,10 @@ mod tests {
 
         let second_src = write(&f.root, "mods/m/files/second.pak", b"second");
         let second_plan = plan("Stalker2/Content/Paks/~mods/second.pak", &second_src);
-        let started = f.staging.begin_apply_run_with(&f.game, &second_plan, &deployment, || false).unwrap();
+        let operation = f.staging.lock_operation().unwrap();
+        assert!(f.staging.prepare_apply_locked_with(|| false, |_| Ok(())).unwrap());
+        let started = f.staging.begin_run(&f.game, &second_plan, &deployment).unwrap();
+        drop(operation);
 
         assert!(!f.game.join("Stalker2/Content/Paks/~mods/first.pak").exists());
         assert!(f.game.join("Stalker2/Content/Paks/game.pak").exists());
@@ -1490,10 +1680,9 @@ mod tests {
         let deployed = write(&f.game, "Stalker2/Content/Paks/~mods/first.pak", b"first");
         let run_before = std::fs::read(&f.staging.paths.run).unwrap();
 
-        let second_src = write(&f.root, "mods/m/files/second.pak", b"second");
-        let second_plan = plan("Stalker2/Content/Paks/~mods/second.pak", &second_src);
-        let error = f.staging.begin_apply_run_with(&f.game, &second_plan, &deployment, || true).unwrap_err();
-        assert!(matches!(error, BeginRunError::Recovery(_)), "unexpected error: {error:?}");
+        let _operation = f.staging.lock_operation().unwrap();
+        let result = f.staging.prepare_apply_locked_with(|| true, |_| panic!("capture ran before liveness check"));
+        assert!(result.is_err());
 
         assert_eq!(std::fs::read(&f.staging.paths.run).unwrap(), run_before);
         assert_eq!(std::fs::read(&deployed).unwrap(), b"first");
@@ -1559,5 +1748,189 @@ mod tests {
         let _ = child.wait();
         assert!(f.staging.ensure_run_stopped().is_ok());
         f.staging.finish_run(&f.game).unwrap();
+    }
+
+    #[test]
+    fn a_starting_proton_group_owns_staging_before_the_game_process_exists() {
+        use std::os::unix::process::CommandExt;
+        let f = fixture("proton-start");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        f.staging.record_session(RunKind::Game, None, None, Some(child.id())).unwrap();
+        let state = f.staging.load_run_state().unwrap().unwrap();
+        let view = classify_run(Some(&state), false, true);
+        let busy = f.staging.ensure_run_stopped();
+        crate::game::stop_process_tree(child.id(), true).unwrap();
+        child.wait().unwrap();
+        f.staging.finish_run(&f.game).unwrap();
+
+        assert!(busy.is_err());
+        assert!(matches!(view, RunView::Owned { alive: true, run_kind: RunKind::Game, .. }));
+    }
+
+    #[test]
+    fn recovery_waits_for_the_launch_lock_before_any_pid_is_recorded() {
+        let f = fixture("spawn-window");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let lock = std::fs::File::open(&f.staging.paths.lock).unwrap();
+        lock.try_lock().unwrap();
+
+        assert!(f.staging.recover_pending_with(|| false).is_err());
+        assert!(f.staging.paths.run.exists());
+        drop(lock);
+        f.staging.recover_pending_with(|| false).unwrap();
+    }
+
+    #[test]
+    fn a_late_watcher_cannot_finish_the_replacement_run_in_the_same_game_folder() {
+        let f = fixture("late-watcher");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let watched = std::fs::File::open(&f.staging.paths.lock).unwrap();
+        f.staging.recover_pending_with(|| false).unwrap();
+        f.staging.begin_overlay(&f.game).unwrap();
+
+        assert!(f.staging.finish_watched_run_locked(&f.game, &watched).unwrap().is_none());
+        assert!(f.staging.paths.run.exists());
+    }
+
+    #[test]
+    fn recovery_releases_the_run_lock_even_if_a_concurrent_fork_inherited_it() {
+        let f = fixture("inherited-recovery-lock");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let inherited = std::cell::OnceCell::new();
+        let _ = f.staging.recover_pending_with(|| {
+            for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+                if std::fs::read_link(entry.path()).ok().as_ref() == Some(&f.staging.paths.lock) {
+                    let fd: libc::c_int = entry.file_name().to_str().unwrap().parse().unwrap();
+                    let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+                    assert!(duplicate >= 0);
+                    use std::os::fd::FromRawFd;
+                    inherited.set(unsafe { std::fs::File::from_raw_fd(duplicate) }).unwrap();
+                    return true;
+                }
+            }
+            panic!("recovery did not hold the run lock");
+        });
+        assert!(inherited.get().is_some());
+        f.staging.recover_pending_with(|| false).unwrap();
+    }
+
+    #[test]
+    fn a_recent_steam_dispatch_is_unowned_and_keeps_staging_during_startup() {
+        let f = fixture("steam-dispatch");
+        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.record_session(RunKind::Game, None, None, None).unwrap();
+        let state = f.staging.load_run_state().unwrap().unwrap();
+
+        assert!(matches!(classify_run(Some(&state), false, false), RunView::External { .. }));
+        assert!(f.staging.recover_pending_with(|| false).is_err());
+        assert!(f.staging.paths.run.exists());
+        f.staging.finish_run(&f.game).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_scope_record_cannot_stop_a_foreign_unit_or_recover_staging() {
+        let f = fixture("invalid-scope");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let mut state = f.staging.load_run_state().unwrap().unwrap();
+        let foreign = "graphical-session.target";
+        state.process_scope = Some(foreign.to_string());
+        write_json(&f.staging.paths.run, &state).unwrap();
+        assert!(f.staging.stop_scope(foreign, || panic!("invalid scope must not dispatch Stop"))
+            .unwrap_err().to_string().contains("invalid S2MM scope name"));
+        assert!(f.staging.recover_pending_with(|| false).is_err());
+        assert!(f.staging.paths.run.exists());
+    }
+
+    #[test]
+    fn recovery_cannot_enter_while_another_instance_prepares_staging() {
+        let f = fixture("prepare-lock");
+        let operation = f.staging.lock_operation().unwrap();
+        f.staging.begin_overlay(&f.game).unwrap();
+        let other = Staging::new(&f.staging.data, &f.staging.overwrite);
+
+        assert!(other.recover_pending_with(|| false).is_err());
+        assert!(f.staging.paths.run.exists());
+
+        drop(operation);
+        other.recover_pending_with(|| false).unwrap();
+        assert!(!f.staging.paths.run.exists());
+    }
+
+    #[test]
+    #[ignore = "requires a running systemd user manager"]
+    fn restart_recovery_detects_a_scope_member_without_environment_or_fds() {
+        let f = fixture("scope-restart");
+        let operation = f.staging.lock_operation().unwrap();
+        f.staging.begin_overlay(&f.game).unwrap();
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-c", concat!(
+            "import os, sys; ",
+            "assert os.getcwd() == sys.argv[1]; ",
+            "assert sys.argv[2] == '$HOME'; ",
+            "assert os.environ['S2MM_TEST_LITERAL'] == '${HOME}'; ",
+            "assert 'PATH' not in os.environ; ",
+            "os.closerange(3, 65536); os.execve('/usr/bin/sleep', ['sleep', '30'], {})"
+        )])
+            .arg(&f.game)
+            .arg("$HOME")
+            .env("S2MM_TEST_LITERAL", "${HOME}")
+            .env_remove("PATH")
+            .current_dir(&f.game);
+        let mut child = f.staging.spawn_session(command, RunKind::Tool, None, None).unwrap();
+        drop(operation);
+        let exe = format!("/proc/{}/exe", child.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::fs::read_link(&exe).is_ok_and(|path| path.ends_with("sleep")) {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("scope payload did not exec sleep");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let other = Staging::new(&f.staging.data, &f.staging.overwrite);
+        assert!(other.lock_run().unwrap().is_some(), "the registered payload kept the launch lock");
+        let recovery = other.recover_pending_with(|| false);
+        let scope = other.load_run_state().unwrap().unwrap().process_scope.unwrap();
+        assert!(other.stop_scope(&scope, || {}).unwrap());
+        assert!(!other.stop_scope(&scope, || panic!("inactive scope must not dispatch Stop")).unwrap());
+        child.wait().unwrap();
+        assert!(recovery.is_err(), "recovery removed staging under a live process");
+        assert!(other.paths.run.exists());
+        other.recover_pending_with(|| false).unwrap();
+    }
+
+    #[test]
+    fn recovery_holds_the_lock_while_validating_cleanup() {
+        let f = fixture("recover-lock");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let competing_launch = std::fs::File::open(&f.staging.paths.lock).unwrap();
+
+        f.staging.recover_pending_with(|| {
+            assert!(matches!(competing_launch.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            false
+        }).unwrap();
+        assert!(!f.staging.paths.run.exists());
+    }
+
+    #[test]
+    fn a_reused_pid_does_not_make_an_identified_session_live() {
+        use std::os::unix::process::CommandExt;
+        let f = fixture("reused-pid");
+        f.staging.begin_overlay(&f.game).unwrap();
+        let mut unrelated = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut state = serde_json::to_value(f.staging.load_run_state().unwrap().unwrap()).unwrap();
+        state["pid"] = serde_json::json!(unrelated.id());
+        state["processToken"] = serde_json::json!(uuid::Uuid::new_v4().simple().to_string());
+        write_json(&f.staging.paths.run, &state).unwrap();
+
+        let recovery = f.staging.recover_pending_with(|| false);
+        let still_running = unrelated.try_wait().unwrap().is_none();
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
+        recovery.unwrap();
+        assert!(still_running);
     }
 }

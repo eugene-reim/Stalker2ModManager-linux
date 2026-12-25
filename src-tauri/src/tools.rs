@@ -1,11 +1,11 @@
 //! Launch external executables in the game's Wine prefix (Lutris) or natively.
 
 use crate::game::GameInfo;
-use crate::model::{LaunchMethod, Platform, Settings, Tool};
+use crate::model::{Platform, Tool};
 use crate::{lutris, tr, util};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 
 fn extension(path: &Path) -> String {
     path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
@@ -99,7 +99,7 @@ fn windows_path(prefix: &Path, path: &Path) -> String {
     }
 }
 
-pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child> {
+pub fn command(tool: &Tool, game: &GameInfo) -> Result<Command> {
     let path = validated_path(&tool.path)?;
     let args = split_args(&tool.args);
     let work_dir = tool
@@ -130,11 +130,8 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
         command
             .arg(&path)
             .args(&args)
-            .current_dir(&work_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        return spawn(command);
+            .current_dir(&work_dir);
+        return Ok(command);
     }
 
     let runtime = lutris::runtime_for_root(&game.root())?;
@@ -145,15 +142,9 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
                 "Инструменты Steam Proton пока не поддерживаются. Используйте Wine-префикс Lutris."
             ));
         }
-        if settings.launch_method == LaunchMethod::Lutris {
-            bail!(tr!(
-                "The Lutris configuration for this game was not found.",
-                "Конфигурация Lutris для этой игры не найдена."
-            ));
-        }
         bail!(tr!(
-            "No Wine prefix was found. Choose “Via Lutris” in Settings.",
-            "Wine-префикс не найден. Выберите «Через Lutris» в настройках."
+            "No Lutris Wine prefix was found for this external tool.",
+            "Для этого внешнего инструмента не найден Wine-префикс Lutris."
         ));
     };
 
@@ -166,25 +157,9 @@ pub fn launch(tool: &Tool, game: &GameInfo, settings: &Settings) -> Result<Child
     }
     command
         .args(&args)
-        .current_dir(&work_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .current_dir(&work_dir);
     lutris::sanitize(&mut command);
-    spawn(command).context(tr!(
-        "Could not start the tool through Wine.",
-        "Не удалось запустить инструмент через Wine."
-    ))
-}
-
-/// Starts the tool in its own process group so Stop can terminate the whole tree.
-fn spawn(mut command: Command) -> Result<Child> {
-    use std::os::unix::process::CommandExt;
-    command.process_group(0);
-    command.spawn().context(tr!(
-        "Could not start the tool.",
-        "Не удалось запустить инструмент."
-    ))
+    Ok(command)
 }
 
 #[cfg(test)]

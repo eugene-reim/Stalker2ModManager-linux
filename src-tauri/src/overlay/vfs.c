@@ -132,6 +132,7 @@ static getdents_fn r_getdents;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static int g_enabled;
 static char g_root[PMAX];
+static char g_physical_root[PMAX];
 static char g_upper[PMAX];
 static char g_layer[PMAX];
 static char g_whiteout[PMAX];
@@ -274,6 +275,10 @@ static void init_once(void) {
     snprintf(g_upper, sizeof g_upper, "%s", upper);
     snprintf(g_layer, sizeof g_layer, "%s", layer);
     strip_slash(g_root);
+    if (r_realpath && r_realpath(g_root, g_physical_root))
+        strip_slash(g_physical_root);
+    else
+        g_physical_root[0] = '\0';
     strip_slash(g_upper);
     strip_slash(g_layer);
     snprintf(g_whiteout, sizeof g_whiteout, "%s/.s2mm-whiteout", g_upper);
@@ -352,25 +357,6 @@ static int match_prefix(const char *path, const char *prefix, const char **rel) 
     return 0;
 }
 
-// Returns 1 and fills rel when the (normalized) path is inside the virtual
-// root. `norm` must hold the normalized path; rel points into it.
-static int virtual_rel(const char *path, char *norm, const char **rel) {
-    ensure_init();
-    if (!g_enabled) return 0;
-    if (!normalize_path(path, norm, PMAX)) return 0;
-    if (match_prefix(norm, g_root, rel)) {
-        vlog("V %s -> %s\n", path, *rel);
-        return 1;
-    }
-    for (int i = 0; i < g_alias_count; i++) {
-        if (match_prefix(norm, g_aliases[i], rel)) {
-            vlog("A %s -> %s\n", path, *rel);
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static void join_path(char *out, const char *base, const char *rel) {
     if (rel && *rel)
         snprintf(out, PMAX, "%s/%s", base, rel);
@@ -399,7 +385,36 @@ static int build_abs(int dirfd, const char *path, char *out) {
     } else if (fd_path(dirfd, base) != 0) {
         return -1;
     }
-    snprintf(out, PMAX, "%s/%s", base, path);
+    int len = snprintf(out, PMAX, "%s/%s", base, path);
+    return len >= 0 && len < PMAX ? 0 : -1;
+}
+
+// Returns 1 for a path inside the virtual root. `rel` points into `norm`.
+static int virtual_rel(const char *path, char *norm, const char **rel) {
+    ensure_init();
+    if (!g_enabled || !path || !*path) return 0;
+    char abs[PMAX];
+    const char *candidate = path;
+    // Wine enumerates a directory with opendir(".") after fchdir.
+    if (path[0] != '/') {
+        if (build_abs(AT_FDCWD, path, abs) != 0) return 0;
+        candidate = abs;
+    }
+    if (!normalize_path(candidate, norm, PMAX)) return 0;
+    if (match_prefix(norm, g_root, rel)) {
+        vlog("V %s -> %s\n", candidate, *rel);
+        return 1;
+    }
+    if (*g_physical_root && match_prefix(norm, g_physical_root, rel)) {
+        vlog("P %s -> %s\n", candidate, *rel);
+        return 1;
+    }
+    for (int i = 0; i < g_alias_count; i++) {
+        if (match_prefix(norm, g_aliases[i], rel)) {
+            vlog("A %s -> %s\n", candidate, *rel);
+            return 1;
+        }
+    }
     return 0;
 }
 

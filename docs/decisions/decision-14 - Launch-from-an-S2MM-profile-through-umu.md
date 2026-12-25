@@ -32,4 +32,6 @@ Delegating to the original launcher would retain the dependency; starting Proton
 
 ## Implementation status
 
-Accepted design from the unmerged TASK-1 branch (issue #57). Existing main behavior remains authoritative until the implementation passes review and real-game verification. Steam-first direction is decision-17.
+#57 integrated the unified launcher. Historical GOG acceptance is recorded in
+#57; canonical verification and review are pending or recorded in that issue.
+Real Steam VFS acceptance remains #69 / Phase 4 (decision-17).

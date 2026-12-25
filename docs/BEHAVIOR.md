@@ -15,7 +15,6 @@ S2MM data directory:
   downloads.json          # persistent download history
   downloads/              # downloaded archives
   vfs/s2mm-vfs.so         # extracted LD_PRELOAD shim
-  lutris-overrides.json   # DLL overrides added by S2MM (legacy path; removal pending #57)
   mods/<id>/files/        # extracted mod library
   vanilla-sicherung/      # vanilla/restore backups
 ```
@@ -68,18 +67,25 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `<overwrite>/.s2mm-whiteout` (hidden from the plan); `*.log` and `*.dmp`
   bypass the overlay and stay in the real game folder. Changed mod configs stay
   in Overwrite (no write-back into the mod library).
-- Overlay runs start GE-Proton with `proton run` from the Lutris runner, not
-  through `umu-run`/pressure-vessel, so the shim is inherited by Wine. Any old
-  S2MM `system.prefix_command` wrapper is removed and plain Lutris launches
-  stay vanilla. `s2mm overlay launch` uses the VFS. `s2mm overlay run` currently
-  passes no mounts and no environment, so it applies nothing; treat it as
-  broken until the corresponding GitHub issue is implemented.
+- `Auto` opens Steam installations through Steam. Other installations launch
+  through `umu-run` with an S2MM profile containing the game executable, an
+  existing Wine prefix and a compatible Proton installation. Set it up manually
+  or explicitly import it from Lutris. Launch and Apply do not update Lutris
+  configuration. Existing local legacy launch settings are migrated manually.
+  S2MM-owned Proton and tool launches require a working Linux `systemd --user`
+  manager and the host `systemctl` and `systemd-run` commands.
+- `s2mm launch --dry-run` prints the Run command's arguments, working directory
+  and environment overrides without staging. `s2mm overlay launch` explicitly
+  uses the VFS. `s2mm overlay run` still passes no mounts or VFS environment.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
-  Stop terminates the S2MM-owned process tree after confirmation; it is a kill,
-  not a graceful game shutdown, so unsaved config edits never reach Overwrite.
-- Only one run (game or tool) per app instance. An external game is detected
-  but not owned: Run is disabled and there is no Stop.
+  Each owned launch has its own systemd scope. Stop terminates that scope after
+  confirmation, even after S2MM restarts. Stop does not save in-game edits.
+  If S2MM cannot determine whether the scope is still running, it leaves
+  staging intact for later recovery.
+- Only one staged run (game or tool) per S2MM data directory. Steam launches
+  and other external games have no S2MM Stop button. Close them from Steam or
+  from the game window; staging is recovered after the game exits.
 - After a successful finish, `deployment.json` and the in-memory deployment are
   cleared; `pending` becomes true and the next Run deploys again. Do not mark a
   finished run as applied.
