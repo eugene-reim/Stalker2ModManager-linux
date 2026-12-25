@@ -1,0 +1,35 @@
+---
+id: decision-14
+title: Launch from an S2MM profile through umu
+date: '2026-12-04T18:17:49Z'
+status: accepted
+supersedes: [decision-1, decision-2, decision-3, decision-5]
+---
+## Context
+
+<!-- SECTION:CONTEXT:BEGIN -->
+A game may be installed by Steam, Lutris, another manager, or manually. The original installer should not be required every time S2MM starts the game.
+<!-- SECTION:CONTEXT:END -->
+
+## Decision
+
+<!-- SECTION:DECISION:BEGIN -->
+Use Steam for Steam installs in Auto. For other installs use umu-run with compatible Proton and a user-selected existing Wine prefix. Store the executable, prefix, runner, environment and DLL overrides in S2MM. Manual setup is sufficient; explicit, read-only Lutris import may fill the same profile. Use the same command spec for Run and dry-run.
+<!-- SECTION:DECISION:END -->
+
+## Consequences
+
+<!-- SECTION:CONSEQUENCES:BEGIN -->
+Launch and Apply do not consult Lutris for the game runtime or write its YAML. Legacy settings are retired manually on the existing local install with backups. VFS support depends on the umu runtime passing the shim through; Gamescope sessions that strip LD_PRELOAD are unsupported for VFS. Existing external-tool launching and Steam VFS are separate work.
+<!-- SECTION:CONSEQUENCES:END -->
+
+## Alternatives
+
+<!-- SECTION:ALTERNATIVES:BEGIN -->
+Delegating to the original launcher would retain the dependency; starting Proton directly outside its runtime worked locally but is unsupported upstream.
+<!-- SECTION:ALTERNATIVES:END -->
+
+
+## Implementation status
+
+Accepted design from the unmerged TASK-1 branch (issue #57). Existing main behavior remains authoritative until the implementation passes review and real-game verification. Steam-first direction is decision-17.

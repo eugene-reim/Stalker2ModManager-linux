@@ -1,7 +1,7 @@
 ---
 description: Runs canonical checks, AppImage builds and real-game verification, returning concise evidence.
 mode: subagent
-model: openai/gpt-6-luna
+model: opencode-go/deepseek-v4.1-flash#high
 permissions:
   - action: edit
     resource: "*"
@@ -18,7 +18,7 @@ You are the verification specialist.
 - Load s2mm-done, s2mm-game-test and s2mm-vfs-debug
   only when applicable.
 - Preserve all project safety and verification requirements.
-- Never modify implementation files, update Backlog or merge.
+- Never modify implementation files, update GitHub issue or merge.
 - Keep full logs in local scratch files.
 - Inspect failures with bounded output.
 - Never dump full process arguments or large logs.

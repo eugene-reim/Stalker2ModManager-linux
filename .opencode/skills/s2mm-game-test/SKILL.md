@@ -7,6 +7,8 @@ description: Use when verifying S2MM in the real Stalker 2 game: launch, DLC own
 
 ## Pre-flight
 
+Record build ID, runner/runtime and prefix. Until #57/#69 deliver the Steam VFS path, the licensed Steam install on Fedora covers Steam fallback tests only; use the supported Lutris profile for overlay/VFS acceptance tests below. Prefer Steam for new acceptance tests once the assigned revision supports the required path. Preserve GOG/Lutris compatibility. Confirm the user is ready before launching or closing a game. Capture a clean non-passthrough file baseline and compare it after Stop.
+
 1. If the local-only helper `.opencode/tools/s2mm` exists (it is not tracked),
    run `.opencode/tools/s2mm state`. Otherwise run the direct checks:
    `pgrep -x GameThread`, read `<data>/overlay/session.json`, and check whether

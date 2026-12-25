@@ -1,6 +1,6 @@
 ---
 name: S2MM VFS debug
-description: Use when debugging S2MM overlay/VFS behavior, GOG DLC ownership, UE4SS or native DLL loading, whiteouts, passthrough logs, or a failed proton launch in Stalker 2.
+description: Use when debugging S2MM overlay/VFS behavior, Steam/GOG DLC ownership, UE4SS or native DLL loading, whiteouts, passthrough logs, or a failed proton launch in Stalker 2.
 ---
 
 # S2MM VFS debug
@@ -17,12 +17,12 @@ description: Use when debugging S2MM overlay/VFS behavior, GOG DLC ownership, UE
 
 Key code:
 
-- `src-tauri/src/overlay/vfs.c` — the shim.
-- `src-tauri/src/overlay/vfs.rs` — aliases, Windows exe path, embedded shim.
-- `<data>/vfs/s2mm-vfs.so` — extracted shim.
-- `<data>/overlay/session.json` — game, upper, layers, work.
-- `<data>/overlay/layers/merged` — farm.
-- `<data>/overwrite` — Overwrite.
+- `src-tauri/src/overlay/vfs.c` - the shim.
+- `src-tauri/src/overlay/vfs.rs` - aliases, Windows exe path, embedded shim.
+- `<data>/vfs/s2mm-vfs.so` - extracted shim.
+- `<data>/overlay/session.json` - game, upper, layers, work.
+- `<data>/overlay/layers/merged` - farm.
+- `<data>/overwrite` - Overwrite.
 
 ## First commands
 
@@ -38,7 +38,7 @@ absent in a fresh clone; if it exists, prefer it:
 ```
 
 Direct fallback when the helper is absent (`<data>` is the S2MM data directory
-from `AGENTS.md`):
+from `docs/BEHAVIOR.md`):
 
 ```sh
 pgrep -x GameThread
@@ -53,10 +53,10 @@ ls <data>/overlay/layers/merged/Stalker2/Content/Paks/~mods
 
 ## Triage order
 
-1. `s2mm state` (or the direct fallback checks above) — game/session/farm/Overwrite.
+1. `s2mm state` (or the direct fallback checks above) - game/session/farm/Overwrite.
 2. Screenshot the window; menu or loading screen.
-3. `UE4SS.log` — mods started, hooks registered.
-4. `/proc/<GameThread>/maps | grep merged` — native DLLs/ASI from the farm.
+3. `UE4SS.log` - mods started, hooks registered.
+4. `/proc/<GameThread>/maps | grep merged` - native DLLs/ASI from the farm.
 5. Real game folder: `find <game> -newermt '-10 minutes' -type f ! -name '*.log'`.
 6. Overwrite: new files under `<data>/overwrite`.
 7. Only if needed, enable `S2MM_VFS_LOG=<scratch>/s2mm-vfs.log` for one run,
@@ -84,7 +84,7 @@ ls <data>/overlay/layers/merged/Stalker2/Content/Paks/~mods
 
 - Never run `wineserver -k` while `GameThread` exists.
 - Never use `pkill -f` with a pattern that can match the current shell.
-- Do not edit the game folder or the Lutris YAML without a backup.
+- Do not edit original game files. Any explicitly approved configuration change requires a backup.
 - Do not start a game test while another session/game is active.
 
 ## Evidence to keep
