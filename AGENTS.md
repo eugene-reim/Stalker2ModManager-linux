@@ -67,7 +67,14 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   tests for behavior changes; do not claim passed without exact result lines.
 - Integrated app-affecting changes need the existing `/rebuild` and real-game
   verification when relevant. `s2mm-done` defines applicable runtime gates.
-  Docs-only changes do not require a build. Preserve clean game-folder checks.
+  Preserve clean game-folder checks.
+- Docs-only changes (Markdown/instructions only, no code, config or
+  build/runtime input) use the `/check` docs-only rule: run only relevant Node
+  doc/workflow tests (for example `npm test` or focused
+  `node --test scripts/*.test.mjs`) and verify the changed paths. Do not run
+  Cargo tests/checks, full `/check`, `/rebuild`, AppImage builds or game tests.
+- Full `/check` and `/rebuild` apply to app-affecting changes. If unsure whether
+  a code, config or build/runtime input is affected, use full `/check`.
 - Never repeat valid checks because an agent or session changed.
 
 ## Git and review
