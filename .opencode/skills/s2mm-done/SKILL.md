@@ -21,9 +21,16 @@ result lines.
 ## Verification standard
 
 `.opencode/commands/check.md` (`/check`) is the single verification standard:
-follow its routing and execute exactly the commands it defines. Do not add, skip or replace a
-check. Report the exact result lines. If any section below and `check.md`
-differ, `check.md` wins.
+follow its routing and execute the commands it defines for the change type. Do
+not add, skip or replace a check outside the `/check` docs-only exception.
+Report the exact result lines. If any section below and `check.md` differ,
+`check.md` wins.
+
+Docs-only changes (Markdown/instructions only, no code, config or build/runtime
+input) use the `/check` docs-only exception: relevant Node doc/workflow tests
+and changed-path verification, with no Cargo, no AppImage build and no game
+tests. App-affecting changes need full `/check`; if unsure whether a code,
+config or build/runtime input is affected, use full `/check`.
 
 ## Rust / backend
 
@@ -54,7 +61,10 @@ scripts/rebuild-restart-appimage.sh
 ```
 
 Check `--status` and confirm the app restarted if it was running. Docs-only
-changes do not need a rebuild. Fedora RPM verification will replace the local
+changes do not need `/rebuild`; they use the `/check` docs-only exception
+instead of full `/check`. App-affecting changes need full `/check` and
+`/rebuild`; if unsure whether a code, config or build/runtime input is
+affected, use full `/check`. Fedora RPM verification will replace the local
 default only after issue #88 is accepted.
 
 - Do not edit app code that should be part of the running build; wait for

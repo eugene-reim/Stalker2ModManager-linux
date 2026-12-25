@@ -14,6 +14,9 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 
 - GitHub Issues and [S2MM Project #6](https://github.com/users/eugene-reim/projects/6)
   are the single task queue; the primary agent owns issue and board mutations.
+- In chat with the maintainer, call the GitHub Issues board simply "the board"
+  ("доска"); do not call it "Project #6". Technical commands, scripts and links
+  may still use the numeric project identifier.
 - Start with `/start`; read the active issue, relevant source and decisions only
   as needed. For read-only startup and status queries do not load implementation
   or lifecycle skills. Reuse valid evidence and context.
@@ -64,7 +67,14 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   tests for behavior changes; do not claim passed without exact result lines.
 - Integrated app-affecting changes need the existing `/rebuild` and real-game
   verification when relevant. `s2mm-done` defines applicable runtime gates.
-  Docs-only changes do not require a build. Preserve clean game-folder checks.
+  Preserve clean game-folder checks.
+- Docs-only changes (Markdown/instructions only, no code, config or
+  build/runtime input) use the `/check` docs-only rule: run only relevant Node
+  doc/workflow tests (for example `npm test` or focused
+  `node --test scripts/*.test.mjs`) and verify the changed paths. Do not run
+  Cargo tests/checks, full `/check`, `/rebuild`, AppImage builds or game tests.
+- Full `/check` and `/rebuild` apply to app-affecting changes. If unsure whether
+  a code, config or build/runtime input is affected, use full `/check`.
 - Never repeat valid checks because an agent or session changed.
 
 ## Git and review
