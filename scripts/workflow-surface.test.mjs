@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 // Contract guard for the agent workflow surface. These assertions encode the
 // single-owner rules agreed in TASK-25: when a rule moves, the old copy must
-// disappear, and the commands must keep driving the Backlog.md lifecycle.
+// disappear, and the commands must keep driving the GitHub issue lifecycle.
 
 const read = (path) => readFileSync(path, "utf8");
 const lines = (path) => read(path).trimEnd().split("\n").length;
@@ -41,7 +41,7 @@ test("/verify is retired", () => {
   // they removed. Every live instruction, command, skill and doc must be clean.
   const hits = tracked.filter(
     (path) =>
-      path !== "scripts/workflow-surface.test.mjs" && !path.startsWith("backlog/") && existsSync(path) && read(path).includes("/verify"),
+      path !== "scripts/workflow-surface.test.mjs" && !path.startsWith("docs/decisions/") && existsSync(path) && read(path).includes("/verify"),
   );
   assert.deepEqual(hits, [], `tracked files still reference /verify: ${hits.join(", ")}`);
 });
@@ -61,11 +61,11 @@ test("stale statements are gone", () => {
   }
 });
 
-test("commands drive the Backlog.md lifecycle", () => {
-  assert.ok(has(".opencode/commands/start.md", "--ready"), "/start must list unblocked tasks with --ready");
+test("commands drive the GitHub issue lifecycle", () => {
+  assert.ok(has(".opencode/commands/start.md", "Project #6"), "/start must use the S2MM board");
   const handoff = read(".opencode/commands/handoff.md");
-  assert.ok(handoff.includes("task-finalization"), "/handoff must follow the finalization guide");
-  assert.ok(handoff.includes("--check-ac"), "/handoff must check acceptance criteria with evidence");
+  assert.ok(handoff.includes("s2mm-task"), "/handoff must follow the task lifecycle");
+  assert.ok(handoff.includes("remaining criteria"), "/handoff must retain acceptance evidence");
 });
 
 test("the review gate has one owner", () => {
@@ -100,17 +100,21 @@ const v2File = (path) =>
 const v2Agent = (name) =>
   v2File(`.opencode/agents/${name}.md`);
 
-v2Test("V2: project selects orchestrator", () => {
+v2Test("V3: project selects orchestrator", () => {
   const config = JSON.parse(v2File("opencode.json"));
   v2Assert.equal(config.default_agent, "orchestrator");
+  v2Assert.equal(config.model, "opencode-go/deepseek-v4.1-flash#high");
+  for (const role of ["plan", "build", "general", "explore", "compaction", "summary", "title"]) {
+    v2Assert.equal(config.agents[role].model, config.model, role);
+  }
 });
 
-v2Test("V2: specialist roles and models", () => {
+v2Test("V3: specialist roles and models", () => {
   const expected = [
-    ["orchestrator", "primary", "openai/gpt-6.2-sol#medium"],
-    ["implementer", "subagent", "openai/gpt-6.1-terra#medium"],
-    ["reviewer", "subagent", "openai/gpt-6.1-terra#medium"],
-    ["verifier", "subagent", "openai/gpt-6-luna"],
+    ["orchestrator", "primary", "opencode-go/deepseek-v4.1-flash#high"],
+    ["implementer", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
+    ["reviewer", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
+    ["verifier", "subagent", "opencode-go/deepseek-v4.1-flash#high"],
   ];
 
   for (const [name, mode, model] of expected) {
@@ -120,7 +124,7 @@ v2Test("V2: specialist roles and models", () => {
   }
 });
 
-v2Test("V2: orchestrator delegates implementation", () => {
+v2Test("V3: orchestrator delegates implementation", () => {
   const agent = v2Agent("orchestrator");
 
   v2Assert.match(agent, /Never implement source changes yourself/);
@@ -133,7 +137,7 @@ v2Test("V2: orchestrator delegates implementation", () => {
   }
 });
 
-v2Test("V2: specialists cannot recursively delegate", () => {
+v2Test("V3: specialists cannot recursively delegate", () => {
   for (const role of ["implementer", "reviewer", "verifier"]) {
     v2Assert.match(
       v2Agent(role),
@@ -142,7 +146,7 @@ v2Test("V2: specialists cannot recursively delegate", () => {
   }
 });
 
-v2Test("V2: implementation requires worktree isolation", () => {
+v2Test("V3: implementation requires worktree isolation", () => {
   const agent = v2Agent("implementer");
   v2Assert.match(agent, /worktree and base revision/);
   v2Assert.match(agent, /Never edit the primary checkout/);
@@ -151,7 +155,7 @@ v2Test("V2: implementation requires worktree isolation", () => {
   v2Assert.match(agent, /NEEDS_CONTEXT/);
 });
 
-v2Test("V2: reviewer and verifier deny direct editing", () => {
+v2Test("V3: reviewer and verifier deny direct editing", () => {
   for (const role of ["reviewer", "verifier"]) {
     v2Assert.match(
       v2Agent(role),
@@ -160,7 +164,7 @@ v2Test("V2: reviewer and verifier deny direct editing", () => {
   }
 });
 
-v2Test("V2: review contracts distinguish review phases", () => {
+v2Test("V3: review contracts distinguish review phases", () => {
   const agent = v2Agent("reviewer");
   v2Assert.match(agent, /specification compliance/);
   v2Assert.match(agent, /code quality verdicts/);
@@ -171,26 +175,25 @@ v2Test("V2: review contracts distinguish review phases", () => {
   }
 });
 
-v2Test("V2: Backlog remains the canonical SDD ledger", () => {
+v2Test("V3: GitHub Issues remain the canonical SDD ledger", () => {
   const skill = v2File(".opencode/skills/s2mm-task/SKILL.md");
-  v2Assert.match(skill, /Do not maintain a second canonical ledger/);
-  v2Assert.match(skill, /progress\.md ledger operations with Backlog notes/);
+  v2Assert.match(skill, /Do not create a second canonical plan/);
+  v2Assert.match(skill, /progress\.md ledger operations with GitHub issue comments/);
   v2Assert.match(skill, /temporary projection/);
   v2Assert.match(skill, /existing plans without Task headings/);
   v2Assert.match(skill, /remaining approved work/);
 });
 
-v2Test("V2: delegated Groma registration preserves ownership", () => {
+v2Test("V3: GitHub issue ownership and package evidence", () => {
   const skill = v2File(".opencode/skills/s2mm-task/SKILL.md");
-  v2Assert.match(skill, /sole Backlog writer/);
-  v2Assert.match(skill, /Before dispatch, register planned/);
-  v2Assert.match(skill, /After integration and before dispatching/);
-  v2Assert.match(skill, /Preserve every existing entry/);
-  v2Assert.match(skill, /per-file registration requirement/);
-  v2Assert.match(skill, /immediately records their changed paths/);
+  v2Assert.match(skill, /Only the primary agent updates issues/);
+  v2Assert.match(skill, /At each package boundary record commit range, changed paths/);
+  v2Assert.match(skill, /Preserve existing/);
+  v2Assert.match(skill, /pending operations in local STATE/);
+  v2Assert.match(skill, /Close the issue and mark/);
 });
 
-v2Test("V2: recovery avoids duplicate work", () => {
+v2Test("V3: recovery avoids duplicate work", () => {
   const agent = v2Agent("orchestrator");
   v2Assert.match(agent, /After compaction or session interruption/);
   v2Assert.match(agent, /sessionID/);
@@ -198,17 +201,17 @@ v2Test("V2: recovery avoids duplicate work", () => {
   v2Assert.match(agent, /previous worker is confirmed idle or stopped/);
 });
 
-v2Test("V2: startup bounds ready-task context", () => {
+v2Test("V3: startup bounds ready-task context", () => {
   const start = v2File(".opencode/commands/start.md");
-  v2Assert.match(start, /mismatched snapshot as historical/);
-  v2Assert.match(start, /--max-count 5/);
+  v2Assert.match(start, /mismatched snapshot/);
+  v2Assert.match(start, /at most five/);
   v2Assert.doesNotMatch(
     start,
     /!`[^`\n]*backlog task list --ready --sort priority --plain/
   );
 });
 
-v2Test("V2: canonical checks remain intact", () => {
+v2Test("V3: canonical checks remain intact", () => {
   const check = v2File(".opencode/commands/check.md");
 
   for (const command of [
@@ -221,7 +224,7 @@ v2Test("V2: canonical checks remain intact", () => {
 });
 
 
-v2Test("V2: read-only startup avoids task lifecycle skills", () => {
+v2Test("V3: read-only startup avoids task lifecycle skills", () => {
   const agent = v2Agent("orchestrator");
   const task = v2File(".opencode/skills/s2mm-task/SKILL.md");
   const start = v2File(".opencode/commands/start.md");
@@ -239,12 +242,12 @@ v2Test("V2: read-only startup avoids task lifecycle skills", () => {
 
   v2Assert.match(task, /Not required for read-only startup/);
   v2Assert.match(start, /Do not load `s2mm-task`/);
-  v2Assert.match(router, /Read-only startup and status queries/);
-  v2Assert.match(start, /Backlog overview requirement still applies/);
+  v2Assert.match(router, /read-only startup and status queries/);
+  v2Assert.match(start, /Do not load/);
 });
 
 
-v2Test("V2: reviewer can inspect Git directly without routine approval", () => {
+v2Test("V3: reviewer can inspect Git directly without routine approval", () => {
   const agent = v2Agent("reviewer");
 
   v2Assert.match(
@@ -255,7 +258,7 @@ v2Test("V2: reviewer can inspect Git directly without routine approval", () => {
   v2Assert.match(agent, /Do not implement fixes or modify the repository/);
 });
 
-v2Test("V2: release routes to a verifier child", () => {
+v2Test("V3: release routes to a verifier child", () => {
   const release = v2File(".opencode/commands/release.md");
   v2Assert.match(release, /^agent: verifier$/m);
   v2Assert.match(release, /^subagent: true$/m);

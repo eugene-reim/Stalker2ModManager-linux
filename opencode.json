@@ -3,17 +3,35 @@
   "default_agent": "orchestrator",
   "formatter": true,
   "watcher": {
-    "ignore": ["dist/**", "src-tauri/target/**", "src-tauri/gen/**", "node_modules/**", ".playwright-mcp/**"]
+    "ignore": [
+      "dist/**",
+      "src-tauri/target/**",
+      "src-tauri/gen/**",
+      "node_modules/**",
+      ".playwright-mcp/**"
+    ]
   },
   "mcp": {
     "servers": {
       "playwright": {
         "type": "local",
-        "command": ["npx", "-y", "@playwright/mcp@latest", "--headless", "--browser", "firefox"]
+        "command": [
+          "npx",
+          "-y",
+          "@playwright/mcp@latest",
+          "--headless",
+          "--browser",
+          "firefox"
+        ]
       }
     }
   },
   "permissions": [
+    {
+      "action": "edit",
+      "resource": "*S.T.A.L.K.E.R. 2*",
+      "effect": "ask"
+    },
     {
       "action": "edit",
       "resource": "*Stalker 2*",
@@ -44,5 +62,29 @@
       "resource": "~/.local/share/lutris/**",
       "effect": "ask"
     }
-  ]
+  ],
+  "model": "opencode-go/deepseek-v4.1-flash#high",
+  "agents": {
+    "plan": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "build": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "general": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "explore": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "compaction": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "summary": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "title": {
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    }
+  }
 }

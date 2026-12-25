@@ -1,7 +1,7 @@
 # S2MM behavior and data reference
 
 Product behavior and data locations. Durable rationale lives in
-`backlog/decisions/`. `AGENTS.md` points here; this file is a reference, not a
+`docs/decisions/`. `AGENTS.md` points here; this file is a reference, not a
 rules surface. Rules and gates live in `AGENTS.md`.
 
 ## Data locations (Linux)
@@ -45,6 +45,9 @@ stale; treat it as local context, not as repository documentation.
 
 ## Long-term direction
 
+Steam-first and Fedora-first are the planned direction (decisions 17 and 18).
+Current main and unmerged work must not be confused; see issues #57, #69 and #88.
+
 MO2 parity on Linux: staging stays outside the game, an overlay resolves
 priorities, Overwrite captures runtime/tool writes, and generated output is
 attributed by paths/receipts, never by mod-name heuristics.
@@ -52,8 +55,7 @@ attributed by paths/receipts, never by mod-name heuristics.
 ## Design rationale
 
 The durable reasoning for the VFS and the launch path is in the decision
-records: `decision-7` (VFS) is the entry point; list all with
-`backlog decision list --plain`.
+records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 
 ## Current behavior notes
 
@@ -71,7 +73,7 @@ records: `decision-7` (VFS) is the entry point; list all with
   S2MM `system.prefix_command` wrapper is removed and plain Lutris launches
   stay vanilla. `s2mm overlay launch` uses the VFS. `s2mm overlay run` currently
   passes no mounts and no environment, so it applies nothing; treat it as
-  broken until the backlog item lands.
+  broken until the corresponding GitHub issue is implemented.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
   Stop terminates the S2MM-owned process tree after confirmation; it is a kill,

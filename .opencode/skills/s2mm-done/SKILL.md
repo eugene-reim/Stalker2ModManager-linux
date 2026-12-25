@@ -54,7 +54,8 @@ scripts/rebuild-restart-appimage.sh
 ```
 
 Check `--status` and confirm the app restarted if it was running. Docs-only
-changes do not need a rebuild.
+changes do not need a rebuild. Fedora RPM verification will replace the local
+default only after issue #88 is accepted.
 
 - Do not edit app code that should be part of the running build; wait for
   `--status` to leave `running`.
@@ -71,19 +72,12 @@ changes do not need a rebuild.
 - Whiteouts and Overwrite writes behave as expected.
 - `cargo test --locked` includes the VFS integration test.
 
-## Architecture map (groma)
+## Architecture changes
 
-An architecture-affecting change — a module added or removed, component
-boundaries moved, a new container — requires a `groma scan`, curation of
-names, descriptions and relationships through the groma CLI, and the
-`groma/` diff committed in the same PR. Hand-editing groma markdown
-outside the CLI is forbidden. When a Backlog.md task changes repository
-files, follow `groma agent-instructions backlog` to pin the task to the
-components it touches.
+Update durable decision records only when rationale or constraints change. Verify changed interfaces and dependencies against source and tests.
 
 ## Git, review and handoff
 
 The branch, review and merge gate lives in `AGENTS.md`. The artifact map and
 the tracked/local lists live in `docs/README.md`. Close the session with
-`/handoff`, which follows `backlog instructions task-finalization` and checks
-the acceptance criteria and Definition of Done with evidence.
+`/handoff`, which records evidence and acceptance in the GitHub issue.
