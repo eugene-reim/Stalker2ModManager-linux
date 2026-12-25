@@ -26,6 +26,12 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Approved implementation uses Orchestrator and isolated worktrees, with
   independent specification/code review and verification. Build is an explicit
   fallback, not an automatic bypass. See the agent definitions.
+- Any permission denial from a tool or edit restriction is a stop condition:
+  report the blocker to the maintainer and never bypass it through shell,
+  Python, git commands or another tool. Operations requiring broader
+  permissions, such as removing a temporary worktree after its branch is
+  verifiably merged and clean, are delegated to a subagent with sufficient
+  rights; the primary agent does not perform them directly.
 - One major roadmap item per branch or PR. Use `/handoff` at phase boundaries.
   Complete the current task before taking the next unless the user reprioritizes.
 - All project agents use DeepSeek V4.1 Flash only: plan and orchestrator use
