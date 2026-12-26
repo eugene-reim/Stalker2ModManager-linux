@@ -100,7 +100,7 @@ fn dry_run(fixture: &LaunchFixture, args: &[&str]) -> (bool, String, String) {
 }
 
 fn launch_dry_run(fixture: &LaunchFixture) -> (bool, String, String) {
-    dry_run(fixture, &["overlay", "launch", "--dry-run"])
+    dry_run(fixture, &["vfs", "launch", "--dry-run"])
 }
 
 fn rewrite_state(fixture: &LaunchFixture, update: impl FnOnce(&mut serde_json::Value)) {
@@ -112,7 +112,7 @@ fn rewrite_state(fixture: &LaunchFixture, update: impl FnOnce(&mut serde_json::V
 
 fn spec_json(fixture: &LaunchFixture) -> serde_json::Value {
     let (success, stdout, stderr) = launch_dry_run(fixture);
-    assert!(success, "overlay launch --dry-run failed: {stderr}");
+    assert!(success, "vfs launch --dry-run failed: {stderr}");
     serde_json::from_str(&stdout).unwrap()
 }
 
@@ -160,10 +160,10 @@ fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
         let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_steam_vfs_spec(&spec, &fixture, method);
 
-        let (overlay_success, overlay_stdout, overlay_stderr) = dry_run(&fixture, &["overlay", "launch", "--dry-run"]);
-        assert!(overlay_success, "{method} overlay launch --dry-run failed: {overlay_stderr}");
-        let overlay_spec: serde_json::Value = serde_json::from_str(&overlay_stdout).unwrap();
-        assert_eq!(overlay_spec, spec, "{method} dry-run launch specs must match");
+        let (vfs_success, vfs_stdout, vfs_stderr) = dry_run(&fixture, &["vfs", "launch", "--dry-run"]);
+        assert!(vfs_success, "{method} vfs launch --dry-run failed: {vfs_stderr}");
+        let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
+        assert_eq!(vfs_spec, spec, "{method} dry-run launch specs must match");
         std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }
@@ -240,7 +240,7 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
 fn launch_dry_runs_do_not_create_a_data_directory() {
     let data = std::env::temp_dir().join(format!("s2mm-dry-run-{}", uuid::Uuid::new_v4()));
     let mut created_by = Vec::new();
-    for args in [&["launch", "--dry-run"][..], &["overlay", "launch", "--dry-run"][..]] {
+    for args in [&["launch", "--dry-run"][..], &["vfs", "launch", "--dry-run"][..]] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
             .args(args)
             .env("S2MM_DATA", &data)
@@ -255,4 +255,42 @@ fn launch_dry_runs_do_not_create_a_data_directory() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("No game folder set"));
     }
     assert!(created_by.is_empty(), "dry-run created the data directory: {created_by:?}");
+}
+
+#[test]
+fn help_output_lists_vfs_commands_and_no_run_command() {
+    let data = std::env::temp_dir().join(format!("s2mm-help-{}", uuid::Uuid::new_v4()));
+    let output = Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
+        .arg("help")
+        .env("S2MM_DATA", &data)
+        .env_remove("APPIMAGE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "help failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    for command in [
+        "s2mm vfs farm",
+        "s2mm vfs launch",
+        "s2mm vfs session",
+        "s2mm vfs finish",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.starts_with(command)),
+            "help must list `{command}`: {stdout}"
+        );
+    }
+    assert!(
+        !lines.iter().any(|line| line.starts_with("s2mm vfs run")),
+        "help must not list `s2mm vfs run`: {stdout}"
+    );
+    assert!(
+        !data.exists(),
+        "help must not create the data directory: {}",
+        data.display()
+    );
 }

@@ -3297,7 +3297,7 @@ fn cli_apply_yes(core: &mut Core, g: &GameInfo, library: &Path) -> Result<(deplo
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "overlay" | "launch" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "vfs" | "launch" | "help" | "--help" | "-h")
     )
 }
 
@@ -3324,12 +3324,11 @@ fn cli_usage() {
            s2mm profile list [--json]\n\
            s2mm profile import <lutris-id> [--json]\n\
            s2mm profile show [--json]\n\
-           s2mm overlay farm [--json]\n\
-           s2mm overlay run -- <command> [args...]\n\
-           s2mm overlay launch [--dry-run]\n\
+           s2mm vfs farm [--json]\n\
+           s2mm vfs launch [--dry-run]\n\
            s2mm launch --dry-run\n\
-           s2mm overlay session [--json]\n\
-           s2mm overlay finish [--json]\n\
+           s2mm vfs session [--json]\n\
+           s2mm vfs finish [--json]\n\
          \n\
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
@@ -3361,7 +3360,7 @@ pub fn run_cli() -> Result<()> {
 
     let subcommand = args.get(1).map(String::as_str);
     let launch_dry_run = matches!((command, subcommand), ("launch", Some("--dry-run")))
-        || (matches!((command, subcommand), ("overlay", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
+        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
     let mut core = load_headless_core(launch_dry_run)?;
     match command {
         "state" => {
@@ -3816,7 +3815,7 @@ pub fn run_cli() -> Result<()> {
             let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.overlay_staging)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
-        "overlay" => {
+        "vfs" => {
             let game = core.require_game()?;
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
@@ -3849,50 +3848,20 @@ pub fn run_cli() -> Result<()> {
             }
             let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
             match sub {
-                "farm" | "run" => {
+                "farm" => {
                     let _operation = staging.lock_operation()?;
                     staging.ensure_run_stopped()?;
                     let specs = staging::farm::specs_from_plan(&plan, &core.db);
                     let layers = staging::farm::build_layers(&specs, &staging::farm::layers_root(&core.paths.data))?;
-                    if sub == "farm" {
-                        let value = serde_json::json!({
-                            "game": game.path,
-                            "upper": core.paths.overwrite,
-                            "layers": layers,
-                        });
-                        json_or(json, value, || {
-                            print!("{}", vfs::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                        });
-                        return Ok(());
-                    }
-                    let argv: Vec<String> = match args.iter().position(|arg| arg == "--") {
-                        Some(index) => args[index + 1..].to_vec(),
-                        None => bail!("usage: s2mm overlay run -- <command> [args...]"),
-                    };
-                    if argv.is_empty() {
-                        bail!("usage: s2mm overlay run -- <command> [args...]");
-                    }
-                    {
-                        std::fs::create_dir_all(&core.paths.overwrite)?;
-                        staging::farm::reap_work(&core.paths.data, None);
-                        let session = new_vfs_session(&core, &game, &plan, &layers, "cli")?;
-                        let spec = vfs::ExecSpec {
-                            game: session.game.clone(),
-                            upper: session.upper.clone(),
-                            work: session.work.clone(),
-                            layers: session.layers.clone(),
-                            cwd: game.path.clone(),
-                            argv,
-                            env: Vec::new(),
-                        };
-                        session.save(&core.paths.data)?;
-                        println!("{}", vfs::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                        let status = vfs::exec::execute(&spec)?;
-                        println!("VFS session saved; run `s2mm overlay finish` to clean up");
-                        if !status.success() {
-                            bail!("command exited with {status}");
-                        }
-                    }
+                    let value = serde_json::json!({
+                        "game": game.path,
+                        "upper": core.paths.overwrite,
+                        "layers": layers,
+                    });
+                    json_or(json, value, || {
+                        print!("{}", vfs::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                    });
+                    return Ok(());
                 }
                 "session" => {
                     match vfs::session::VfsSession::load(&core.paths.data)? {
@@ -3923,7 +3892,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:  {}", report.removed);
                     });
                 }
-                _ => bail!("usage: s2mm overlay farm|run|launch|session|finish"),
+                _ => bail!("usage: s2mm vfs farm|launch|session|finish"),
             }
         }
         _ => cli_usage(),
