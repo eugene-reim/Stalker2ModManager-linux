@@ -38,6 +38,7 @@
     "active": true,
     "targets": [
       "deb",
+      "rpm",
       "appimage"
     ],
     "icon": [
@@ -56,6 +57,13 @@
     "linux": {
       "deb": {
         "section": "games"
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libappindicator-gtk3"
+        ]
       }
     }
   }

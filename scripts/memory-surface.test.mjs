@@ -87,6 +87,11 @@ test("Steam and Fedora direction preserves existing compatibility and safety", (
   const agents = read("AGENTS.md");
   assert.match(agents, /GOG and Lutris remain supported/);
   assert.match(agents, /Never modify original game files/);
-  assert.match(agents, /Fedora native RPM/);
-  assert.match(agents, /AppImage stays portable/);
+  assert.match(agents, /Fedora native RPM is the primary local build/);
+  assert.match(agents, /AppImage\s+is release-only/);
+  assert.match(agents, /full `\/check` is mandatory for app-affecting changes/i);
+  assert.match(
+    agents,
+    /`\/rebuild`[\s\S]{0,160}runtime, UI or packaging\s+verification of S2MM\s+itself/i,
+  );
 });

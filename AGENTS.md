@@ -64,23 +64,26 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   Renaming cannot verify export or proxy compatibility.
 - Steam-first independent launch must respect normal ownership and DRM; no
   automatic game update or modification. Preserve legacy launch until validated.
-- Fedora native RPM is the planned primary build; AppImage stays portable.
-  Existing packages and verification procedures remain valid until issue #88 is accepted.
+- Fedora native RPM is the primary local build and verification artifact;
+  AppImage is release-only and stays portable, alongside `.deb` as a release
+  format. Existing packages and verification procedures remain valid until
+  issue #88 is accepted.
 
 ## Verification and release
 
 - `/check` owns the canonical commands and evidence. Run targeted RED/GREEN
   tests for behavior changes; do not claim passed without exact result lines.
-- Integrated app-affecting changes need the existing `/rebuild` and real-game
-  verification when relevant. `s2mm-done` defines applicable runtime gates.
+- Full `/check` is mandatory for app-affecting changes. Run `/rebuild` only when
+  runtime, UI or packaging verification of S2MM itself is required or the
+  maintainer explicitly asks. `s2mm-done` defines applicable runtime gates.
   Preserve clean game-folder checks.
 - Docs-only changes (Markdown/instructions only, no code, config or
   build/runtime input) use the `/check` docs-only rule: run only relevant Node
   doc/workflow tests (for example `npm test` or focused
   `node --test scripts/*.test.mjs`) and verify the changed paths. Do not run
-  Cargo tests/checks, full `/check`, `/rebuild`, AppImage builds or game tests.
-- Full `/check` and `/rebuild` apply to app-affecting changes. If unsure whether
-  a code, config or build/runtime input is affected, use full `/check`.
+  Cargo tests/checks, full `/check`, `/rebuild`, release package builds or game
+  tests. If unsure whether a code, config or build/runtime input is affected,
+  use full `/check`.
 - Never repeat valid checks because an agent or session changed.
 
 ## Git and review

@@ -43,7 +43,9 @@ full commands above:
    focused `node --test scripts/*.test.mjs`.
 2. Verify the changed paths and report exact result lines.
 
-Do not run Cargo tests/checks, full `/check`, `/rebuild`, AppImage builds or
-game tests for docs-only changes. Full `/check` and `/rebuild` apply to
-app-affecting changes. If unsure whether a code, config or build/runtime input
-is affected, use full `/check`.
+Do not run Cargo tests/checks, full `/check`, `/rebuild`, release package builds
+or game tests for docs-only changes. Full `/check` is mandatory for
+app-affecting changes. `/rebuild` runs only when runtime, UI or packaging
+verification of S2MM itself is required or the maintainer explicitly asks. If
+unsure whether a code, config or build/runtime input is affected, use full
+`/check`.

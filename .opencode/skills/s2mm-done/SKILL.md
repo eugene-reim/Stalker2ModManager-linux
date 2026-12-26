@@ -1,6 +1,6 @@
 ---
 name: S2MM definition of done
-description: Use before claiming an S2MM change is complete, before a commit or PR, and when deciding which checks a Rust, frontend, AppImage or overlay change needs.
+description: Use before claiming an S2MM change is complete, before a commit or PR, and when deciding which checks a Rust, frontend, RPM or overlay change needs.
 ---
 
 # S2MM definition of done
@@ -28,9 +28,9 @@ Report the exact result lines. If any section below and `check.md` differ,
 
 Docs-only changes (Markdown/instructions only, no code, config or build/runtime
 input) use the `/check` docs-only exception: relevant Node doc/workflow tests
-and changed-path verification, with no Cargo, no AppImage build and no game
-tests. App-affecting changes need full `/check`; if unsure whether a code,
-config or build/runtime input is affected, use full `/check`.
+and changed-path verification, with no Cargo, no release package builds and no
+game tests. Full `/check` is mandatory for app-affecting changes; if unsure
+whether a code, config or build/runtime input is affected, use full `/check`.
 
 ## Rust / backend
 
@@ -53,26 +53,28 @@ typecheck, build, i18n, node tests and the version check.
 
 ## App-affecting changes
 
-Integrated changes to frontend, Rust or Tauri config need a fresh AppImage.
-The verifier executes the rebuild:
+Full `/check` is mandatory for app-affecting changes; if unsure whether a code,
+config or build/runtime input is affected, use full `/check`. The verifier
+executes `/rebuild` only when runtime, UI or packaging verification of S2MM
+itself is required or the maintainer explicitly asks:
 
 ```sh
-scripts/rebuild-restart-appimage.sh
+scripts/rebuild-restart-rpm.sh
 ```
 
 Check `--status` and confirm the app restarted if it was running. Docs-only
 changes do not need `/rebuild`; they use the `/check` docs-only exception
-instead of full `/check`. App-affecting changes need full `/check` and
-`/rebuild`; if unsure whether a code, config or build/runtime input is
-affected, use full `/check`. Fedora RPM verification will replace the local
-default only after issue #88 is accepted.
+instead of full `/check`. Fedora RPM verification is now active: the local
+rebuild builds the RPM, extracts it into a per-run staging directory and
+launches the packaged binary.
 
 - Do not edit app code that should be part of the running build; wait for
   `--status` to leave `running`.
-- The worker stops the app and its WebKit processes before the AppImage runtime
-  to avoid a SIGBUS crash from an early unmount; do not bypass it.
+- The worker stops only the processes in the recorded dev session (SIGTERM
+  then SIGKILL after 5 seconds) before launching the new extracted binary; do
+  not bypass it.
 - `--foreground` only when synchronous output is needed; `--no-build` restarts
-  without rebuilding.
+  the last staged binary without rebuilding.
 
 ## Overlay / VFS
 

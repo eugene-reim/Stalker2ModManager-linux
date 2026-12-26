@@ -274,6 +274,26 @@ v2Test("V3: Project item lookup covers the migrated board", () => {
   v2Assert.match(v2File(TASK_SKILL), /gh project item-list 6 --owner eugene-reim --limit 100 --format json/);
 });
 
+v2Test("V3: rebuild gate is conditional while /check stays mandatory", () => {
+  const check = v2File(".opencode/commands/check.md");
+  const rebuild = v2File(".opencode/commands/rebuild.md");
+  const verifier = v2File(".opencode/agents/verifier.md");
+
+  for (const [name, text] of [["check.md", check], ["rebuild.md", rebuild], ["verifier.md", verifier]]) {
+    v2Assert.match(text, /runtime, UI or packaging\s+verification of S2MM\s+itself/i, name);
+    v2Assert.match(text, /maintainer explicitly asks/i, name);
+    v2Assert.match(
+      text,
+      /full `\/check` is mandatory|full `\/check` remains mandatory/i,
+      name,
+    );
+  }
+  for (const [name, text] of [["check.md", check], ["verifier.md", verifier]]) {
+    v2Assert.doesNotMatch(text, /AppImage/i, `${name} must not mention AppImage builds`);
+  }
+  v2Assert.match(rebuild, /scripts\/rebuild-restart-rpm\.sh/);
+});
+
 v2Test("V3: legacy launcher guidance is retired after #57", () => {
   const agent = v2File(AGENTS);
   for (const text of [

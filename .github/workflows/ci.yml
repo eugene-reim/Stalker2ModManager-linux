@@ -1,6 +1,6 @@
 name: CI
 
-# PR/main CI runs checks only. Deb/AppImage bundles are built by release.yml.
+# PR/main CI runs checks and a Fedora RPM package build. Deb/AppImage bundles are built by release.yml.
 
 on:
   push:
@@ -50,3 +50,33 @@ jobs:
       - name: Build check with Nexus integration
         working-directory: src-tauri
         run: cargo check --locked --features nexus
+
+  fedora-rpm:
+    name: fedora-rpm
+    runs-on: ubuntu-22.04
+    container: fedora:45
+    timeout-minutes: 60
+    steps:
+      - name: Fedora build dependencies
+        run: dnf install -y gcc gcc-c++ make pkgconf-pkg-config git nodejs npm rust cargo webkit2gtk4.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel
+
+      - uses: actions/checkout@v4
+
+      - run: npm ci
+
+      - name: Build RPM
+        env:
+          CFLAGS: -DNDEBUG
+          CXXFLAGS: -DNDEBUG
+        run: npx tauri build --bundles rpm
+
+      - name: Collect RPM package
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          mkdir -p out
+          cp src-tauri/target/release/bundle/rpm/*.rpm "out/S2MM_${version}_x86_64.rpm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-fedora-rpm
+          path: out/*
