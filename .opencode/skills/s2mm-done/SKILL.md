@@ -53,26 +53,28 @@ typecheck, build, i18n, node tests and the version check.
 
 ## App-affecting changes
 
-Integrated changes to frontend, Rust or Tauri config need a fresh AppImage.
+Integrated changes to frontend, Rust or Tauri config need a fresh local RPM.
 The verifier executes the rebuild:
 
 ```sh
-scripts/rebuild-restart-appimage.sh
+scripts/rebuild-restart-rpm.sh
 ```
 
 Check `--status` and confirm the app restarted if it was running. Docs-only
 changes do not need `/rebuild`; they use the `/check` docs-only exception
 instead of full `/check`. App-affecting changes need full `/check` and
 `/rebuild`; if unsure whether a code, config or build/runtime input is
-affected, use full `/check`. Fedora RPM verification will replace the local
-default only after issue #88 is accepted.
+affected, use full `/check`. Fedora RPM verification is now active: the local
+rebuild builds the RPM, extracts it into a per-run staging directory and
+launches the packaged binary.
 
 - Do not edit app code that should be part of the running build; wait for
   `--status` to leave `running`.
-- The worker stops the app and its WebKit processes before the AppImage runtime
-  to avoid a SIGBUS crash from an early unmount; do not bypass it.
+- The worker stops only the processes in the recorded dev session (SIGTERM
+  then SIGKILL after 5 seconds) before launching the new extracted binary; do
+  not bypass it.
 - `--foreground` only when synchronous output is needed; `--no-build` restarts
-  without rebuilding.
+  the last staged binary without rebuilding.
 
 ## Overlay / VFS
 

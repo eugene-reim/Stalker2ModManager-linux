@@ -37,10 +37,10 @@ permissions:
     resource: "*"
     effect: allow
   - action: shell
-    resource: "scripts/rebuild-restart-appimage.sh*"
+    resource: "scripts/rebuild-restart-rpm.sh*"
     effect: deny
   - action: shell
-    resource: "scripts/rebuild-restart-appimage.sh --status"
+    resource: "scripts/rebuild-restart-rpm.sh --status"
     effect: allow
 ---
 
