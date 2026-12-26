@@ -636,15 +636,6 @@ export function install() {
         ];
       case "detect_games":
         return awaitingSetup() ? [{ path: mockSteamPath, platform: "steam" }] : [];
-      case "suggest_steam_setup":
-        if (setupFixture === "fail") {
-          throw new Error(
-            mockUiLanguage() === "ru"
-              ? "Не найден префикс Proton для Stalker 2 (ожидается steamapps/compatdata/1643320/pfx/drive_c рядом с игрой)."
-              : "No Steam Proton prefix found for Stalker 2 (expected steamapps/compatdata/1643320/pfx/drive_c next to the game).",
-          );
-        }
-        return mockSteamSuggestion;
       case "setup_steam_profile":
         if (setupFixture === "fail" || setupFixture === "fail-setup") {
           throw new Error(

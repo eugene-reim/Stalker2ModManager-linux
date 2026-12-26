@@ -102,17 +102,17 @@ test("live source and locales contain no removed vanilla-restore or Standard ref
   assert.deepEqual(findStandardDefaultLabel(contentByFile), [], "the default profile must be labelled Default, not Standard");
 });
 
-test("first-run Steam setup API wrappers and commands are wired", () => {
+test("first-run Steam setup API wrapper and backend commands are wired", () => {
   const api = readFileSync("src/api.ts", "utf8");
   const types = readFileSync("src/types.ts", "utf8");
   const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
-  assert.ok(api.includes("suggest" + "SteamSetup"), "api.ts must expose suggestSteamSetup");
-  assert.ok(api.includes('"suggest_' + 'steam_setup"'), "api.ts must invoke suggest_steam_setup");
+  assert.ok(!api.includes("suggest" + "SteamSetup"), "api.ts must drop the unused suggestSteamSetup preview wrapper");
+  assert.ok(!api.includes('"suggest_' + 'steam_setup"'), "api.ts must not invoke suggest_steam_setup");
   assert.ok(api.includes("setup" + "SteamProfile"), "api.ts must expose setupSteamProfile");
   assert.ok(api.includes('"setup_' + 'steam_profile"'), "api.ts must invoke setup_steam_profile");
-  assert.ok(types.includes("Steam" + "SetupSuggestion"), "types.ts must declare SteamSetupSuggestion");
+  assert.ok(types.includes("Steam" + "SetupSuggestion"), "types.ts must keep SteamSetupSuggestion");
   assert.ok(lib.includes("Steam" + "SetupSuggestion"), "lib.rs must use SteamSetupSuggestion");
-  assert.ok(lib.includes("suggest_" + "steam_setup"), "lib.rs must provide and register suggest_steam_setup");
+  assert.ok(lib.includes("suggest_" + "steam_setup"), "backend must keep the suggest_steam_setup command");
   assert.ok(lib.includes("setup_" + "steam_profile"), "lib.rs must provide and register setup_steam_profile");
 });
 
@@ -137,7 +137,9 @@ const SETUP_SCREEN_KEYS = [
   "setup.continue",
   "setup.browse",
   "setup.noneFound",
+  "setup.manualFolder",
   "setup.pathInvalid",
+  "setup.selectError",
   "setup.steam.error",
 ];
 
@@ -172,6 +174,10 @@ test("SetupScreen shows a simplified game confirmation screen", () => {
   assert.ok(screen.includes("aria-pressed"), "detected install rows must show a clear selection state");
   assert.ok(/disabled=\{\s*!selected\s*\}/.test(screen), "Continue must be disabled until a selection exists");
   assert.ok(screen.includes("platformLabel"), "detected install cards must show the platform label");
+  assert.ok(screen.includes("folderName") && screen.includes("setup.manualFolder"), "manual selections must show the folder name and selected-folder label");
+  assert.ok(!screen.includes('"unknown"'), "manual selections must not show an Unknown platform before validation");
+  assert.ok(screen.includes('setError(t("setup.selectError"))'), "non-Steam selection failures must use setup.selectError");
+  assert.ok(!/catch\s*\{[^}]*setup\.pathInvalid/s.test(screen), "setup.pathInvalid must stay limited to the persisted invalid game path");
   assert.ok(!screen.includes("suggestion."), "SetupScreen must not render executable/prefix/runner suggestions");
   assert.ok(!screen.includes("setup.intro") && !screen.includes("Paks"), "SetupScreen must not show the VFS/backup intro");
   assert.ok(!screen.includes("ArrowLeft") && !screen.includes("setup.steam.back"), "SetupScreen must not have a back/preview flow");
@@ -199,14 +205,19 @@ const SETUP_COPY = {
   "setup.continue": { en: "Continue", ru: "Продолжить" },
   "setup.browse": { en: "Choose another folder…", ru: "Выбрать другую папку…" },
   "setup.noneFound": { en: "No game found. Choose the game folder manually.", ru: "Игра не найдена. Выберите папку вручную." },
+  "setup.manualFolder": { en: "Selected folder", ru: "Выбранная папка" },
   "setup.pathInvalid": { en: "No Stalker 2 found in that folder.", ru: "В этой папке нет Stalker 2." },
+  "setup.selectError": {
+    en: "Could not use that folder. Make sure it contains Stalker 2.",
+    ru: "Не удалось использовать эту папку. Убедитесь, что в ней есть Stalker 2.",
+  },
   "setup.steam.error": {
     en: "Could not prepare the Steam launch. Check Steam and Proton or choose another folder.",
     ru: "Не удалось подготовить запуск через Steam. Проверьте Steam и Proton или выберите другую папку.",
   },
 };
 
-test("SetupScreen asks for interface language before detection when language is auto", () => {
+test("SetupScreen asks for interface language before the game screen when language is auto", () => {
   const screen = readFileSync("src/pages/SetupScreen.tsx", "utf8");
   assert.match(
     screen,
@@ -283,12 +294,12 @@ test("devMock provides setup fixtures, handlers and a valid default main-shell s
   const mock = readFileSync("src/devMock.ts", "utf8");
   for (const handler of [
     '"detect_' + 'games"',
-    '"suggest_' + 'steam_setup"',
     '"setup_' + 'steam_profile"',
     '"set_' + 'game_path"',
   ]) {
     assert.ok(mock.includes(handler), `devMock missing handler ${handler}`);
   }
+  assert.ok(!mock.includes('"suggest_' + 'steam_setup"'), "devMock must drop the unused suggest_steam_setup preview handler");
   assert.ok(mock.includes("setup=") && mock.includes('"steam"') && mock.includes('"fail"'), "devMock must expose setup fixtures");
   assert.match(
     mock,

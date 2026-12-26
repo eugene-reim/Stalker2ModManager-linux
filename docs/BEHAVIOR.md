@@ -69,13 +69,13 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   !game.valid`). Detection scans Steam libraries and Lutris only; other
   installations use manual folder selection. Startup never auto-selects a
   detected install. When the saved language is `auto`, the first screen asks
-  for the interface language and saves it before detection. The game screen
-  shows "Game found" with detected install cards (game title and platform,
-  no raw paths) and one Continue button; the user selects a card or chooses
-  another folder manually. There is no technical launch preview. For a Steam
-  install (detected Steam or a manual folder under `steamapps`), Continue
-  calls `setup_steam_profile`, which validates and saves game path,
-  `platform = steam` and the launch profile atomically. Non-Steam/Lutris
+  for the interface language and saves it before showing the game screen.
+  The game screen shows "Game found" with detected install cards (game title
+  and platform, no raw paths) and one Continue button; the user selects a
+  card or chooses another folder manually. There is no technical launch
+  preview. For a Steam install (detected Steam or a manual folder under
+  `steamapps`), Continue calls `setup_steam_profile`, which validates and
+  saves game path, `platform = steam` and the launch profile atomically. Non-Steam/Lutris
   folders call `set_game_path`, and a missing launch profile keeps the
   existing launch issue in the main UI. Setup failures render plain localized
   messages inline and keep the setup screen open; raw backend error text is

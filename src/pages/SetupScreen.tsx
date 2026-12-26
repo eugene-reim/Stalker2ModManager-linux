@@ -13,6 +13,12 @@ function looksLikeSteam(path: string) {
   return path.toLowerCase().includes("steamapps");
 }
 
+function folderName(path: string) {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
 interface Selection {
   path: string;
   platform?: Platform;
@@ -60,7 +66,7 @@ export function SetupScreen() {
       try {
         return await api.setGamePath(selected.path, selectedPlatform);
       } catch {
-        setError(t("setup.pathInvalid"));
+        setError(t("setup.selectError"));
         return undefined;
       }
     });
@@ -155,10 +161,8 @@ export function SetupScreen() {
                 >
                   <HardDrive size={20} className="text-accent" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-medium">{t("setup.gameName")}</div>
-                    <div className="mt-0.5 text-sm text-muted">
-                      {t(platformLabel[selectedPlatform ?? "unknown"])}
-                    </div>
+                    <div className="truncate font-medium">{folderName(selected.path)}</div>
+                    <div className="mt-0.5 text-sm text-muted">{t("setup.manualFolder")}</div>
                   </div>
                 </div>
               )}
