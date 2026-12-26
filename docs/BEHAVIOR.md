@@ -172,7 +172,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - Applying with DLL conflicts asks for confirmation, including TopBar
   auto-apply when launching the game.
 - `deploy::unmanaged()` scans only the game's `~mods` folder, not `Binaries`.
-- Public AppImage/deb builds may lag the source tree; rebuild to test new code.
+- Local development rebuilds use the Fedora RPM (`scripts/rebuild-restart-rpm.sh`);
+  AppImage is release-only.
+- Public release packages (RPM, deb, AppImage) may lag the source tree; rebuild to
+  test new code.
 - Mods with FOMOD/variant groups use `effective_selection`; excluded files are
   filtered in `layout::resolve`, while `resolve_selected` keeps them for the
   file list.

@@ -4,7 +4,7 @@
 
 # S2MM — Stalker 2 Mod Manager
 
-Linux · English & Russian · AppImage & source
+Linux · English & Russian · RPM, AppImage & source
 
 [Repository](https://github.com/eugene-reim/Stalker2ModManager-linux) · [Releases](https://github.com/eugene-reim/Stalker2ModManager-linux/releases) · [Report an issue](https://github.com/eugene-reim/Stalker2ModManager-linux/issues) · [MIT License](LICENSE)
 
@@ -113,10 +113,11 @@ Get the available packages from [GitHub Releases](https://github.com/eugene-reim
 
 | Package             | File                            |
 | ------------------- | ------------------------------- |
-| AppImage (portable) | `S2MM_<version>_amd64.AppImage` |
+| Fedora (RPM)        | `S2MM_<version>_x86_64.rpm`     |
 | Debian / Ubuntu     | `S2MM_<version>_amd64.deb`      |
+| AppImage (portable) | `S2MM_<version>_amd64.AppImage` |
 
-Releases include an AppImage and a Debian package for x86_64 Linux.
+Releases include a Fedora RPM, a Debian package and an AppImage for x86_64 Linux.
 
 1. Back up your saves and any existing manual mod setup.
 2. Start S2MM and check the detected game folder.
@@ -124,7 +125,7 @@ Releases include an AppImage and a Debian package for x86_64 Linux.
 4. Choose installation options, arrange the load order and review conflicts.
 5. Close the game, then click **Run**.
 
-The AppImage is portable: make it executable with `chmod +x S2MM_<version>_amd64.AppImage` and run it. It needs FUSE 2 (`libfuse2` on Debian/Ubuntu); without FUSE, run it with `--appimage-extract-and-run`. The `.deb` package installs S2MM into the system menu.
+The RPM installs S2MM into the system menu on Fedora. The `.deb` package installs S2MM into the system menu. The AppImage is a release-only portable option: make it executable with `chmod +x S2MM_<version>_amd64.AppImage` and run it. It needs FUSE 2 (`libfuse2` on Debian/Ubuntu); without FUSE, run it with `--appimage-extract-and-run`.
 
 ### Nexus Mods downloads
 
@@ -138,7 +139,13 @@ I may not be able to investigate or reply. If you want to take the project in yo
 
 ### Building from source
 
-You need Rust, Node.js 20.11 or newer, and the [Tauri Linux prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
+You need Rust, Node.js 20.11 or newer, and the [Tauri Linux prerequisites](https://tauri.app/start/prerequisites/). On Fedora:
+
+```sh
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config webkit2gtk4.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo
+```
+
+On Debian/Ubuntu:
 
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -153,7 +160,9 @@ cd src-tauri
 cargo test --locked
 ```
 
-From the repository root, `npm run release` builds `S2MM_<version>_amd64.deb` and `S2MM_<version>_amd64.AppImage` into `release/`. The build script remaps personal source paths out of the Rust binary. Pushing a `v*` tag runs the release workflow, which builds the same Linux packages and creates a draft release; an already published release is left unchanged.
+Local development rebuilds use the Fedora RPM via `scripts/rebuild-restart-rpm.sh`; the AppImage is release-only.
+
+From the repository root, `npm run release` builds the host targets into `release/`: `rpm,appimage` on Fedora and `deb,appimage` on other Linux hosts, with files such as `S2MM_<version>_x86_64.rpm`, `S2MM_<version>_amd64.deb` and `S2MM_<version>_amd64.AppImage`. The build script remaps personal source paths out of the Rust binary. Pushing a `v*` tag runs the release workflow, which builds all Linux release packages and creates a draft release; an already published release is left unchanged.
 
 `node scripts/ui-regression.mjs` exercises the browser preview's protection toggle, draft preservation and diagnostics using Chrome or Chromium. Set `CHROME_PATH` if it is not found automatically. These tests use example data and do not touch your installed game.
 

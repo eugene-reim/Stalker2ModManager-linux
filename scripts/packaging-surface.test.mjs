@@ -50,6 +50,66 @@ test("release workflow builds and publishes the Fedora RPM", () => {
   assert.ok(release.includes("S2MM_${version}_x86_64.rpm"), "release.yml must upload S2MM_${version}_x86_64.rpm");
 });
 
+test("README lists the Fedora RPM package, build prerequisites and release-only AppImage", () => {
+  const readme = read("README.md");
+  assert.ok(readme.includes("S2MM_<version>_x86_64.rpm"), "README must list the versioned RPM package");
+  assert.match(
+    readme,
+    /dnf install gcc gcc-c\+\+ make pkgconf-pkg-config webkit2gtk4\.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo/,
+    "README must document the Fedora build dependencies",
+  );
+  assert.match(readme, /AppImage is release-only/i, "README must state AppImage is release-only");
+  assert.match(readme, /local[\s\S]{0,80}rebuild[\s\S]{0,80}RPM/i, "README must state local rebuild uses RPM");
+  assert.match(readme, /rpm,appimage/, "README must document host release targets on Fedora");
+  assert.match(readme, /deb,appimage/, "README must document host release targets elsewhere");
+});
+
+test("decision-18 records the 2026-12-26 Fedora RPM amendment", () => {
+  const decision = read("docs/decisions/decision-18 - Fedora-first packaging.md");
+  assert.match(decision, /Amendment \(2026-12-26\)/, "decision-18 must record the dated amendment");
+  assert.match(decision, /primary local build/i, "amendment must make RPM the primary local artifact");
+  assert.match(decision, /release-only/i, "amendment must record release-only AppImage");
+  assert.match(decision, /\/rebuild/, "amendment must record the conditional rebuild gate");
+});
+
+test("game test skill launches an installed or extracted RPM, not a local AppImage", () => {
+  const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
+  assert.equal(game.includes(".AppImage"), false, "s2mm-game-test must not instruct launching a local AppImage");
+  assert.ok(game.includes("s2mm-rebuild.bin"), "s2mm-game-test must reference the extracted RPM binary");
+});
+
+test("verifier and check instructions no longer mention local AppImage builds", () => {
+  for (const path of [".opencode/agents/verifier.md", ".opencode/commands/check.md"]) {
+    assert.equal(read(path).includes("AppImage"), false, `${path} must not mention AppImage builds`);
+  }
+});
+
+test("packaging and verification instructions keep /check mandatory and /rebuild conditional", () => {
+  const agents = read("AGENTS.md");
+  const done = read(".opencode/skills/s2mm-done/SKILL.md");
+  for (const [name, text] of [["AGENTS.md", agents], ["s2mm-done", done]]) {
+    assert.match(text, /full `\/check` is mandatory for app-affecting changes/i, name);
+    assert.match(
+      text,
+      /`\/rebuild`[\s\S]{0,160}runtime, UI or packaging\s+verification of S2MM\s+itself/i,
+      name,
+    );
+    assert.match(text, /maintainer explicitly asks/i, name);
+    assert.match(text, /release package builds/, `${name} must name release package builds in the docs-only rule`);
+    assert.doesNotMatch(
+      text,
+      /full `\/check` and `\/rebuild` apply to\s+app-affecting changes/i,
+      `${name} still has the blanket /check and /rebuild rule`,
+    );
+    assert.doesNotMatch(
+      text,
+      /app-affecting changes need[\s\S]{0,120}`\/rebuild`/i,
+      `${name} still requires /rebuild for all app-affecting changes`,
+    );
+    assert.equal(text.includes("AppImage builds"), false, `${name} still mentions AppImage builds`);
+  }
+});
+
 test("Fedora RPM jobs install git and build dependencies before checkout", () => {
   for (const workflow of [".github/workflows/ci.yml", ".github/workflows/release.yml"]) {
     const job = jobBlock(workflow, "fedora-rpm");

@@ -30,17 +30,20 @@ Preferred: the CLI path, which uses the same `game_launch_spec` as the GUI:
 if [ -x scripts/s2mm-cli.sh ]; then
   scripts/s2mm-cli.sh overlay launch
 else
-  # Fresh clone: build the binary or use an existing AppImage.
+  # Fresh clone: build the binary or use an installed RPM.
   cargo build --locked --features nexus --manifest-path src-tauri/Cargo.toml
   src-tauri/target/debug/stalker2mm overlay launch
 fi
 ```
 
-For the AppImage path, pick the newest build (the glob can match several
-versions):
+For a packaged RPM, run the installed `s2mm` binary, or the last binary
+extracted by the rebuild script (its path is recorded in `s2mm-rebuild.bin`
+under `${XDG_RUNTIME_DIR:-/tmp}`):
 
 ```sh
-"$(ls -1t release/S2MM_*_amd64.AppImage | head -1)" overlay launch
+s2mm overlay launch
+# Or the rebuild script's extracted binary:
+"$(cat "${XDG_RUNTIME_DIR:-/tmp}/s2mm-rebuild.bin")" overlay launch
 ```
 
 Wait for the window:
