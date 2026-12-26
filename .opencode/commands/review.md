@@ -16,7 +16,10 @@ The primary agent loads `requesting-code-review` and delegates the
 independent review to `reviewer`. Supply the exact base and head,
 approved scope, relevant acceptance criteria and verification evidence.
 For SDD work, supply the generated review-package path.
-Use the configured project model.
+Use the configured project model. Before requesting the final merge gate
+with deferred findings, the primary supplies each tracking GitHub issue URL
+and the PR link as evidence; the reviewer verifies them read-only and reports
+missing verification instead of assuming success.
 
 Wait for the independent verdict. Do not review your own implementation
 or substitute your own approval for the reviewer's findings.
@@ -28,14 +31,33 @@ another agent:
    the review criteria supplied by the primary agent.
 2. Inspect the exact `base..head` diff.
 3. Verify architecture-related changes against the source, IPC boundaries and applicable decisions. Treat structural search results as leads, not proof.
-4. Report findings in severity order: Critical, Important, Minor. Name every
-   deferred finding and why.
+4. Be strict and report all concrete findings in severity order: Critical,
+   Important, Minor, each with `file:line`, what is wrong, why it matters and
+   the required fix. Report Minor style, documentation, maintainability and
+   test-quality concerns as findings; do not omit a finding because it seems
+   minor or stylistic. A finding is any concrete concern in the reviewed
+   range. Every finding must receive a disposition: fixed in the change, or
+   deferred via a GitHub issue naming the source review/range, `file:line`
+   and reason, linked in the PR; a deferred finding is a finding tracked
+   instead of fixed, and supplied tracking links are verified read-only.
+   Report only concrete findings: do not include non-actionable commentary,
+   thinking-out-loud observations or facts that require no change; if there is
+   nothing to change, it is not reported. No finding may live only in PR text
+   or chat.
 5. Do not edit files and do not commit. Return concise findings,
    not raw logs or full diffs.
 6. End with exactly one of these three complete lines:
    `Ready to merge: Yes`
    `Ready to merge: With fixes`
    `Ready to merge: No`
+
+`Ready to merge: Yes` requires no open Critical or Important findings, every
+Minor fixed in the diff or deferred via a PR-linked GitHub issue, and no
+finding lacking a fixed or tracked disposition. Return `Ready to merge: With
+fixes` for findings that can be resolved in a revision: open Critical or
+Important findings, Minor findings without a fixed or tracked disposition, or
+unverified tracking links. Return `Ready to merge: No` for blocking or
+unfixable findings.
 
 These verdicts are the project gate. The review skill's own "Assessment" is
 advisory and never replaces them.

@@ -92,7 +92,18 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Run `/review` on the exact base..head range, including documentation/workflow.
   Only `Ready to merge: Yes` authorizes merge. With fixes requires scoped
   re-review and a new verdict; No blocks. A canceled review is not approval.
-  Record every deferred finding and its verdict.
+- Review findings must not live only in PR text or chat. A finding is any
+  concrete concern in the reviewed range, including Minor style,
+  documentation, maintainability and test-quality concerns. Every finding must
+  be concrete (`file:line`, what is wrong, why it matters and required fix) and
+  is either fixed before merge or deferred: tracked in a GitHub issue naming
+  the source review/range, `file:line` and reason, linked from the PR. A
+  deferred finding is a finding tracked instead of fixed; record every
+  deferred finding and its verdict. PR records distinguish fixed and
+  deferred/tracked findings only. Reviewers report only concrete findings:
+  do not include non-actionable commentary, thinking-out-loud observations or
+  facts that require no change; if there is nothing to change, it is not
+  reported.
 - Primary agent owns reviewed PR lifecycle: push branch, create PR with a
   conventional-commit title, wait for CI check, then squash-merge.
 - Release branch: bump version with `node scripts/bump-version.mjs <version>`,
