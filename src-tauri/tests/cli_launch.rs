@@ -130,7 +130,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun");
     assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")));
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
-    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("overlay/layers/merged")));
+    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
     assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()));
     assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "log/dump passthrough must not be configured");
@@ -200,7 +200,7 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
     assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")), "{method} VFS preload");
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
-    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("overlay/layers/merged")), "{method} VFS layer");
+    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")), "{method} VFS layer");
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
     assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()), "{method} VFS alias");
     assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "{method} passthrough must not be configured");

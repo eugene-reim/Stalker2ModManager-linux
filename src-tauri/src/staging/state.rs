@@ -73,13 +73,13 @@ pub enum RunKind {
     Tool,
 }
 
-/// How a run exposes the mods: a physical deployment (mode C) or an overlay.
+/// How a run exposes the mods: a physical deployment (mode C) or the VFS.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum RunMode {
     #[default]
     Deploy,
-    Overlay,
+    Vfs,
 }
 
 /// A deployment session that has been started but not finished.
@@ -112,7 +112,7 @@ pub struct RunState {
     pub process_scope: Option<String>,
     #[serde(default)]
     pub process_started_at: u64,
-    /// Physical deployment or per-process overlay.
+    /// Physical deployment or per-process VFS.
     #[serde(default)]
     pub mode: RunMode,
 }
@@ -509,9 +509,9 @@ impl Staging {
         Ok(pending)
     }
 
-    /// Takes the run lock for an overlay run. No baseline/manifest: the real
-    /// game folder is never modified, so there is nothing to restore.
-    pub fn begin_overlay(&self, game_path: &Path) -> Result<()> {
+    /// Takes the run lock for a VFS run. No baseline/manifest: the real game
+    /// folder is never modified, so there is nothing to restore.
+    pub fn begin_vfs(&self, game_path: &Path) -> Result<()> {
         if self.paths.run.exists() || self.paths.lock.exists() {
             bail!(tr!(
                 "An S2MM-owned process is already running. Stop it first.",
@@ -539,7 +539,7 @@ impl Staging {
         let state = RunState {
             game_path: game_path.to_string_lossy().into_owned(),
             started_at: now(),
-            mode: RunMode::Overlay,
+            mode: RunMode::Vfs,
             ..RunState::default()
         };
         if let Err(error) = (|| -> Result<()> {
@@ -555,7 +555,7 @@ impl Staging {
         Ok(())
     }
 
-    fn clear_overlay_state(&self) -> Result<()> {
+    fn clear_vfs_state(&self) -> Result<()> {
         for path in [&self.paths.run, &self.paths.lock] {
             if path.exists() {
                 std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
@@ -725,9 +725,9 @@ impl Staging {
                 state.game_path
             ));
         }
-        if state.mode == RunMode::Overlay {
-            crate::overlay::session::finish(&self.data, &self.overwrite)?;
-            self.clear_overlay_state()?;
+        if state.mode == RunMode::Vfs {
+            crate::vfs::session::finish(&self.data, &self.overwrite)?;
+            self.clear_vfs_state()?;
             return Ok(RecoveryOutcome::default());
         }
         self.recover_state(&state, game_path, |_| Ok(()))
@@ -771,9 +771,9 @@ impl Staging {
         // failed recovery even when there was nothing to recover.
         state.ensure_steam_start_finished()?;
         Self::ensure_state_stopped(&state, is_game_running())?;
-        if state.mode == RunMode::Overlay {
-            crate::overlay::session::finish(&self.data, &self.overwrite)?;
-            self.clear_overlay_state()?;
+        if state.mode == RunMode::Vfs {
+            crate::vfs::session::finish(&self.data, &self.overwrite)?;
+            self.clear_vfs_state()?;
             return Ok(RecoveryOutcome::default());
         }
         let game_path = PathBuf::from(&state.game_path);
@@ -1754,7 +1754,7 @@ mod tests {
     fn a_starting_proton_group_owns_staging_before_the_game_process_exists() {
         use std::os::unix::process::CommandExt;
         let f = fixture("proton-start");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         f.staging.record_session(RunKind::Game, None, None, Some(child.id())).unwrap();
         let state = f.staging.load_run_state().unwrap().unwrap();
@@ -1771,7 +1771,7 @@ mod tests {
     #[test]
     fn recovery_waits_for_the_launch_lock_before_any_pid_is_recorded() {
         let f = fixture("spawn-window");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let lock = std::fs::File::open(&f.staging.paths.lock).unwrap();
         lock.try_lock().unwrap();
 
@@ -1784,10 +1784,10 @@ mod tests {
     #[test]
     fn a_late_watcher_cannot_finish_the_replacement_run_in_the_same_game_folder() {
         let f = fixture("late-watcher");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let watched = std::fs::File::open(&f.staging.paths.lock).unwrap();
         f.staging.recover_pending_with(|| false).unwrap();
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
 
         assert!(f.staging.finish_watched_run_locked(&f.game, &watched).unwrap().is_none());
         assert!(f.staging.paths.run.exists());
@@ -1796,7 +1796,7 @@ mod tests {
     #[test]
     fn recovery_releases_the_run_lock_even_if_a_concurrent_fork_inherited_it() {
         let f = fixture("inherited-recovery-lock");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let inherited = std::cell::OnceCell::new();
         let _ = f.staging.recover_pending_with(|| {
             for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
@@ -1818,7 +1818,7 @@ mod tests {
     #[test]
     fn a_recent_steam_dispatch_is_unowned_and_keeps_staging_during_startup() {
         let f = fixture("steam-dispatch");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         f.staging.record_session(RunKind::Game, None, None, None).unwrap();
         let state = f.staging.load_run_state().unwrap().unwrap();
 
@@ -1831,7 +1831,7 @@ mod tests {
     #[test]
     fn an_invalid_scope_record_cannot_stop_a_foreign_unit_or_recover_staging() {
         let f = fixture("invalid-scope");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let mut state = f.staging.load_run_state().unwrap().unwrap();
         let foreign = "graphical-session.target";
         state.process_scope = Some(foreign.to_string());
@@ -1846,7 +1846,7 @@ mod tests {
     fn recovery_cannot_enter_while_another_instance_prepares_staging() {
         let f = fixture("prepare-lock");
         let operation = f.staging.lock_operation().unwrap();
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let other = Staging::new(&f.staging.data, &f.staging.overwrite);
 
         assert!(other.recover_pending_with(|| false).is_err());
@@ -1862,7 +1862,7 @@ mod tests {
     fn restart_recovery_detects_a_scope_member_without_environment_or_fds() {
         let f = fixture("scope-restart");
         let operation = f.staging.lock_operation().unwrap();
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let mut command = Command::new("/usr/bin/python3");
         command.args(["-c", concat!(
             "import os, sys; ",
@@ -1905,7 +1905,7 @@ mod tests {
     #[test]
     fn recovery_holds_the_lock_while_validating_cleanup() {
         let f = fixture("recover-lock");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let competing_launch = std::fs::File::open(&f.staging.paths.lock).unwrap();
 
         f.staging.recover_pending_with(|| {
@@ -1916,10 +1916,22 @@ mod tests {
     }
 
     #[test]
+    fn vfs_run_mode_serializes_as_vfs_and_recovery_uses_vfs_finish() {
+        let f = fixture("vfs-mode");
+        assert_eq!(serde_json::to_value(RunMode::Vfs).unwrap(), serde_json::json!("vfs"));
+        f.staging.begin_vfs(&f.game).unwrap();
+        let state = f.staging.load_run_state().unwrap().unwrap();
+        assert_eq!(state.mode, RunMode::Vfs);
+        f.staging.recover_pending_with(|| false).unwrap();
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+    }
+
+    #[test]
     fn a_reused_pid_does_not_make_an_identified_session_live() {
         use std::os::unix::process::CommandExt;
         let f = fixture("reused-pid");
-        f.staging.begin_overlay(&f.game).unwrap();
+        f.staging.begin_vfs(&f.game).unwrap();
         let mut unrelated = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         let mut state = serde_json::to_value(f.staging.load_run_state().unwrap().unwrap()).unwrap();
         state["pid"] = serde_json::json!(unrelated.id());

@@ -1,6 +1,6 @@
-//! MO2-style virtual filesystem for overlay runs.
+//! MO2-style virtual filesystem for S2MM runs.
 //!
-//! A tiny `LD_PRELOAD` shim (built from `vfs.c` by `build.rs`) intercepts the
+//! A tiny `LD_PRELOAD` shim (built from `shim.c` by `build.rs`) intercepts the
 //! libc file calls of the Wine process. Paths below the game root are resolved
 //! as Overwrite > merged mod layer > real game folder. Existing mod files are
 //! written through to the winning source, base-game files copy up into
@@ -29,7 +29,9 @@ pub fn ensure_shim(data: &Path) -> Result<PathBuf> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let outdated = fs::read(&path).map(|current| current != SHIM).unwrap_or(true);
+    let outdated = fs::read(&path)
+        .map(|current| current != SHIM)
+        .unwrap_or(true);
     if outdated {
         fs::write(&path, SHIM).with_context(|| format!("write VFS shim {}", path.display()))?;
     }
@@ -53,7 +55,13 @@ pub fn aliases(prefix: &Path, game: &Path) -> Vec<String> {
     ] {
         if let Ok(relative) = relative {
             for base in &bases {
-                result.push(base.join("dosdevices").join(drive).join(relative).to_string_lossy().into_owned());
+                result.push(
+                    base.join("dosdevices")
+                        .join(drive)
+                        .join(relative)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
     }
@@ -66,7 +74,12 @@ pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
     if let Ok(relative) = exe.strip_prefix(prefix.join("drive_c")) {
         format!("C:\\{}", relative.to_string_lossy().replace('/', "\\"))
     } else {
-        format!("Z:\\{}", exe.to_string_lossy().trim_start_matches('/').replace('/', "\\"))
+        format!(
+            "Z:\\{}",
+            exe.to_string_lossy()
+                .trim_start_matches('/')
+                .replace('/', "\\")
+        )
     }
 }
 
@@ -100,9 +113,14 @@ mod tests {
         let aliases = aliases(&compat, &game);
         let expected = format!("{}/dosdevices/c:/Games/STALKER2", effective.display());
         assert_eq!(aliases.len(), 2, "aliases: {aliases:?}");
-        assert!(aliases.contains(&expected), "missing {expected} in {aliases:?}");
         assert!(
-            aliases.iter().all(|alias| alias.starts_with(&format!("{}/dosdevices/", effective.display()))),
+            aliases.contains(&expected),
+            "missing {expected} in {aliases:?}"
+        );
+        assert!(
+            aliases
+                .iter()
+                .all(|alias| alias.starts_with(&format!("{}/dosdevices/", effective.display()))),
             "aliases escaped the effective prefix: {aliases:?}"
         );
         assert!(

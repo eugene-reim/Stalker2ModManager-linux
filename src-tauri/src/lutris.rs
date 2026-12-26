@@ -501,7 +501,7 @@ pub struct Runtime {
     pub wine: PathBuf,
     /// The executable Lutris starts (not the game's own launcher stub).
     pub exe: Option<PathBuf>,
-    /// Lutris runner directory; the overlay launch runs `<runner>/proton run`.
+    /// Lutris runner directory; the VFS launch runs `<runner>/proton run`.
     pub runner: Option<PathBuf>,
     /// DLL overrides configured for this game in Lutris.
     pub overrides: BTreeMap<String, String>,
