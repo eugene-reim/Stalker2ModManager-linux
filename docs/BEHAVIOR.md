@@ -58,41 +58,74 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 
 ## Current behavior notes
 
-- Run uses a per-process `LD_PRELOAD` VFS (MO2 model): every path below the
-  game folder resolves as Overwrite > merged mod layer > real game folder.
-  Nothing is mounted over the game and no mod files are copied into it. The
-  shim is `src-tauri/src/overlay/vfs.c`, built by `build.rs`, embedded in the
-  binary and written to `<data>/vfs/s2mm-vfs.so` on demand.
-- VFS writes are copied up into Overwrite; deletions become whiteouts under
-  `<overwrite>/.s2mm-whiteout` (hidden from the plan); `*.log` and `*.dmp`
-  bypass the overlay and stay in the real game folder. Changed mod configs stay
-  in Overwrite (no write-back into the mod library).
-- `Auto` opens Steam installations through Steam. Other installations launch
-  through `umu-run` with an S2MM profile containing the game executable, an
-  existing Wine prefix and a compatible Proton installation. Set it up manually
-  or explicitly import it from Lutris. Launch and Apply do not update Lutris
-  configuration. Existing local legacy launch settings are migrated manually.
-  S2MM-owned Proton and tool launches require a working Linux `systemd --user`
-  manager and the host `systemctl` and `systemd-run` commands.
+- Run game uses a per-process `LD_PRELOAD` VFS for Steam installations always
+  and for other installations when Overlay mode (`overlayStaging`) is enabled.
+  Every path below the game
+  folder resolves as Overwrite > merged mod layer > real game folder. Nothing is
+  mounted over the game and no mod files are copied into the game folder on VFS
+  runs. The shim is `src-tauri/src/overlay/vfs.c`, built by `build.rs`, embedded
+  in the binary and written to `<data>/vfs/s2mm-vfs.so` on demand. Aliases cover
+  Wine and Steam compatdata prefixes (`dosdevices/c:` and `z:`); drive symlinks
+  created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call
+  time. `open`/`openat`, stdio entry points (`fopen`, `fopen64`, `freopen`,
+  `creat`) and the directory, stat, unlink, rename and link calls are hooked.
+- VFS write routing is MO2/USVFS-compatible: an existing Overwrite file is
+  updated in place; an existing active mod-layer file is written in place to the
+  winning mod source in the mod library (including mod configs); a base-game-only
+  file is copied up to Overwrite so the original stays intact; new files,
+  including logs, crash dumps and `vkd3d-proton.cache.write`, land in Overwrite;
+  deleting a mod-layer file creates a whiteout under
+  `<overwrite>/.s2mm-whiteout` (hidden from the plan) and re-creating that path
+  writes a new Overwrite object and clears the whiteout. A failed read-write
+  (`r+`) open preserves the whiteout and creates no Overwrite parents.
+  `S2MM_VFS_PASSTHROUGH` is removed; a stale legacy value has no effect. The
+  merged layer is built with hard links to the winning mod source: if
+  hard-linking fails, layer build fails with an explicit error instead of
+  silently copying.
+- `Auto` and `Proton` both launch through the S2MM-owned `umu-run` path using a
+  saved launch profile: the game folder, an existing executable inside it, an
+  existing Wine or Steam `compatdata` prefix (`drive_c` or `pfx/drive_c`) and a
+  compatible Proton folder with an executable `proton` script. Steam
+  installations require a valid saved profile for both methods; a missing or
+  invalid profile fails before staging with an actionable localized error (for
+  example asking to set up a Proton profile or select a compatible Proton
+  installation). Steam-client dispatch is removed (no `steam://`,
+  `steam -applaunch`, `xdg-open` to Steam, `uses_steam` or `Target::Steam`) and
+  Steam installs use mandatory VFS. For Steam, the launch environment sets
+  `GAMEID=umu-1643320` and, when discoverable,
+  `STEAM_COMPAT_CLIENT_INSTALL_PATH`; `SteamClientLaunch`, `SteamAppId` and
+  `SteamGameId` are not injected. Set the profile up manually or explicitly
+  import it from Lutris. Launch and Apply do not update Lutris configuration.
+  Stored legacy launch methods migrate safely in memory: `steam` reads as
+  `auto`, and `direct`/`lutris` read as `proton` (loading does not rewrite
+  `state.json`). S2MM-owned Proton and tool launches require a working Linux
+  `systemd --user` manager and the host `systemctl` and `systemd-run` commands.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
-  and environment overrides without staging. `s2mm overlay launch` explicitly
-  uses the VFS. `s2mm overlay run` still passes no mounts or VFS environment.
+  and environment overrides without staging; Steam installs still include VFS
+  variables. `s2mm overlay launch` explicitly uses the VFS. `s2mm overlay run`
+  still passes no mounts or VFS environment.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
   Each owned launch has its own systemd scope. Stop terminates that scope after
   confirmation, even after S2MM restarts. Stop does not save in-game edits.
   If S2MM cannot determine whether the scope is still running, it leaves
   staging intact for later recovery.
-- Only one staged run (game or tool) per S2MM data directory. Steam launches
-  and other external games have no S2MM Stop button. Close them from Steam or
-  from the game window; staging is recovered after the game exits.
+- Only one staged run (game or tool) per S2MM data directory. Stalker 2 started
+  outside S2MM has no S2MM Stop button; close it from its own window. Staging is
+  recovered after the game exits. Steam launches are owned by S2MM like other
+  launches and do have Stop.
 - After a successful finish, `deployment.json` and the in-memory deployment are
   cleared; `pending` becomes true and the next Run deploys again. Do not mark a
   finished run as applied.
 - Overwrite (`<data>/overwrite`) is the highest-priority pseudo-mod
-  (`__overwrite__`) and is applied on every Run. Runtime changes to mod configs
-  (`.ini/.cfg/.json/.yaml/.yml/.xml`) and to Overwrite-owned files are copied
-  into Overwrite on finish; logs are never captured and stay in the game
+  (`__overwrite__`) and is applied on every Run. In VFS runs, writes reach
+  Overwrite (or the winning mod source for active mod files) while the game runs
+  and stay there after finish. In non-VFS staged runs (GOG/Lutris with Overlay
+  mode off, and external tools), S2MM deploys into the game folder with backups
+  and on finish restores the original files, writes changed deployed mod configs
+  (`.ini/.cfg/.json/.yaml/.yml/.xml/.txt`) back to the mod library when owned,
+  captures other changed or new mod-location files into Overwrite, and leaves
+  ignored runtime files (saves, logs, crash dumps, temp/cache files) in the game
   folder. Manual/baseline files are preserved, never deleted by S2MM.
 - UE4SS is a deployment target for Lua mods, but must be installed manually.
 - After changing exclusions or DLL target names the user must click Apply
