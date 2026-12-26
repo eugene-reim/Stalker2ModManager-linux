@@ -202,7 +202,9 @@ impl Core {
 
     fn game(&self) -> Option<GameInfo> {
         let path = self.db.settings.game_path.as_ref()?;
-        Some(game::inspect(Path::new(path), &self.db.settings))
+        let root = Path::new(path);
+        game::remember_location(root, &self.db.settings);
+        Some(game::inspect(root, &self.db.settings))
     }
 
     fn require_game(&self) -> Result<GameInfo> {
