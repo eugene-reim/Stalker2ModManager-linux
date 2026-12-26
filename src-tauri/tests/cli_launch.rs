@@ -66,7 +66,7 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
                 "lutrisId": null,
                 "importedAt": 0
             },
-            "overlayStaging": true
+            "vfsStaging": true
         },
         "mods": [],
         "profiles": [
@@ -153,7 +153,7 @@ fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
         let fixture = launch_fixture("steam");
         rewrite_state(&fixture, |state| {
             state["settings"]["launchMethod"] = serde_json::json!(method);
-            state["settings"]["overlayStaging"] = serde_json::json!(false);
+            state["settings"]["vfsStaging"] = serde_json::json!(false);
         });
         let (success, stdout, stderr) = dry_run(&fixture, &["launch", "--dry-run"]);
         assert!(success, "{method} launch --dry-run failed: {stderr}");

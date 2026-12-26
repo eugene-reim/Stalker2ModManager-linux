@@ -17,12 +17,23 @@ test("locale hints describe VFS write routing and accepted prefix shapes", () =>
         `${lang} ${key} still sends VFS logs to the real game folder: ${value}`,
       );
     }
-    assert.match(dict["settings.launch.overlayHint"], /Overwrite/, `${lang} overlayHint`);
-    assert.match(
-      dict["settings.launch.overlayHint"],
-      lang === "ru" ? /папка игры/i : /real game folder/i,
-      `${lang} overlayHint`,
+    assert.equal(
+      dict["settings.launch.vfs"],
+      lang === "ru" ? "Режим VFS" : "VFS mode",
+      `${lang} settings.launch.vfs`,
     );
+    assert.doesNotMatch(
+      dict["settings.launch.vfs"],
+      /experimental|эксперимент/i,
+      `${lang} settings.launch.vfs must not say experimental`,
+    );
+    assert.match(dict["settings.launch.vfsHint"], /Overwrite/, `${lang} vfsHint`);
+    assert.match(
+      dict["settings.launch.vfsHint"],
+      lang === "ru" ? /папка игры/i : /real game folder/i,
+      `${lang} vfsHint`,
+    );
+    assert.match(dict["settings.launch.vfsHint"], /vfs/i, `${lang} vfsHint must name VFS`);
     for (const shape of ["drive_c", "pfx/drive_c"]) {
       assert.ok(
         dict["settings.launch.profilePrefixHint"].includes(shape),

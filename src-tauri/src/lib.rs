@@ -268,7 +268,7 @@ impl Core {
             _ => false,
         };
         let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
-            let use_vfs = launcher::effective_use_vfs(self.db.settings.overlay_staging, game.platform);
+            let use_vfs = launcher::effective_use_vfs(self.db.settings.vfs_staging, game.platform);
             launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
         });
         StateView {
@@ -756,7 +756,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.overlay_staging)?;
+        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.vfs_staging)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
@@ -3812,7 +3812,7 @@ pub fn run_cli() -> Result<()> {
             }
             let game = core.require_game()?;
             let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
-            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.overlay_staging)?;
+            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.vfs_staging)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
         "vfs" => {

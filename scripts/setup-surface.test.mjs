@@ -221,10 +221,10 @@ test("setup locales name only Steam and Lutris detection and include Steam setup
     }
     const intro = `${dict["setup.intro.before"]} ${dict["setup.intro.after"]}`;
     const scoped = lang === "en"
-      ? [/steam/i, /overlay/i, /virtual filesystem/i, /untouched/i, /backups/i]
-      : [/steam/i, /overlay/i, /виртуальную файловую систему/i, /нетронутыми/i, /резервн/i];
+      ? [/steam/i, /vfs/i, /virtual filesystem/i, /untouched/i, /backups/i]
+      : [/steam/i, /vfs/i, /виртуальную файловую систему/i, /нетронутыми/i, /резервн/i];
     for (const pattern of scoped) {
-      assert.ok(pattern.test(intro), `${lang}.json setup intro must scope VFS to Steam and Overlay and mention backups`);
+      assert.ok(pattern.test(intro), `${lang}.json setup intro must scope VFS to Steam and VFS-enabled runs and mention backups`);
     }
     for (const key of STEAM_SETUP_KEYS) {
       assert.equal(typeof dict[key], "string", `${lang}.json missing ${key}`);
