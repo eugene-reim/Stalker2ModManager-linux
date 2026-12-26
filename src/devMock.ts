@@ -1,6 +1,6 @@
 // Browser-only preview of the UI with fake backend data (`npm run dev` outside Tauri).
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
-// URL parameters: ?lang=en|ru  ?welcome=1 (show the first-start dialog)
+// URL parameters: ?lang=en|ru  ?lutris  ?setup=steam|fail|fail-setup
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
@@ -210,85 +210,99 @@ let mods: ModView[] = [
   },
 ];
 
-const mockGamePath = params.has("lutris")
-  ? "/home/stalker/Games/stalker2"
-  : "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl";
+const mockSteamPath = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl";
+const mockGamePath = params.has("lutris") ? "/home/stalker/Games/stalker2" : mockSteamPath;
 const mockProtonPath = "/home/stalker/.local/share/Steam/compatibilitytools.d/GE-Proton";
-const state = (): AppState => ({
-  recoveryWarnings: params.has("recovery")
-    ? [params.get("lang") === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
-    : [],
-  settings: {
-    gamePath: mockGamePath,
-    platform: params.has("lutris") ? "gog" : "steam",
-    configDir: null,
-    launchMethod: "auto",
-    launchArgs: "",
-    gameProfile: null,
-    useHardlinks: true,
-    addPSuffix: true,
-    preserveStructure: true,
-    nexusApiKey: null,
-    nxmHandler: false,
-    nxmPrevious: null,
-    autoInstallDownloads: true,
-    checkUpdatesOnStart: true,
-    libraryDir: null,
-    firstRunDone: params.get("welcome") !== "1",
-    language: mockLanguage,
-    ...settingsOverride,
-    protectEngineIni,
-    overlayStaging: false,
-  },
-  game: {
-    path: mockGamePath,
-    platform: params.has("lutris") ? "gog" : "steam",
-    valid: true,
-    binariesDir: "Stalker2/Binaries/Win64",
-    modsDir: "Stalker2/Content/Paks/~mods",
-    ue4ssModsDir: "Stalker2/Binaries/Win64/ue4ss/Mods",
-    ue4ssInstalled: true,
-    exe: params.has("lutris") ? `${mockGamePath}/Stalker2.exe` : "Stalker2.exe",
-    configDir: "C:\\Users\\stalker\\AppData\\Local\\Stalker2\\Saved\\Config\\Windows",
-    build: "26123434",
-  },
-  detected: [],
-  mods,
-  profiles: [
-    { id: "vanilla", name: "Vanilla" },
-    { id: "default", name: "Standard" },
-    { id: "p2", name: "Hardcore run" },
-  ],
-  activeProfile: "default",
-  pending: true,
-  appliedAt: 0,
-  deployedFiles: 42,
-  unmanaged: [],
-  overwrite: [],
-  gameUpdated: false,
-  dllConflicts: [],
-  nexusUser: null,
-  nexusEnabled: false,
-  dataDir: "C:\\Users\\stalker\\AppData\\Roaming\\de.s2mm.stalker2modmanager",
-  libraryDir: "C:\\Users\\stalker\\AppData\\Roaming\\de.s2mm.stalker2modmanager\\mods",
-  appVersion: "0.1.0",
-  isLinux: params.has("lutris"),
-  conflictErrors: 0,
-  tools: {
-    mcm: { modId: "mcm", enabled: true, version: "2.0" },
-  },
-  externalTools,
-  run: mockRun,
-  launchIssue:
-    (settingsOverride.launchMethod === "proton" || params.has("lutris")) &&
-    !settingsOverride.gameProfile
-      ? params.get("lang") === "ru"
-        ? "Настройте профиль Proton в настройках запуска."
-        : "Set up a Proton profile in Launch settings."
-      : null,
-  asiLoader: params.has("asiMissing") ? null : "dsound.dll",
-  asiPlugins: params.has("asiMissing") ? 2 : 0,
-});
+const mockSteamPrefix = "/home/stalker/.local/share/Steam/steamapps/compatdata/1643320/pfx";
+const mockSteamSuggestion = { exe: "Stalker2.exe", prefix: mockSteamPrefix, runner: mockProtonPath };
+const setupFixture = params.get("setup");
+let mockSetupComplete = false;
+let setupPathOverride: string | null = null;
+const awaitingSetup = () => setupFixture !== null && !mockSetupComplete;
+const defaultProfile = params.has("lutris")
+  ? null
+  : { root: mockGamePath, exe: "Stalker2.exe", prefix: mockSteamPrefix, runner: mockProtonPath, lutrisId: null };
+
+const state = (): AppState => {
+  const waiting = awaitingSetup();
+  const activePath = setupPathOverride ?? mockGamePath;
+  const platform = settingsOverride.platform ?? (params.has("lutris") ? "gog" : "steam");
+  const gameProfile = waiting ? null : (settingsOverride.gameProfile ?? defaultProfile);
+  return {
+    recoveryWarnings: params.has("recovery")
+      ? [params.get("lang") === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
+      : [],
+    settings: {
+      gamePath: waiting ? null : activePath,
+      platform,
+      configDir: null,
+      launchMethod: "auto",
+      launchArgs: "",
+      gameProfile,
+      useHardlinks: true,
+      addPSuffix: true,
+      preserveStructure: true,
+      nexusApiKey: null,
+      nxmHandler: false,
+      nxmPrevious: null,
+      autoInstallDownloads: true,
+      checkUpdatesOnStart: true,
+      libraryDir: null,
+      language: mockLanguage,
+      ...settingsOverride,
+      protectEngineIni,
+      overlayStaging: false,
+    },
+    game: waiting
+      ? null
+      : {
+          path: activePath,
+          platform,
+          valid: true,
+          binariesDir: "Stalker2/Binaries/Win64",
+          modsDir: "Stalker2/Content/Paks/~mods",
+          ue4ssModsDir: "Stalker2/Binaries/Win64/ue4ss/Mods",
+          ue4ssInstalled: true,
+          exe: params.has("lutris") ? `${activePath}/Stalker2.exe` : "Stalker2.exe",
+          configDir: "C:\\Users\\stalker\\AppData\\Local\\Stalker2\\Saved\\Config\\Windows",
+          build: "26123434",
+        },
+    detected: waiting ? [{ path: mockSteamPath, platform: "steam" }] : [],
+    mods,
+    profiles: [
+      { id: "default", name: "Default" },
+      { id: "p2", name: "Hardcore run" },
+    ],
+    activeProfile: "default",
+    pending: true,
+    appliedAt: 0,
+    deployedFiles: 42,
+    unmanaged: [],
+    overwrite: [],
+    gameUpdated: false,
+    dllConflicts: [],
+    nexusUser: null,
+    nexusEnabled: false,
+    dataDir: "C:\\Users\\stalker\\AppData\\Roaming\\de.s2mm.stalker2modmanager",
+    libraryDir: "C:\\Users\\stalker\\AppData\\Roaming\\de.s2mm.stalker2modmanager\\mods",
+    appVersion: "0.1.0",
+    isLinux: params.has("lutris"),
+    conflictErrors: 0,
+    tools: {
+      mcm: { modId: "mcm", enabled: true, version: "2.0" },
+    },
+    externalTools,
+    run: mockRun,
+    launchIssue:
+      (settingsOverride.launchMethod === "proton" || params.has("lutris")) && !gameProfile
+        ? params.get("lang") === "ru"
+          ? "Настройте профиль Proton в настройках запуска."
+          : "Set up a Proton profile in Launch settings."
+        : null,
+    asiLoader: params.has("asiMissing") ? null : "dsound.dll",
+    asiPlugins: params.has("asiMissing") ? 2 : 0,
+  };
+};
 
 const CFG = "Stalker2/Content/GameLite/GameData";
 const conflicts: ConflictReport = {
@@ -610,18 +624,39 @@ export function install() {
           { id: "nightvision", from: 7, to: 6, reason: "Pak mod · 4 assets" },
           { id: "weight", from: 5, to: 7, reason: "Patch/compatibility – has to win" },
         ];
-      case "restore_vanilla":
-        return {
-          state: { ...state(), activeProfile: "vanilla", settings: { ...state().settings, firstRunDone: true } },
-          report: {
-            removedDeployed: 42,
-            moved: ["Stalker2/Content/Paks/~mods/OldMod_P.pak"],
-            engineIniReset: ["Engine.ini"],
-            quarantine: "C:/backup",
-          },
-        };
       case "detect_games":
-        return [];
+        return awaitingSetup() ? [{ path: mockSteamPath, platform: "steam" }] : [];
+      case "suggest_steam_setup":
+        if (setupFixture === "fail") {
+          throw new Error(
+            params.get("lang") === "ru"
+              ? "Не найден префикс Proton для Stalker 2 (ожидается steamapps/compatdata/1643320/pfx/drive_c рядом с игрой)."
+              : "No Steam Proton prefix found for Stalker 2 (expected steamapps/compatdata/1643320/pfx/drive_c next to the game).",
+          );
+        }
+        return mockSteamSuggestion;
+      case "setup_steam_profile":
+        if (setupFixture === "fail-setup") {
+          throw new Error(
+            params.get("lang") === "ru"
+              ? "Не удалось сохранить настройки Steam."
+              : "Could not save the Steam launch profile.",
+          );
+        }
+        mockSetupComplete = true;
+        setupPathOverride = mockGamePath;
+        settingsOverride.gameProfile = { root: mockGamePath, ...mockSteamSuggestion, lutrisId: null };
+        return state();
+      case "set_game_path":
+        mockSetupComplete = true;
+        setupPathOverride = a.path as string;
+        settingsOverride = {
+          ...settingsOverride,
+          gamePath: a.path as string,
+          platform: (a.platform as AppState["settings"]["platform"] | null) ?? "unknown",
+          gameProfile: null,
+        };
+        return state();
       case "detect_proton_runners":
         return [mockProtonPath];
       case "save_launch_profile":

@@ -145,7 +145,7 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
             db.mods.push(entry);
         }
     }
-    db.normalize(); // recovered entries are appended disabled, including in Vanilla
+    db.normalize(); // recovered entries are appended disabled to every profile
     Ok((db, warnings))
 }
 
@@ -199,6 +199,10 @@ mod tests {
             assert_eq!(db.settings.launch_method, expected, "stored {method}");
             assert_eq!(db.settings.launch_args, "-nosplash");
             assert!(db.settings.game_profile.is_none());
+            assert_eq!(db.profiles.len(), 1, "an empty profile list becomes the Default profile");
+            assert_eq!(db.profiles[0].id, "default");
+            assert_eq!(db.profiles[0].name, "Default");
+            assert_eq!(db.active_profile, "default");
             assert_eq!(after, bytes);
         }
     }

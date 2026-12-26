@@ -16,7 +16,6 @@ S2MM data directory:
   downloads/              # downloaded archives
   vfs/s2mm-vfs.so         # extracted LD_PRELOAD shim
   mods/<id>/files/        # extracted mod library
-  vanilla-sicherung/      # vanilla/restore backups
 ```
 
 Lutris game configs live under `~/.local/share/lutris/games/*.yml`.
@@ -58,6 +57,21 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 
 ## Current behavior notes
 
+- Profiles hold separate mod sets over one global game installation. The only
+  built-in profile is the editable Default profile; there is no Vanilla profile,
+  no vanilla restore flow and no `vanilla-sicherung` backup folder. Existing
+  state with an old `vanilla` profile id or `firstRunDone` field loads without
+  migration, and stale fields are dropped on the next save.
+- First-run setup appears when no valid game is configured (`!game ||
+  !game.valid`). Detection scans Steam libraries and Lutris only; other
+  installations use manual folder selection. Startup never auto-selects a
+  detected install. Detected Steam rows and manually chosen folders under a
+  Steam library call `suggest_steam_setup` to show the executable, Proton
+  prefix and compatible runner; confirming calls `setup_steam_profile`, which
+  validates and saves game path, `platform = steam` and the launch profile
+  atomically. Non-Steam/Lutris rows and other manual folders call
+  `set_game_path`, and a missing launch profile keeps the existing launch issue
+  in the main UI. Setup errors render inline and keep the setup screen open.
 - Run game uses a per-process `LD_PRELOAD` VFS for Steam installations always
   and for other installations when Overlay mode (`overlayStaging`) is enabled.
   Every path below the game

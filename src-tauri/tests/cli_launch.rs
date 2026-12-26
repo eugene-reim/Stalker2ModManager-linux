@@ -70,8 +70,7 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
         },
         "mods": [],
         "profiles": [
-            {"id": "vanilla", "name": "Vanilla", "mods": []},
-            {"id": "default", "name": "Standard", "mods": []}
+            {"id": "default", "name": "Default", "mods": []}
         ],
         "activeProfile": "default",
         "tools": []

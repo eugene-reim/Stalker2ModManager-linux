@@ -37,7 +37,7 @@ import {
 import { api, nexusModUrl } from "../api";
 import { useStore, type ModTab } from "../store";
 import { useInstall } from "../App";
-import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel, profileName } from "../components/ui";
+import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel } from "../components/ui";
 import { Menu, type MenuItem } from "../components/Menu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
@@ -82,16 +82,11 @@ export function ModThumb({ mod, size = 36 }: { mod: ModView; size?: number }) {
 }
 
 export function useToggleMods() {
-  const { state, run, setState, toast } = useStore();
+  const { run, setState } = useStore();
   return async (ids: string[], enabled: boolean) => {
-    const before = state?.activeProfile;
     const s = await run(() => api.setEnabled(ids, enabled));
     if (!s) return;
     setState(s);
-    if (before === "vanilla" && s.activeProfile !== before) {
-      const profile = s.profiles.find((p) => p.id === s.activeProfile);
-      toast("info", t("mods.toast.profileSwitched", { name: profileName(profile?.id, profile?.name) }));
-    }
   };
 }
 
@@ -334,7 +329,6 @@ export function ModsPage() {
   const selected = mods.find((m) => m.id === selectedMod) ?? null;
   const updates = mods.filter((m) => m.update?.available).length;
   const active = mods.filter((m) => m.enabled).length;
-  const defaultProfile = state.profiles.find((p) => p.id !== "vanilla");
   const dllConflictFiles = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
 
   const clearSelection = () => {
@@ -775,25 +769,6 @@ export function ModsPage() {
           </div>
         )}
 
-        {state.activeProfile === "vanilla" && (
-          <Banner
-            tone="info"
-            action={
-              <Button
-                size="sm"
-                onClick={async () => {
-                  if (!defaultProfile) return;
-                  const s = await run(() => api.switchProfile(defaultProfile.id));
-                  if (s) setState(s);
-                }}
-              >
-                {t("mods.action.switchProfile", { name: profileName(defaultProfile?.id, defaultProfile?.name) })}
-              </Button>
-            }
-          >
-            {t("mods.banner.vanilla")}
-          </Banner>
-        )}
         {state.asiPlugins > 0 && !state.asiLoader && (
           <Banner
             tone="danger"

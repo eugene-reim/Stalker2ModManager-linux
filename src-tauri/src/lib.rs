@@ -26,12 +26,11 @@ pub use staging::scope::{exec_payload, PAYLOAD_ARG};
 mod tools;
 mod tweaks;
 mod util;
-mod vanilla;
 
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, Deployment, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, Tool, UpdateInfo};
+use model::{Db, Deployment, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
@@ -271,7 +270,11 @@ impl Core {
             launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
         });
         StateView {
-            detected: if game.is_none() { game::detect_installs() } else { Vec::new() },
+            detected: if game.as_ref().is_some_and(|game| game.valid) {
+                Vec::new()
+            } else {
+                game::detect_installs()
+            },
             settings: self.db.settings.clone(),
             game,
             mods,
@@ -338,9 +341,6 @@ impl Core {
             Some(existing) => *existing = entry,
             None => {
                 self.db.mods.push(entry);
-                if enable {
-                    self.db.leave_vanilla();
-                }
                 let active = self.db.active_profile.clone();
                 for p in &mut self.db.profiles {
                     p.mods.push(ProfileMod { id: id.clone(), enabled: enable && p.id == active });
@@ -631,6 +631,42 @@ async fn detect_proton_runners() -> Res<Vec<String>> {
     tauri::async_runtime::spawn_blocking(launcher::installed_proton)
         .await
         .map_err(|error| error.to_string())
+}
+
+fn installed_proton_paths() -> Vec<PathBuf> {
+    launcher::installed_proton()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[tauri::command]
+async fn suggest_steam_setup(path: String) -> Res<SteamSetupSuggestion> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = launcher::build_steam_profile(Path::new(&path), &installed_proton_paths())?;
+        Ok(SteamSetupSuggestion {
+            exe: profile.exe,
+            prefix: profile.prefix,
+            runner: profile.runner,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn setup_steam_profile(core: State<'_, AppCore>, path: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let previous = c.db.settings.clone();
+        launcher::setup_steam_install(&mut c.db, Path::new(&path), &installed_proton_paths())
+            .map_err(anyhow::Error::msg)?;
+        if let Err(error) = c.save() {
+            c.db.settings = previous;
+            return Err(error);
+        }
+        Ok(c.state_view())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1520,9 +1556,6 @@ async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVie
 #[tauri::command]
 async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        if enabled {
-            c.db.leave_vanilla();
-        }
         for pm in c.db.profile_mut().mods.iter_mut().filter(|pm| ids.contains(&pm.id)) {
             pm.enabled = enabled;
         }
@@ -2270,30 +2303,6 @@ async fn purge(core: State<'_, AppCore>) -> Res<StateView> {
     .await
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct VanillaOutcome {
-    state: StateView,
-    report: vanilla::VanillaReport,
-}
-
-#[tauri::command]
-async fn restore_vanilla(core: State<'_, AppCore>, options: vanilla::VanillaOptions) -> Res<VanillaOutcome> {
-    with_core(&core, move |c| {
-        let g = c.require_game()?;
-        let _operation = lock_and_recover_staging(c)?;
-        let config = vanilla::config_dirs(config_dir(c).as_deref());
-        let report = vanilla::restore(&g, &c.deployment, options, &c.paths.data.join("vanilla-sicherung"), &config)?;
-        c.deployment = Deployment::default();
-        write_json(&c.paths.deployment, &c.deployment)?;
-        c.db.active_profile = model::VANILLA_ID.into();
-        c.db.settings.first_run_done = true;
-        c.save()?;
-        Ok(VanillaOutcome { state: c.state_view(), report })
-    })
-    .await
-}
-
 /// Licenses of all bundled third-party components (generated, see scripts/).
 #[tauri::command]
 fn third_party_notices() -> &'static str {
@@ -2304,16 +2313,6 @@ fn third_party_notices() -> &'static str {
 #[tauri::command]
 fn set_language(lang: String) {
     i18n::set(&lang);
-}
-
-#[tauri::command]
-async fn finish_first_run(core: State<'_, AppCore>) -> Res<StateView> {
-    with_core(&core, |c| {
-        c.db.settings.first_run_done = true;
-        c.save()?;
-        Ok(c.state_view())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -2629,9 +2628,6 @@ async fn create_profile(core: State<'_, AppCore>, name: String, copy_current: bo
 #[tauri::command]
 async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if id == model::VANILLA_ID {
-            bail!(tr!("The Vanilla profile cannot be renamed", "Профиль Vanilla нельзя переименовать"));
-        }
         if let Some(p) = c.db.profiles.iter_mut().find(|p| p.id == id) {
             p.name = name.trim().to_string();
         }
@@ -2644,11 +2640,8 @@ async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> R
 #[tauri::command]
 async fn delete_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if id == model::VANILLA_ID {
-            bail!(tr!("The Vanilla profile cannot be deleted", "Профиль Vanilla нельзя удалить"));
-        }
-        if c.db.profiles.len() <= 2 {
-            bail!(tr!("Your last own profile cannot be deleted", "Нельзя удалить ваш последний собственный профиль"));
+        if c.db.profiles.len() <= 1 {
+            bail!(tr!("The last remaining profile cannot be deleted", "Нельзя удалить последний оставшийся профиль"));
         }
         c.db.profiles.retain(|p| p.id != id);
         c.db.normalize();
@@ -3078,9 +3071,6 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
             _ => None,
         }
         .ok_or_else(|| anyhow!(tr!("Not installed", "Не установлено")))?;
-        if enabled {
-            c.db.leave_vanilla();
-        }
         if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == id) {
             pm.enabled = enabled;
         }
@@ -3975,12 +3965,7 @@ pub fn run() {
             if db.settings.language != "auto" {
                 i18n::set(&db.settings.language);
             }
-            if db.settings.game_path.is_none() {
-                if let Some(first) = game::detect_installs().into_iter().next() {
-                    db.settings.game_path = Some(first.path);
-                    db.settings.platform = first.platform;
-                }
-            }
+            // First-run selection stays in SetupScreen until the user confirms it.
             let mut deployment: Deployment = read_json(&paths.deployment)?;
             // Mode C: a crash during a previous staging run leaves a manifest and
             // baseline behind. Restore the game before the UI offers another run.
@@ -4087,6 +4072,8 @@ pub fn run() {
             detect_games,
             detect_lutris_games,
             detect_proton_runners,
+            suggest_steam_setup,
+            setup_steam_profile,
             import_launch_profile,
             save_launch_profile,
             set_game_path,
@@ -4118,8 +4105,6 @@ pub fn run() {
             overwrite_create_mod,
             overwrite_clear,
             purge,
-            restore_vanilla,
-            finish_first_run,
             set_language,
             third_party_notices,
             open_folder,

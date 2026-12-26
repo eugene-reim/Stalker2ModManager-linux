@@ -7,7 +7,6 @@ import {
   FolderOpen,
   Info,
   Keyboard,
-  Lock,
   Layers,
   ListChecks,
   Loader2,
@@ -152,7 +151,6 @@ function ProfileMenu() {
       label: profileName(profile.id, profile.name),
       checked: profile.id === state.activeProfile,
       icon: <span className={`h-1.5 w-1.5 rounded-full ${profile.id === state.activeProfile ? "bg-accent" : "bg-transparent"}`} />,
-      trailing: profile.id === "vanilla" ? <Lock size={13} aria-label={t("shell.profile.readOnly")} /> : undefined,
       onSelect: async () => {
         const s = await run(() => api.switchProfile(profile.id));
         if (s) setState(s);
@@ -172,7 +170,6 @@ function ProfileMenu() {
       key: "rename",
       label: t("common.action.rename"),
       icon: <Pencil size={15} />,
-      disabled: state.activeProfile === "vanilla",
       onSelect: () => {
         setName(profileName(active?.id, active?.name));
         setDialog("rename");
@@ -182,7 +179,7 @@ function ProfileMenu() {
       key: "delete",
       label: t("shell.profile.delete"),
       icon: <Trash2 size={15} />,
-      disabled: state.activeProfile === "vanilla" || state.profiles.length < 3,
+      disabled: state.profiles.length < 2,
       onSelect: async () => {
         const ok = await confirmDialog(
           t("shell.profile.deleteConfirm", { name: profileName(active?.id, active?.name) }),

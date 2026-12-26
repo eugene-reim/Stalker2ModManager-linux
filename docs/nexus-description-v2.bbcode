@@ -27,7 +27,7 @@ Drop ZIP, 7z or RAR archives, loose .pak/.utoc/.ucas files, DLL/ASI plugins or f
 Reorder mods by drag and drop. Mods further down the list take priority. Inspect overlapping files to see which mod overrides another, or preview an auto-sort suggestion before applying it.
 
 [b]Profiles and deployment[/b]
-Keep separate mod profiles, including a built-in Vanilla profile. Mods live in a separate library and are linked or copied into the game. Original files replaced during managed deployment are backed up.
+Keep separate mod profiles over one global game installation, starting from the editable Default profile. There is no built-in Vanilla profile or vanilla restore flow. On Steam, S2MM launches the game through a virtual filesystem so original game files stay untouched; other staged runs deploy into the game folder with backups and restore originals on finish.
 
 [b]Mod settings and key bindings[/b]
 Optional support for Mod Configuration Menu (MCM): edit settings stored in an existing MCM settings file without launching the game. MCM must be installed separately and is not included with S2MM. Available settings depend on your installed mods and their MCM support.
@@ -43,7 +43,7 @@ Change selected graphics and engine settings, add your own CVars, and import or 
 
 [list=1]
 [*]Back up your saves and any existing manual mod setup.
-[*]Start S2MM and check the detected game folder.
+[*]Start S2MM. On first run it detects Steam and Lutris installations (other layouts can be chosen manually) and asks you to confirm the game folder. For Steam, review the executable, Proton prefix and runner, then start setup to save the launch profile in one step.
 [*]Drop your downloaded mod archives into the app.
 [*]Choose any installation options, arrange the load order and review conflicts.
 [*]Close the game, then click [b]Run[/b].
