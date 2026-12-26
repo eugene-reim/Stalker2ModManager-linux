@@ -4,7 +4,7 @@
 //! checks MO2/USVFS write routing: Overwrite > active mod layer > real game
 //! folder, with the real game folder never modified.
 
-use stalker2mm_lib::overlay::{build_layers, LayerFile, LayerSpec};
+use stalker2mm_lib::staging::farm::{build_layers, LayerFile, LayerSpec};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -46,7 +46,7 @@ fn tree(root: &Path) -> Vec<String> {
 
 fn shim(dir: &Path) -> PathBuf {
     let shim = dir.join("vfs.so");
-    fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
+    fs::write(&shim, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
     shim
 }
 
@@ -109,7 +109,7 @@ fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
 }
 
 #[test]
-fn relative_enumeration_with_symlinked_root_includes_overlay() {
+fn relative_enumeration_with_symlinked_root_includes_virtual_layer() {
     let dir = temp("symlink");
     let root = dir.join("root");
     let link = dir.join("game-link");

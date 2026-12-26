@@ -60,6 +60,11 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- VFS rename (#81): the headless commands are `s2mm vfs farm|launch|session|finish`
+  (the previous command names and the `run` subcommand are removed), runtime
+  state lives under `<data>/vfs/` (`layers`, `work`, `session.json`), the shim
+  is `src-tauri/src/vfs/shim.c`, and the setting is `vfsStaging` ("VFS mode").
+  Old names are not migrated.
 - Overlay sessions no longer write runtime config changes back into the mod
   library: with the VFS they already live in Overwrite and stay there, as in
   MO2. The legacy write-back only runs for old overlayfs sessions.

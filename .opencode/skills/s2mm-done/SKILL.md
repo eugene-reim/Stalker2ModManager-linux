@@ -1,6 +1,6 @@
 ---
 name: S2MM definition of done
-description: Use before claiming an S2MM change is complete, before a commit or PR, and when deciding which checks a Rust, frontend, RPM or overlay change needs.
+description: Use before claiming an S2MM change is complete, before a commit or PR, and when deciding which checks a Rust, frontend, RPM or VFS change needs.
 ---
 
 # S2MM definition of done
@@ -39,7 +39,7 @@ whether a code, config or build/runtime input is affected, use full `/check`.
 
 - Add or update tests when behavior changes.
 - Do not leave new warnings in touched code.
-- For overlay/VFS changes also run the real-game smoke check; unit tests alone
+- For VFS changes also run the real-game smoke check; unit tests alone
   are not enough.
 
 ## Frontend
@@ -76,9 +76,9 @@ launches the packaged binary.
 - `--foreground` only when synchronous output is needed; `--no-build` restarts
   the last staged binary without rebuilding.
 
-## Overlay / VFS
+## VFS
 
-- `plan_layout`/session behavior unchanged unless intended.
+- VFS layer build, session state and finish cleanup unchanged unless intended.
 - Real game folder unchanged; VFS logs, dumps and shader cache are captured
   in Overwrite.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.

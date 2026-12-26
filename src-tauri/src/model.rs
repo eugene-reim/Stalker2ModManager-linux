@@ -94,10 +94,10 @@ pub struct Settings {
     /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
-    /// Experimental: expose mods through a per-process VFS instead of copying
-    /// them into the game folder when S2MM owns the Proton launch.
+    /// Expose mods through a per-process VFS instead of copying them into
+    /// the game folder when S2MM owns the Proton launch.
     #[serde(default)]
-    pub overlay_staging: bool,
+    pub vfs_staging: bool,
 }
 
 fn auto_language() -> String {
@@ -124,7 +124,7 @@ impl Default for Settings {
             library_dir: None,
             language: auto_language(),
             protect_engine_ini: true,
-            overlay_staging: false,
+            vfs_staging: false,
         }
     }
 }
@@ -419,6 +419,15 @@ mod tests {
     fn saves_proton_as_a_launch_method() {
         let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
         assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+    }
+
+    #[test]
+    fn settings_default_serializes_vfs_staging() {
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["vfsStaging"], false);
+        let enabled: Settings =
+            serde_json::from_value(serde_json::json!({"vfsStaging": true})).unwrap();
+        assert!(enabled.vfs_staging);
     }
 
     #[test]

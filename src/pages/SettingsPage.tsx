@@ -223,8 +223,8 @@ export function SettingsPage() {
 
         <Section title={t("settings.section.launch")} id="launch-settings">
           {!steamPlatform && (
-            <Row label={t("settings.launch.overlay")} desc={t("settings.launch.overlayHint")}>
-              <Toggle checked={s.overlayStaging} label={t("settings.launch.overlay")} onChange={(v) => save({ overlayStaging: v })} />
+            <Row label={t("settings.launch.vfs")} desc={t("settings.launch.vfsHint")}>
+              <Toggle checked={s.vfsStaging} label={t("settings.launch.vfs")} onChange={(v) => save({ vfsStaging: v })} />
             </Row>
           )}
           <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>

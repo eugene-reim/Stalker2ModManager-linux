@@ -245,7 +245,7 @@ pub fn plan_mod_full(
     let classifier = Classifier::new_with_layout(game, &files, &entry.name, &entry.layout.root, preserve);
     for f in files {
         // Generated patches deploy at the target of the mod they patch, regardless of
-        // their own archive layout. This makes the overlay choose exactly one file.
+        // their own archive layout. This makes the VFS layer choose exactly one file.
         if let Some(target) = entry
             .fixed_targets
             .iter()

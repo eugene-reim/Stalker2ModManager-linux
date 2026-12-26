@@ -72,15 +72,21 @@ test("no Windows console attribute and no target-specific dependencies", () => {
   assert.equal(manifest.includes("winreg"), false, "winreg must be dropped");
 });
 
-test("the overlay host modules are declared unconditionally", () => {
-  const overlay = read("src-tauri/src/overlay.rs");
-  for (const module of ["launch", "ns", "session", "vfs"]) {
+test("the VFS host modules are declared unconditionally", () => {
+  const vfs = read("src-tauri/src/vfs/mod.rs");
+  for (const module of ["exec", "session", "shim"]) {
     assert.ok(
-      overlay.split("\n").some((line) => line.trim() === `pub mod ${module};`),
-      `overlay.rs must declare pub mod ${module}; without a cfg gate`,
+      vfs.split("\n").some((line) => line.trim() === `pub mod ${module};`),
+      `vfs/mod.rs must declare pub mod ${module}; without a cfg gate`,
     );
   }
-  for (const path of ["src-tauri/src/overlay/vfs.rs", "src-tauri/src/overlay/ns.rs", "src-tauri/src/overlay/launch.rs"]) {
-    assert.ok(existsSync(path), `missing overlay host module: ${path}`);
+  for (const path of [
+    "src-tauri/src/vfs/shim.rs",
+    "src-tauri/src/vfs/exec.rs",
+    "src-tauri/src/vfs/session.rs",
+    "src-tauri/src/vfs/shim.c",
+    "src-tauri/src/staging/farm.rs",
+  ]) {
+    assert.ok(existsSync(path), `missing VFS host file: ${path}`);
   }
 });

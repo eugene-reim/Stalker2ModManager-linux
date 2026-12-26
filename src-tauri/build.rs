@@ -9,7 +9,7 @@ fn build_vfs() {
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let source = manifest.join("src/overlay/vfs.c");
+    let source = manifest.join("src/vfs/shim.c");
     let target = out.join("s2mm-vfs.so");
 
     println!("cargo:rerun-if-changed={}", source.display());

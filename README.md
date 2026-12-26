@@ -74,7 +74,7 @@ Conflict detection reads pak and IoStore indexes. It helps identify overlapping 
 
 ### Profiles and deployment
 
-Keep separate mod profiles, starting from the single built-in **Default** profile. Every profile uses the same global game installation; there is no built-in Vanilla profile and no vanilla restore flow. Mods live in a separate library. On Steam installations, and on other installations with Overlay mode enabled, S2MM launches the game with a per-process VFS so the original game files stay untouched; in non-VFS staged runs it deploys into the game folder with backups and restores the original files on finish.
+Keep separate mod profiles, starting from the single built-in **Default** profile. Every profile uses the same global game installation; there is no built-in Vanilla profile and no vanilla restore flow. Mods live in a separate library. On Steam installations, and on other installations with VFS mode enabled, S2MM launches the game with a per-process VFS so the original game files stay untouched; in non-VFS staged runs it deploys into the game folder with backups and restores the original files on finish.
 
 S2MM keeps a recovery copy of its state and metadata alongside staged mods. If library entries need to be recovered, they are added disabled so you can review them before applying anything.
 

@@ -14,13 +14,13 @@ mod layout;
 mod lutris;
 mod model;
 mod nexus;
-pub mod overlay;
+pub mod vfs;
 mod pak;
 mod persistence;
 mod plan;
 // Mode C staging: wired into apply/launch; some helpers are exercised by tests.
 #[allow(dead_code)]
-mod staging;
+pub mod staging;
 #[doc(hidden)]
 pub use staging::scope::{exec_payload, PAYLOAD_ARG};
 mod tools;
@@ -268,7 +268,7 @@ impl Core {
             _ => false,
         };
         let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
-            let use_vfs = launcher::effective_use_vfs(self.db.settings.overlay_staging, game.platform);
+            let use_vfs = launcher::effective_use_vfs(self.db.settings.vfs_staging, game.platform);
             launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
         });
         StateView {
@@ -756,7 +756,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.overlay_staging)?;
+        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.vfs_staging)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
@@ -769,8 +769,8 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         }
         let result = (|| -> Result<StateView> {
             if use_vfs {
-                overlay::vfs::ensure_shim(&c.paths.data)?;
-                begin_overlay_run(c, &g, &staging)?;
+                vfs::shim::ensure_shim(&c.paths.data)?;
+                begin_vfs_run(c, &g, &staging)?;
             } else {
                 apply_staged(c, &staging)?;
             }
@@ -809,7 +809,7 @@ fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool)
     let settings = &c.db.settings;
     let use_vfs = launcher::effective_use_vfs(use_vfs, game.platform);
     let launcher::Target::Proton { profile, umu } = launcher::target(game, settings, use_vfs)?;
-    let merged = overlay::layers_root(&c.paths.data).join("merged");
+    let merged = staging::farm::layers_root(&c.paths.data).join("merged");
     let vfs_paths = use_vfs.then_some(launcher::VfsPaths {
         data: &c.paths.data,
         upper: &c.paths.overwrite,
@@ -819,39 +819,36 @@ fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool)
     Ok((spec, use_vfs))
 }
 
-/// Builds the session (layers, Overwrite as upper, empty mounts) and a fresh
-/// per-run work directory. The real game folder is never modified.
-fn new_overlay_session(
+/// Builds the session (layers, Overwrite as upper) and a fresh per-run work
+/// directory. The real game folder is never modified.
+fn new_vfs_session(
     c: &Core,
     game: &GameInfo,
     plan: &plan::Plan,
-    layers: &[overlay::LayerInfo],
+    layers: &[staging::farm::LayerInfo],
     tag: &str,
-) -> Result<overlay::session::OverlaySession> {
-    let work = overlay::make_work(&c.paths.data, tag)?;
-    Ok(overlay::session::OverlaySession {
+) -> Result<vfs::session::VfsSession> {
+    let work = staging::farm::make_work(&c.paths.data, tag)?;
+    Ok(vfs::session::VfsSession {
         game: game.path.clone(),
         upper: c.paths.overwrite.to_string_lossy().into_owned(),
         work: work.to_string_lossy().into_owned(),
         layers: layers.iter().map(|layer| layer.dir.to_string_lossy().into_owned()).collect(),
         started_at: now(),
-        origins: overlay::session::origins_from_plan(plan),
-        upper_before: overlay::session::upper_files(&c.paths.overwrite),
-        mounts: Vec::new(),
-        deployed: Vec::new(),
-        vfs: true,
+        origins: vfs::session::origins_from_plan(plan),
+        upper_before: vfs::session::upper_files(&c.paths.overwrite),
     })
 }
 
-/// Prepares the farm, session and run lock for an overlay run. The real game
-/// folder is never modified; any leftover deployment from mode C is purged.
-fn begin_overlay_run(
+/// Prepares the farm, session and run lock for a VFS run. The real game folder
+/// is never modified; any leftover deployment from mode C is purged.
+fn begin_vfs_run(
     c: &mut Core,
     game: &GameInfo,
     staging: &staging::state::Staging,
 ) -> Result<()> {
     staging.recover_pending_locked()?;
-    staging.begin_overlay(Path::new(&game.path))?;
+    staging.begin_vfs(Path::new(&game.path))?;
     let attempt = (|| -> Result<()> {
         if !c.deployment.files.is_empty() {
             deploy::purge(game, &c.deployment)?;
@@ -860,12 +857,14 @@ fn begin_overlay_run(
         }
         std::fs::create_dir_all(&c.paths.overwrite)?;
         let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
-        let layers = overlay::build_layers(&overlay::specs_from_plan(&plan, &c.db), &overlay::layers_root(&c.paths.data))?;
-        overlay::reap_work(&c.paths.data, None);
-        let session = new_overlay_session(c, game, &plan, &layers, "run")?;
+        let layers = staging::farm::build_layers(
+            &staging::farm::specs_from_plan(&plan, &c.db),
+            &staging::farm::layers_root(&c.paths.data),
+        )?;
+        staging::farm::reap_work(&c.paths.data, None);
+        let session = new_vfs_session(c, game, &plan, &layers, "run")?;
         if let Err(error) = session.save(&c.paths.data) {
-            overlay::restore_deployed(Path::new(&game.path), &session.deployed);
-            let _ = overlay::remove_work(Path::new(&session.work));
+            let _ = staging::farm::remove_work(Path::new(&session.work));
             return Err(error);
         }
         Ok(())
@@ -3298,7 +3297,7 @@ fn cli_apply_yes(core: &mut Core, g: &GameInfo, library: &Path) -> Result<(deplo
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
-        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "overlay" | "launch" | "help" | "--help" | "-h")
+        Some("state" | "plan" | "apply" | "verify" | "doctor" | "overwrite" | "staging" | "mod" | "profile" | "vfs" | "launch" | "help" | "--help" | "-h")
     )
 }
 
@@ -3325,12 +3324,11 @@ fn cli_usage() {
            s2mm profile list [--json]\n\
            s2mm profile import <lutris-id> [--json]\n\
            s2mm profile show [--json]\n\
-           s2mm overlay farm [--json]\n\
-           s2mm overlay run -- <command> [args...]\n\
-           s2mm overlay launch [--dry-run]\n\
+           s2mm vfs farm [--json]\n\
+           s2mm vfs launch [--dry-run]\n\
            s2mm launch --dry-run\n\
-           s2mm overlay session [--json]\n\
-           s2mm overlay finish [--json]\n\
+           s2mm vfs session [--json]\n\
+           s2mm vfs finish [--json]\n\
          \n\
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
@@ -3362,7 +3360,7 @@ pub fn run_cli() -> Result<()> {
 
     let subcommand = args.get(1).map(String::as_str);
     let launch_dry_run = matches!((command, subcommand), ("launch", Some("--dry-run")))
-        || (matches!((command, subcommand), ("overlay", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
+        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
     let mut core = load_headless_core(launch_dry_run)?;
     match command {
         "state" => {
@@ -3814,10 +3812,10 @@ pub fn run_cli() -> Result<()> {
             }
             let game = core.require_game()?;
             let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
-            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.overlay_staging)?;
+            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.vfs_staging)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
-        "overlay" => {
+        "vfs" => {
             let game = core.require_game()?;
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
@@ -3832,8 +3830,8 @@ pub fn run_cli() -> Result<()> {
                 let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
                 let operation = staging.lock_operation()?;
                 staging.ensure_run_stopped()?;
-                overlay::vfs::ensure_shim(&core.paths.data)?;
-                begin_overlay_run(&mut core, &game, &staging)?;
+                vfs::shim::ensure_shim(&core.paths.data)?;
+                begin_vfs_run(&mut core, &game, &staging)?;
                 let watched = std::fs::File::open(&staging.paths.lock)?;
                 let mut child = spawn_staged_game(&mut core, &game, &staging, &spec)?;
                 drop(operation);
@@ -3850,54 +3848,23 @@ pub fn run_cli() -> Result<()> {
             }
             let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
             match sub {
-                "farm" | "run" => {
+                "farm" => {
                     let _operation = staging.lock_operation()?;
                     staging.ensure_run_stopped()?;
-                    let specs = overlay::specs_from_plan(&plan, &core.db);
-                    let layers = overlay::build_layers(&specs, &overlay::layers_root(&core.paths.data))?;
-                    if sub == "farm" {
-                        let value = serde_json::json!({
-                            "game": game.path,
-                            "upper": core.paths.overwrite,
-                            "layers": layers,
-                        });
-                        json_or(json, value, || {
-                            print!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                        });
-                        return Ok(());
-                    }
-                    let argv: Vec<String> = match args.iter().position(|arg| arg == "--") {
-                        Some(index) => args[index + 1..].to_vec(),
-                        None => bail!("usage: s2mm overlay run -- <command> [args...]"),
-                    };
-                    if argv.is_empty() {
-                        bail!("usage: s2mm overlay run -- <command> [args...]");
-                    }
-                    {
-                        std::fs::create_dir_all(&core.paths.overwrite)?;
-                        overlay::reap_work(&core.paths.data, None);
-                        let session = new_overlay_session(&core, &game, &plan, &layers, "cli")?;
-                        let spec = overlay::ExecSpec {
-                            game: session.game.clone(),
-                            upper: session.upper.clone(),
-                            work: session.work.clone(),
-                            layers: session.layers.clone(),
-                            cwd: game.path.clone(),
-                            argv,
-                            env: Vec::new(),
-                            mounts: session.mounts.clone(),
-                        };
-                        session.save(&core.paths.data)?;
-                        println!("{}", overlay::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
-                        let status = overlay::ns::execute(&spec)?;
-                        println!("overlay session saved; run `s2mm overlay finish` to write configs back");
-                        if !status.success() {
-                            bail!("command exited with {status}");
-                        }
-                    }
+                    let specs = staging::farm::specs_from_plan(&plan, &core.db);
+                    let layers = staging::farm::build_layers(&specs, &staging::farm::layers_root(&core.paths.data))?;
+                    let value = serde_json::json!({
+                        "game": game.path,
+                        "upper": core.paths.overwrite,
+                        "layers": layers,
+                    });
+                    json_or(json, value, || {
+                        print!("{}", vfs::describe(&layers, Path::new(&game.path), &core.paths.overwrite));
+                    });
+                    return Ok(());
                 }
                 "session" => {
-                    match overlay::session::OverlaySession::load(&core.paths.data)? {
+                    match vfs::session::VfsSession::load(&core.paths.data)? {
                         Some(session) => {
                             let value = serde_json::to_value(&session)?;
                             json_or(json, value, || {
@@ -3909,7 +3876,7 @@ pub fn run_cli() -> Result<()> {
                                 println!("started: {}", session.started_at);
                             });
                         }
-                        None => println!("no overlay session"),
+                        None => println!("no VFS session"),
                     }
                 }
                 "finish" => {
@@ -3917,7 +3884,7 @@ pub fn run_cli() -> Result<()> {
                     if staging.status()?.running {
                         bail!("Use `s2mm staging recover` to finish a staged game or tool.");
                     }
-                    let report = overlay::session::finish(&core.paths.data, &core.paths.overwrite)?;
+                    let report = vfs::session::finish(&core.paths.data, &core.paths.overwrite)?;
                     let value = serde_json::to_value(&report)?;
                     json_or(json, value, || {
                         println!("captured: {}", report.captured);
@@ -3925,7 +3892,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:  {}", report.removed);
                     });
                 }
-                _ => bail!("usage: s2mm overlay farm|run|launch|session|finish"),
+                _ => bail!("usage: s2mm vfs farm|launch|session|finish"),
             }
         }
         _ => cli_usage(),
@@ -3935,16 +3902,9 @@ pub fn run_cli() -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if std::env::args().nth(1).as_deref() == Some("overlay-session-exec") {
-        if let Err(error) = overlay::launch::exec_session() {
-            eprintln!("overlay session exec: {error:#}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if overlay::ns::is_exec_invocation() {
-        if let Err(error) = overlay::ns::exec_from_env() {
-            eprintln!("overlay exec: {error:#}");
+    if vfs::exec::is_exec_invocation() {
+        if let Err(error) = vfs::exec::exec_from_env() {
+            eprintln!("vfs exec: {error:#}");
             std::process::exit(1);
         }
         return;

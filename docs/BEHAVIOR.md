@@ -15,6 +15,9 @@ S2MM data directory:
   downloads.json          # persistent download history
   downloads/              # downloaded archives
   vfs/s2mm-vfs.so         # extracted LD_PRELOAD shim
+  vfs/layers/merged/      # hard-linked merged mod layer
+  vfs/work/<run>/         # per-run work directory
+  vfs/session.json        # active VFS session
   mods/<id>/files/        # extracted mod library
 ```
 
@@ -46,7 +49,7 @@ stale; treat it as local context, not as repository documentation.
 Steam-first and Fedora-first are the planned direction (decisions 17 and 18).
 Current main and unmerged work must not be confused; see issues #57, #69 and #88.
 
-MO2 parity on Linux: staging stays outside the game, an overlay resolves
+MO2 parity on Linux: staging stays outside the game, a VFS resolves
 priorities, Overwrite captures runtime/tool writes, and generated output is
 attributed by paths/receipts, never by mod-name heuristics.
 
@@ -73,12 +76,15 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `set_game_path`, and a missing launch profile keeps the existing launch issue
   in the main UI. Setup errors render inline and keep the setup screen open.
 - Run game uses a per-process `LD_PRELOAD` VFS for Steam installations always
-  and for other installations when Overlay mode (`overlayStaging`) is enabled.
+  and for other installations when VFS mode (`vfsStaging`) is enabled.
   Every path below the game
   folder resolves as Overwrite > merged mod layer > real game folder. Nothing is
   mounted over the game and no mod files are copied into the game folder on VFS
-  runs. The shim is `src-tauri/src/overlay/vfs.c`, built by `build.rs`, embedded
-  in the binary and written to `<data>/vfs/s2mm-vfs.so` on demand. Aliases cover
+  runs. The shim is `src-tauri/src/vfs/shim.c`, built by `build.rs`, embedded
+  in the binary and written to `<data>/vfs/s2mm-vfs.so` on demand. Layers,
+  work directories and the session file live under `<data>/vfs/`; the backend
+  modules are `src-tauri/src/vfs/{mod,shim,exec,session}.rs` and
+  `src-tauri/src/staging/farm.rs`. Aliases cover
   Wine and Steam compatdata prefixes (`dosdevices/c:` and `z:`); drive symlinks
   created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call
   time. `open`/`openat`, stdio entry points (`fopen`, `fopen64`, `freopen`,
@@ -118,8 +124,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `systemd --user` manager and the host `systemctl` and `systemd-run` commands.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; Steam installs still include VFS
-  variables. `s2mm overlay launch` explicitly uses the VFS. `s2mm overlay run`
-  still passes no mounts or VFS environment.
+  variables. `s2mm vfs launch` explicitly uses the VFS (`--dry-run` prints its
+  launch spec). `s2mm vfs farm` builds or rebuilds the merged layer,
+  `s2mm vfs session` inspects the active session state, and `s2mm vfs finish`
+  clears the session file and per-run work directory headlessly.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
   Each owned launch has its own systemd scope. Stop terminates that scope after
@@ -136,7 +144,7 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - Overwrite (`<data>/overwrite`) is the highest-priority pseudo-mod
   (`__overwrite__`) and is applied on every Run. In VFS runs, writes reach
   Overwrite (or the winning mod source for active mod files) while the game runs
-  and stay there after finish. In non-VFS staged runs (GOG/Lutris with Overlay
+  and stay there after finish. In non-VFS staged runs (GOG/Lutris with VFS
   mode off, and external tools), S2MM deploys into the game folder with backups
   and on finish restores the original files, writes changed deployed mod configs
   (`.ini/.cfg/.json/.yaml/.yml/.xml/.txt`) back to the mod library when owned,

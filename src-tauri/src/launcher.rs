@@ -1,6 +1,6 @@
 use crate::game::{steam_compat_prefix, GameInfo, STEAM_APP_ID};
 use crate::model::{Db, GameProfile, Platform, Settings};
-use crate::{lutris, overlay::vfs, tr, util};
+use crate::{lutris, tr, util, vfs};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,9 +14,9 @@ pub enum Target<'a> {
 }
 
 /// Steam installs always use the S2MM-owned VFS, even when the optional
-/// overlay toggle is off for other platforms.
-pub fn effective_use_vfs(overlay_staging: bool, platform: Platform) -> bool {
-    overlay_staging || platform == Platform::Steam
+/// VFS toggle is off for other platforms.
+pub fn effective_use_vfs(vfs_staging: bool, platform: Platform) -> bool {
+    vfs_staging || platform == Platform::Steam
 }
 
 pub fn target<'a>(game: &GameInfo, settings: &'a Settings, use_vfs: bool) -> Result<Target<'a>> {
@@ -38,7 +38,7 @@ pub fn target<'a>(game: &GameInfo, settings: &'a Settings, use_vfs: bool) -> Res
         .any(|key| std::env::var(key).as_deref() == Ok("gamescope"));
     if use_vfs && gamescope {
         bail!(tr!(
-            "umu removes the VFS in a Gamescope session. Start S2MM from a desktop session to use the overlay.",
+            "umu removes the VFS in a Gamescope session. Start S2MM from a desktop session to use the VFS.",
             "umu отключает VFS в сессии Gamescope. Запустите S2MM из обычной сессии рабочего стола."
         ));
     }
@@ -212,10 +212,10 @@ pub fn launch_spec(
     platform: Platform,
     args: &str,
     dll_overrides: BTreeMap<String, String>,
-    overlay: Option<VfsPaths<'_>>,
+    vfs_paths: Option<VfsPaths<'_>>,
 ) -> Result<LaunchSpec> {
     let steam_client_root = if platform == Platform::Steam { crate::game::steam_client_root() } else { None };
-    launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, overlay)
+    launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, vfs_paths)
 }
 
 fn launch_spec_with_client_root(
@@ -225,7 +225,7 @@ fn launch_spec_with_client_root(
     steam_client_root: Option<&Path>,
     args: &str,
     dll_overrides: BTreeMap<String, String>,
-    overlay: Option<VfsPaths<'_>>,
+    vfs_paths: Option<VfsPaths<'_>>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
     let prefix = crate::game::effective_prefix(Path::new(&profile.prefix));
@@ -253,7 +253,7 @@ fn launch_spec_with_client_root(
         }
     }
 
-    if let Some(paths) = overlay {
+    if let Some(paths) = vfs_paths {
         let mut shared_paths = vec![paths.data.to_path_buf(), game.to_path_buf()];
         let extra = env.get("PRESSURE_VESSEL_FILESYSTEMS_RW").cloned().or_else(|| std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok());
         if let Some(extra) = extra {
@@ -261,11 +261,11 @@ fn launch_spec_with_client_root(
         }
         let shared_paths = std::env::join_paths(shared_paths)?;
         env.insert("PRESSURE_VESSEL_FILESYSTEMS_RW".into(), shared_paths.to_string_lossy().into_owned());
-        env.insert("LD_PRELOAD".into(), vfs::shim_path(paths.data).to_string_lossy().into_owned());
+        env.insert("LD_PRELOAD".into(), vfs::shim::shim_path(paths.data).to_string_lossy().into_owned());
         env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
         env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
         env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(&prefix, game).join("|"));
+        env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(&prefix, game).join("|"));
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
@@ -345,7 +345,7 @@ mod tests {
         let direct = base.join("wineprefix");
         std::fs::create_dir_all(direct.join("drive_c")).unwrap();
         let umu = Path::new("/usr/bin/umu-run");
-        let overlay = || Some(VfsPaths {
+        let vfs = || Some(VfsPaths {
             data: Path::new("/data"),
             upper: Path::new("/data/overwrite"),
             layer: Path::new("/data/merged"),
@@ -358,7 +358,7 @@ mod tests {
                 runner: "/home/player/proton".into(),
                 ..GameProfile::default()
             };
-            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), overlay()).unwrap();
+            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), vfs()).unwrap();
             assert_eq!(spec.env["WINEPREFIX"], effective.to_string_lossy(), "WINEPREFIX for {}", prefix.display());
             let aliases = spec.env["S2MM_VFS_ALIAS"].split('|').collect::<Vec<_>>();
             let expected = format!("{}/dosdevices/z:/games/Stalker 2", effective.display());

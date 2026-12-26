@@ -873,7 +873,7 @@ static int names_add(struct names *ns, const char *name, unsigned char type) {
     return 0;
 }
 
-static void names_scan_dir(struct names *ns, const char *path, const char *rel, int overlay) {
+static void names_scan_dir(struct names *ns, const char *path, const char *rel, int layered) {
     DIR *d = r_opendir(path);
     if (!d) return;
     struct dirent *e;
@@ -885,7 +885,7 @@ static void names_scan_dir(struct names *ns, const char *path, const char *rel, 
             snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
         else
             snprintf(child, sizeof child, "%s", e->d_name);
-        if (overlay && whiteouted(child)) continue;
+        if (layered && whiteouted(child)) continue;
         if (names_seen(ns, e->d_name)) continue;
         unsigned char t = e->d_type;
         char full[PMAX];

@@ -78,10 +78,23 @@ test("game test skill launches an installed or extracted RPM, not a local AppIma
   assert.ok(game.includes("s2mm-rebuild.bin"), "s2mm-game-test must reference the extracted RPM binary");
   assert.ok(game.includes("stalker2mm"), "s2mm-game-test must reference the installed stalker2mm binary");
   assert.equal(
-    /^\s*s2mm overlay launch\s*$/m.test(game),
+    /^\s*s2mm vfs launch\s*$/m.test(game),
     false,
-    "s2mm-game-test must not document a bare s2mm overlay launch command",
+    "s2mm-game-test must not document a bare s2mm vfs launch command",
   );
+  assert.ok(
+    game.includes("scripts/s2mm-cli.sh vfs launch"),
+    "s2mm-game-test must document the CLI launcher with vfs launch",
+  );
+  assert.ok(
+    game.includes("src-tauri/target/debug/stalker2mm vfs launch"),
+    "s2mm-game-test must document the built binary with vfs launch",
+  );
+  assert.ok(
+    game.includes("/usr/bin/stalker2mm vfs launch"),
+    "s2mm-game-test must document the installed RPM binary with vfs launch",
+  );
+  assert.ok(game.includes("vfs/session.json"), "s2mm-game-test must use the VFS session path");
 });
 
 test("verifier and check instructions no longer mention local AppImage builds", () => {

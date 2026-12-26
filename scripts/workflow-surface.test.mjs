@@ -310,5 +310,5 @@ v2Test("V3: legacy launcher guidance is retired after #57", () => {
   v2Assert.match(agent, /Steam-first independent launch must respect normal ownership and DRM/);
   const game = v2File(".opencode/skills/s2mm-game-test/SKILL.md");
   v2Assert.match(game, /Steam fallback/);
-  v2Assert.match(game, /Lutris.*overlay/);
+  v2Assert.match(game, /Lutris VFS acceptance path/);
 });

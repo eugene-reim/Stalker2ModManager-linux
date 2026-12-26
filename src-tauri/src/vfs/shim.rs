@@ -1,6 +1,6 @@
-//! MO2-style virtual filesystem for overlay runs.
+//! MO2-style virtual filesystem for S2MM runs.
 //!
-//! A tiny `LD_PRELOAD` shim (built from `vfs.c` by `build.rs`) intercepts the
+//! A tiny `LD_PRELOAD` shim (built from `shim.c` by `build.rs`) intercepts the
 //! libc file calls of the Wine process. Paths below the game root are resolved
 //! as Overwrite > merged mod layer > real game folder. Existing mod files are
 //! written through to the winning source, base-game files copy up into

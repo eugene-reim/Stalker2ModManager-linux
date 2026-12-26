@@ -32,7 +32,7 @@ export interface Settings {
   libraryDir: string | null;
   language: string;
   protectEngineIni: boolean;
-  overlayStaging: boolean;
+  vfsStaging: boolean;
 }
 
 export interface SortEntry {
