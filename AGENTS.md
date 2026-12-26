@@ -99,12 +99,11 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   is either fixed before merge or deferred: tracked in a GitHub issue naming
   the source review/range, `file:line` and reason, linked from the PR. A
   deferred finding is a finding tracked instead of fixed; record every
-  deferred finding and its verdict. PR records distinguish fixed, deferred and
-  no-action items. A no-action record is only for a true scope fact that
-  cannot be changed in the change (for example a historical record or
-  required public visibility), recorded with the reason in the PR and subject
-  to reviewer/maintainer challenge; it is not a way to dismiss style,
-  documentation, maintainability, test-quality or minor quality findings.
+  deferred finding and its verdict. PR records distinguish fixed and
+  deferred/tracked findings only. Reviewers report only concrete findings:
+  do not include non-actionable commentary, thinking-out-loud observations or
+  facts that require no change; if there is nothing to change, it is not
+  reported.
 - Primary agent owns reviewed PR lifecycle: push branch, create PR with a
   conventional-commit title, wait for CI check, then squash-merge.
 - Release branch: bump version with `node scripts/bump-version.mjs <version>`,

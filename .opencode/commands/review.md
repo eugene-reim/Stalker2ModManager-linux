@@ -39,12 +39,10 @@ another agent:
    range. Every finding must receive a disposition: fixed in the change, or
    deferred via a GitHub issue naming the source review/range, `file:line`
    and reason, linked in the PR; a deferred finding is a finding tracked
-   instead of fixed, and supplied tracking links are verified read-only. A
-   no-action record is only for a true scope fact that cannot be changed in
-   the change (for example a historical record or required public visibility),
-   recorded with the reason in the PR and subject to reviewer/maintainer
-   challenge; it is not a way to dismiss style, documentation, maintainability,
-   test-quality or minor quality findings. No finding may live only in PR text
+   instead of fixed, and supplied tracking links are verified read-only.
+   Report only concrete findings: do not include non-actionable commentary,
+   thinking-out-loud observations or facts that require no change; if there is
+   nothing to change, it is not reported. No finding may live only in PR text
    or chat.
 5. Do not edit files and do not commit. Return concise findings,
    not raw logs or full diffs.

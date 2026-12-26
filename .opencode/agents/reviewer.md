@@ -36,11 +36,9 @@ omit a finding because it seems minor or stylistic. A finding is any concrete
 concern in the reviewed range. Every finding must receive a disposition:
 fixed in the change, or deferred via a GitHub issue naming the source
 review/range, `file:line` and reason, linked in the PR. A deferred finding is
-a finding tracked instead of fixed. A no-action record is only for a true
-scope fact that cannot be changed in the change (for example a historical
-record or required public visibility), recorded with the reason in the PR and
-subject to reviewer/maintainer challenge; it is not a way to dismiss style,
-documentation, maintainability, test-quality or minor quality findings.
+a finding tracked instead of fixed. Report only concrete findings: do not
+include non-actionable commentary, thinking-out-loud observations or facts
+that require no change; if there is nothing to change, it is not reported.
 Verify supplied tracking-issue URLs and PR links read-only and report missing
 verification instead of assuming success. Never leave findings only in PR
 text or chat.
