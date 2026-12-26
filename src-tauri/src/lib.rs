@@ -4267,6 +4267,7 @@ mod library_tests {
             .env(game::RUN_TOKEN_ENV, &token).spawn().unwrap());
         let process = run.track(failing_test_launcher());
         let notices = run.finish(&process, || {
+            wait_for_session_pid(&token, member.0.id());
             assert_eq!(game::session_pid(&token).unwrap(), Some(member.0.id()));
             run.stop();
             assert!(!member.0.wait().unwrap().success());
@@ -4363,6 +4364,7 @@ mod library_tests {
         let pid = child.id();
         let process = run.track(child);
         wait_for_test_condition(|| !game::process_alive(pid));
+        wait_for_session_pid(&token, member.0.id());
         assert_eq!(game::session_pid(&token).unwrap(), Some(member.0.id()));
         run.stop();
         assert!(!member.0.wait().unwrap().success());
@@ -4425,6 +4427,12 @@ esac
             assert!(std::time::Instant::now() < deadline, "test child did not reach expected state");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    fn wait_for_session_pid(token: &str, pid: u32) {
+        // `/proc/<pid>/environ` is only populated once the freshly spawned child
+        // has exec'd, so session_pid can briefly return None right after spawn.
+        wait_for_test_condition(|| game::session_pid(token).unwrap() == Some(pid));
     }
 
     struct WatchTestScope(String);
@@ -4526,6 +4534,7 @@ esac
 
         let pid = child.id();
         let process = run.track(child);
+        wait_for_session_pid(&token, pid);
         assert_eq!(game::session_pid(&token).unwrap(), Some(pid));
         run.stop();
         run.stop();
