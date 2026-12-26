@@ -2,20 +2,19 @@
 // Does not launch the installed application or touch game/user data.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import puppeteer from "puppeteer-core";
+import { findBrowser } from "./ui-regression-browser.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const chrome =
-  process.env.CHROME_PATH ||
-  [
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-  ].find(existsSync);
-assert.ok(chrome, "Set CHROME_PATH to a Chrome/Chromium executable");
+const found = findBrowser();
+assert.ok(
+  found,
+  "No supported browser found: set CHROME_PATH to a Chrome/Chromium executable, or install Chrome/Chromium or Firefox",
+);
+const { browser: browserKind, executablePath } = found;
+console.log(`Using ${browserKind} browser: ${executablePath}`);
 const port = 1431;
 const server = spawn(
   process.execPath,
@@ -48,7 +47,7 @@ try {
     await delay(200);
   }
   assert.ok(ready, `Preview server did not start\n${serverLog}`);
-  browser = await puppeteer.launch({ executablePath: chrome, headless: true });
+  browser = await puppeteer.launch({ browser: browserKind, executablePath, headless: true });
   const page = await browser.newPage();
   await page.setViewport({ width: 1320, height: 840 });
   const errors = [];
@@ -78,7 +77,7 @@ try {
     await page.waitForSelector(selector);
     const number = await page.$("main input:not([type])");
     assert.ok(number, "Expected an editable active tweak");
-    await number.click({ clickCount: 3 });
+    await number.click({ count: 3 });
     await number.type("1.3");
     assert.equal(await number.evaluate((e) => e.value), "1.3");
     await page.click(selector);
