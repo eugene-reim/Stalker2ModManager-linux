@@ -92,7 +92,11 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Run `/review` on the exact base..head range, including documentation/workflow.
   Only `Ready to merge: Yes` authorizes merge. With fixes requires scoped
   re-review and a new verdict; No blocks. A canceled review is not approval.
-  Record every deferred finding and its verdict.
+- Review findings must not live only in PR text or chat. Every actionable
+  finding is either fixed before merge or tracked in a GitHub issue naming the
+  source review and range, `file:line` and reason, linked from the PR. PR
+  records distinguish fixed, tracked and no-action items; non-actionable
+  observations are not findings and must not be reported as Minor.
 - Primary agent owns reviewed PR lifecycle: push branch, create PR with a
   conventional-commit title, wait for CI check, then squash-merge.
 - Release branch: bump version with `node scripts/bump-version.mjs <version>`,

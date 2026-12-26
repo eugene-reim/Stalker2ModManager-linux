@@ -28,14 +28,22 @@ another agent:
    the review criteria supplied by the primary agent.
 2. Inspect the exact `base..head` diff.
 3. Verify architecture-related changes against the source, IPC boundaries and applicable decisions. Treat structural search results as leads, not proof.
-4. Report findings in severity order: Critical, Important, Minor. Name every
-   deferred finding and why.
+4. Report only concrete actionable findings in severity order: Critical,
+   Important, Minor, each with `file:line`, problem, why it matters and a
+   suggested fix. Do not report style-only nitpicks or non-actionable
+   observations as findings; omit them or list them separately as "No action
+   noted". Name every deferred finding, its tracking GitHub issue or why it
+   must be fixed before merge, and why.
 5. Do not edit files and do not commit. Return concise findings,
    not raw logs or full diffs.
 6. End with exactly one of these three complete lines:
    `Ready to merge: Yes`
    `Ready to merge: With fixes`
    `Ready to merge: No`
+
+`Ready to merge: Yes` requires no open Critical or Important findings and
+every Minor either fixed in the diff or tracked by a GitHub issue linked in
+the PR before merge; otherwise return `Ready to merge: With fixes`.
 
 These verdicts are the project gate. The review skill's own "Assessment" is
 advisory and never replaces them.
