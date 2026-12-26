@@ -1,5 +1,5 @@
 use crate::game::{GameInfo, STEAM_APP_ID};
-use crate::model::{GameProfile, LaunchMethod, Platform, Settings};
+use crate::model::{GameProfile, Platform, Settings};
 use crate::{lutris, overlay::vfs, tr, util};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -10,19 +10,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub enum Target<'a> {
-    Steam,
     Proton { profile: &'a GameProfile, umu: PathBuf },
 }
 
-pub(crate) fn uses_steam(method: LaunchMethod, platform: Platform) -> bool {
-    method == LaunchMethod::Steam || (method == LaunchMethod::Auto && platform == Platform::Steam)
+/// Steam installs always use the S2MM-owned VFS, even when the optional
+/// overlay toggle is off for other platforms.
+pub fn effective_use_vfs(overlay_staging: bool, platform: Platform) -> bool {
+    overlay_staging || platform == Platform::Steam
 }
 
 pub fn target<'a>(game: &GameInfo, settings: &'a Settings, use_vfs: bool) -> Result<Target<'a>> {
-    if uses_steam(settings.launch_method, game.platform) {
-        return Ok(Target::Steam);
-    }
-
     let profile = settings.game_profile.as_ref().ok_or_else(|| {
         anyhow!(tr!(
             "Set up a Proton profile in Launch settings.",
@@ -103,15 +100,6 @@ fn find_umu() -> Option<PathBuf> {
         .find(|path| {
             std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         })
-}
-
-pub fn steam_url(args: &str) -> String {
-    let args = args.trim();
-    if args.is_empty() {
-        format!("steam://rungameid/{STEAM_APP_ID}")
-    } else {
-        format!("steam://run/{STEAM_APP_ID}//{args}/")
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -205,6 +193,7 @@ fn launch_spec_with_client_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LaunchMethod;
 
     fn game(platform: Platform) -> GameInfo {
         GameInfo {
@@ -222,11 +211,15 @@ mod tests {
     }
 
     #[test]
-    fn auto_only_uses_steam_for_steam_installations() {
-        let settings = Settings::default();
-        assert!(matches!(target(&game(Platform::Steam), &settings, true), Ok(Target::Steam)));
-        assert!(target(&game(Platform::Gog), &settings, true).is_err());
-        assert!(target(&game(Platform::Unknown), &settings, false).is_err());
+    fn steam_installations_require_a_saved_profile_for_auto_and_proton() {
+        for method in [LaunchMethod::Auto, LaunchMethod::Proton] {
+            let settings = Settings { launch_method: method, ..Settings::default() };
+            let error = target(&game(Platform::Steam), &settings, true).err()
+                .expect("Steam launch must require a saved profile");
+            assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "{method:?} missing-profile error: {error:#}");
+        }
+        assert!(target(&game(Platform::Gog), &Settings::default(), true).is_err());
+        assert!(target(&game(Platform::Unknown), &Settings::default(), false).is_err());
     }
 
     #[test]

@@ -17,9 +17,10 @@ pub enum Platform {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum LaunchMethod {
+    /// S2MM-owned Proton/umu launch. Legacy stored `steam` maps here.
     #[default]
+    #[serde(alias = "steam")]
     Auto,
-    Steam,
     // Historical non-Steam selections still require an explicit game profile.
     #[serde(alias = "direct", alias = "lutris")]
     Proton,
@@ -447,6 +448,13 @@ mod tests {
     fn saves_proton_as_a_launch_method() {
         let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
         assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+    }
+
+    #[test]
+    fn legacy_steam_launch_method_migrates_to_auto() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
+        assert_eq!(settings.launch_method, LaunchMethod::Auto);
+        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "auto");
     }
 
     #[test]

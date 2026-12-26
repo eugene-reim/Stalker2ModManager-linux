@@ -267,7 +267,8 @@ impl Core {
             _ => false,
         };
         let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
-            launcher::target(game, &self.db.settings, self.db.settings.overlay_staging).err().map(|error| error.to_string())
+            let use_vfs = launcher::effective_use_vfs(self.db.settings.overlay_staging, game.platform);
+            launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
         });
         StateView {
             detected: if game.is_none() { game::detect_installs() } else { Vec::new() },
@@ -718,10 +719,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.overlay_staging)?;
-        let own_process = !launcher::uses_steam(c.db.settings.launch_method, g.platform);
-        if own_process {
-            game::require_scope_manager()?;
-        }
+        game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
@@ -739,15 +737,10 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
                 apply_staged(c, &staging)?;
             }
             let watched = std::fs::File::open(&staging.paths.lock)?;
-            let mut child = spawn_staged_game(c, &g, &staging, &spec, own_process)?;
+            let child = spawn_staged_game(c, &g, &staging, &spec)?;
             drop(operation);
             let state = c.state_view();
-            if own_process {
-                spawn_process_watcher(app.clone(), app_core.clone(), g.root(), staging, watched, child);
-            } else {
-                std::thread::spawn(move || { let _ = child.wait(); });
-                spawn_game_watcher(app.clone(), app_core.clone(), g.root(), staging, watched);
-            }
+            spawn_process_watcher(app.clone(), app_core.clone(), g.root(), staging, watched, child);
             Ok(state)
         })();
         if result.is_err() {
@@ -763,16 +756,10 @@ fn spawn_staged_game(
     game: &GameInfo,
     staging: &staging::state::Staging,
     spec: &launcher::LaunchSpec,
-    own_process: bool,
 ) -> Result<std::process::Child> {
     let result = (|| -> Result<_> {
         let kind = staging::state::RunKind::Game;
-        if own_process {
-            staging.spawn_session(spec.command(), kind, None, None)
-        } else {
-            staging.record_session(kind, None, None, None)?;
-            Ok(spec.command().spawn()?)
-        }
+        staging.spawn_session(spec.command(), kind, None, None)
     })();
     if result.is_err() && staging.finish_run_locked(&game.root()).is_ok() {
         let _ = clear_deployment(c);
@@ -782,23 +769,16 @@ fn spawn_staged_game(
 
 fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool) -> Result<(launcher::LaunchSpec, bool)> {
     let settings = &c.db.settings;
-    match launcher::target(game, settings, use_vfs)? {
-        launcher::Target::Steam => Ok((launcher::LaunchSpec {
-            cwd: game.root(),
-            argv: vec!["xdg-open".into(), launcher::steam_url(&settings.launch_args)],
-            env: BTreeMap::new(),
-        }, false)),
-        launcher::Target::Proton { profile, umu } => {
-            let merged = overlay::layers_root(&c.paths.data).join("merged");
-            let vfs_paths = use_vfs.then_some(launcher::VfsPaths {
-                data: &c.paths.data,
-                upper: &c.paths.overwrite,
-                layer: &merged,
-            });
-            let spec = launcher::launch_spec(&umu, profile, game.platform, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
-            Ok((spec, use_vfs))
-        }
-    }
+    let use_vfs = launcher::effective_use_vfs(use_vfs, game.platform);
+    let launcher::Target::Proton { profile, umu } = launcher::target(game, settings, use_vfs)?;
+    let merged = overlay::layers_root(&c.paths.data).join("merged");
+    let vfs_paths = use_vfs.then_some(launcher::VfsPaths {
+        data: &c.paths.data,
+        upper: &c.paths.overwrite,
+        layer: &merged,
+    });
+    let spec = launcher::launch_spec(&umu, profile, game.platform, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
+    Ok((spec, use_vfs))
 }
 
 /// Builds the session (layers, Overwrite as upper, empty mounts) and a fresh
@@ -1067,56 +1047,6 @@ fn finish_and_clear(
             notify("error", message);
         }
     }
-}
-
-/// Waits off the UI thread and finishes the staging run once the game exits.
-fn spawn_game_watcher(
-    app: AppHandle,
-    app_core: AppCore,
-    game_path: PathBuf,
-    staging: staging::state::Staging,
-    watched: std::fs::File,
-) {
-    std::thread::spawn(move || {
-        let _guard = StagingWatchGuard(app_core.staging_watch.clone());
-        let started = std::time::Instant::now();
-        let outcome = staging::launch::run_until_exit(
-            game::is_running,
-            &staging::launch::WaitTiming::default(),
-            || started.elapsed(),
-            std::thread::sleep,
-        );
-        match outcome {
-            staging::launch::WaitOutcome::Exited | staging::launch::WaitOutcome::Cancelled => {
-                finish_and_clear(&app_core, &staging, &game_path, &watched, None, |kind, message| {
-                    notice(&app, kind, message);
-                });
-            }
-            staging::launch::WaitOutcome::NeverAppeared => {
-                eprintln!("staging: game did not appear within the grace period; keeping the run for recovery");
-                notice(
-                    &app,
-                    "error",
-                    tr!(
-                        "The game did not start. The staging run is kept for recovery.",
-                        "Игра не запустилась. Staging-запуск сохранён для восстановления."
-                    ),
-                );
-            }
-            staging::launch::WaitOutcome::TimedOut => {
-                eprintln!("staging: game is still running after the maximum wait; keeping the run for recovery");
-                notice(
-                    &app,
-                    "error",
-                    tr!(
-                        "The game is still running after the maximum wait. The staging run is kept for recovery.",
-                        "Игра всё ещё работает после максимального времени ожидания. Staging-запуск сохранён для восстановления."
-                    ),
-                );
-            }
-        }
-        let _ = app.emit("state-changed", ());
-    });
 }
 
 struct WatchedProcess {
@@ -3901,10 +3831,7 @@ pub fn run_cli() -> Result<()> {
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
             let sub = args.get(1).map(String::as_str).unwrap_or("farm");
             if sub == "launch" {
-                let (spec, use_vfs) = game_launch_spec(&core, &game, &plan, true)?;
-                if !use_vfs {
-                    bail!("Steam does not support S2MM's VFS launch");
-                }
+                let (spec, _) = game_launch_spec(&core, &game, &plan, true)?;
                 if launch_dry_run {
                     println!("{}", serde_json::to_string_pretty(&spec)?);
                     return Ok(());
@@ -3916,7 +3843,7 @@ pub fn run_cli() -> Result<()> {
                 overlay::vfs::ensure_shim(&core.paths.data)?;
                 begin_overlay_run(&mut core, &game, &staging)?;
                 let watched = std::fs::File::open(&staging.paths.lock)?;
-                let mut child = spawn_staged_game(&mut core, &game, &staging, &spec, true)?;
+                let mut child = spawn_staged_game(&mut core, &game, &staging, &spec)?;
                 drop(operation);
                 let status = child.wait()?;
                 wait_for_owned_shutdown(&staging);

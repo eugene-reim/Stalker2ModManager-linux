@@ -117,7 +117,7 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
     };
     if let Ok(mut location) = GAME_LOCATION.write() {
         let prefix = settings.game_profile.as_ref()
-            .filter(|profile| !crate::launcher::uses_steam(settings.launch_method, platform) && Path::new(&profile.root) == root)
+            .filter(|profile| Path::new(&profile.root) == root)
             .map(|profile| PathBuf::from(&profile.prefix));
         *location = Some(GameLocation { root: root.to_path_buf(), prefix });
     }

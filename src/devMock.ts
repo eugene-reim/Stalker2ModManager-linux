@@ -280,7 +280,7 @@ const state = (): AppState => ({
   externalTools,
   run: mockRun,
   launchIssue:
-    (settingsOverride.launchMethod === "proton" || (params.has("lutris") && settingsOverride.launchMethod !== "steam")) &&
+    (settingsOverride.launchMethod === "proton" || params.has("lutris")) &&
     !settingsOverride.gameProfile
       ? params.get("lang") === "ru"
         ? "Настройте профиль Proton в настройках запуска."

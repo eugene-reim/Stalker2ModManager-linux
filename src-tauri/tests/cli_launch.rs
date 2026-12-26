@@ -75,9 +75,9 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
     LaunchFixture { root, data, home, game, prefix, runner, steam_root, umu, exe }
 }
 
-fn launch_dry_run(fixture: &LaunchFixture) -> (bool, String, String) {
+fn dry_run(fixture: &LaunchFixture, args: &[&str]) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
-        .args(["overlay", "launch", "--dry-run"])
+        .args(args)
         .env("S2MM_DATA", &fixture.data)
         .env("HOME", &fixture.home)
         .env("PATH", fixture.home.join(".local/bin"))
@@ -92,6 +92,17 @@ fn launch_dry_run(fixture: &LaunchFixture) -> (bool, String, String) {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+fn launch_dry_run(fixture: &LaunchFixture) -> (bool, String, String) {
+    dry_run(fixture, &["overlay", "launch", "--dry-run"])
+}
+
+fn rewrite_state(fixture: &LaunchFixture, update: impl FnOnce(&mut serde_json::Value)) {
+    let path = fixture.data.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    update(&mut state);
+    std::fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
 }
 
 fn spec_json(fixture: &LaunchFixture) -> serde_json::Value {
@@ -129,6 +140,76 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
         assert!(env.get(key).is_none(), "{key} must not be injected");
     }
     std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
+    for method in ["auto", "steam"] {
+        let fixture = launch_fixture("steam");
+        rewrite_state(&fixture, |state| {
+            state["settings"]["launchMethod"] = serde_json::json!(method);
+            state["settings"]["overlayStaging"] = serde_json::json!(false);
+        });
+        let (success, stdout, stderr) = dry_run(&fixture, &["launch", "--dry-run"]);
+        assert!(success, "{method} launch --dry-run failed: {stderr}");
+        let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_steam_vfs_spec(&spec, &fixture, method);
+
+        let (overlay_success, overlay_stdout, overlay_stderr) = dry_run(&fixture, &["overlay", "launch", "--dry-run"]);
+        assert!(overlay_success, "{method} overlay launch --dry-run failed: {overlay_stderr}");
+        let overlay_spec: serde_json::Value = serde_json::from_str(&overlay_stdout).unwrap();
+        assert_eq!(overlay_spec, spec, "{method} dry-run launch specs must match");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+}
+
+#[test]
+fn steam_missing_profile_dry_run_is_actionable_and_never_opens_steam() {
+    for method in ["auto", "proton", "steam"] {
+        let fixture = launch_fixture("steam");
+        rewrite_state(&fixture, |state| {
+            state["settings"]["launchMethod"] = serde_json::json!(method);
+            state["settings"]["gameProfile"] = serde_json::Value::Null;
+        });
+        let (success, stdout, stderr) = dry_run(&fixture, &["launch", "--dry-run"]);
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(!success, "{method} must require a saved profile");
+        assert!(
+            stderr.contains("Set up a Proton profile in Launch settings."),
+            "{method} error must be actionable: {stderr}"
+        );
+        assert!(!combined.contains("steam://"), "Steam URL must never be produced: {combined}");
+        assert!(!combined.contains("xdg-open"), "Steam dispatch must never be produced: {combined}");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+}
+
+fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, method: &str) {
+    let env = &spec["env"];
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+
+    assert_eq!(env["GAMEID"], "umu-1643320", "{method} GAMEID");
+    assert_eq!(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], path(&fixture.steam_root), "{method} client root");
+    assert_eq!(env["WINEPREFIX"], path(&fixture.prefix), "{method} prefix");
+    assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{method} runner");
+    assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
+    assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")), "{method} VFS preload");
+    assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
+    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("overlay/layers/merged")), "{method} VFS layer");
+    assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
+    assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()), "{method} VFS alias");
+    assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "{method} passthrough must not be configured");
+    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
+    assert!(shared.split(':').any(|entry| entry == path(&fixture.data)), "{method} shared paths: {shared}");
+    assert!(shared.split(':').any(|entry| entry == path(&fixture.game)), "{method} shared paths: {shared}");
+    assert_eq!(spec["argv"], serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"]), "{method} argv");
+    assert_eq!(spec["cwd"], path(&fixture.game), "{method} cwd");
+    let serialized = serde_json::to_string(spec).unwrap();
+    assert!(!serialized.contains("steam://"), "{method} must not contain a Steam URL");
+    assert!(!serialized.contains("xdg-open"), "{method} must not contain xdg-open");
+    for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {
+        assert!(env.get(key).is_none(), "{method}: {key} must not be injected");
+    }
 }
 
 #[test]
