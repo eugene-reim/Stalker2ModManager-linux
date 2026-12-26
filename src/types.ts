@@ -114,6 +114,12 @@ export interface DetectedInstall {
   platform: Platform;
 }
 
+export interface SteamSetupSuggestion {
+  exe: string;
+  prefix: string;
+  runner: string;
+}
+
 export interface LutrisGame {
   id: number;
   slug: string;

@@ -101,3 +101,32 @@ test("live source and locales contain no removed vanilla-restore or Standard ref
   assert.deepEqual(findForbiddenRefs(contentByFile, REMOVED_PATTERNS), [], "removed vanilla-restore references remain");
   assert.deepEqual(findStandardDefaultLabel(contentByFile), [], "the default profile must be labelled Default, not Standard");
 });
+
+test("first-run Steam setup API wrappers and commands are wired", () => {
+  const api = readFileSync("src/api.ts", "utf8");
+  const types = readFileSync("src/types.ts", "utf8");
+  const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
+  assert.ok(api.includes("suggest" + "SteamSetup"), "api.ts must expose suggestSteamSetup");
+  assert.ok(api.includes('"suggest_' + 'steam_setup"'), "api.ts must invoke suggest_steam_setup");
+  assert.ok(api.includes("setup" + "SteamProfile"), "api.ts must expose setupSteamProfile");
+  assert.ok(api.includes('"setup_' + 'steam_profile"'), "api.ts must invoke setup_steam_profile");
+  assert.ok(types.includes("Steam" + "SetupSuggestion"), "types.ts must declare SteamSetupSuggestion");
+  assert.ok(lib.includes("Steam" + "SetupSuggestion"), "lib.rs must use SteamSetupSuggestion");
+  assert.ok(lib.includes("suggest_" + "steam_setup"), "lib.rs must provide and register suggest_steam_setup");
+  assert.ok(lib.includes("setup_" + "steam_profile"), "lib.rs must provide and register setup_steam_profile");
+});
+
+test("startup never auto-selects the first detected installation", () => {
+  const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
+  const patterns = [
+    "detected" + ".first()",
+    "detected" + "[0]",
+    "detect_installs()" + ".first()",
+    "detect_installs().into_iter()" + ".next()",
+  ];
+  assert.deepEqual(
+    findForbiddenRefs(new Map([["src-tauri/src/lib.rs", lib]]), patterns),
+    [],
+    "setup must not silently select the first detected install",
+  );
+});

@@ -49,6 +49,14 @@ pub struct GameProfile {
     pub imported_at: u64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamSetupSuggestion {
+    pub exe: String,
+    pub prefix: String,
+    pub runner: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {

@@ -154,6 +154,23 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
     }
 }
 
+/// Steam Proton compatdata prefix for the Stalker 2 app id next to a Steam game root.
+///
+/// Accepts a `pfx/drive_c` layout first and falls back to a compatdata folder
+/// that contains `drive_c` directly.
+pub fn steam_compat_prefix(game_root: &Path) -> Option<PathBuf> {
+    let steamapps = game_root.parent()?.parent()?;
+    let compatdata = steamapps.join("compatdata").join(STEAM_APP_ID);
+    let pfx = compatdata.join("pfx");
+    if pfx.join("drive_c").is_dir() {
+        Some(pfx)
+    } else if compatdata.join("drive_c").is_dir() {
+        Some(compatdata)
+    } else {
+        None
+    }
+}
+
 struct GameLocation {
     root: PathBuf,
     prefix: Option<PathBuf>,
@@ -741,6 +758,28 @@ mod tests {
         stop_process_tree(child.id(), false).unwrap();
         let _ = child.wait();
         assert!(!process_alive(child.id()));
+    }
+
+    #[test]
+    fn discovers_steam_compat_prefix_from_game_root() {
+        let root = std::env::temp_dir().join(format!("s2mm-steam-prefix-{}", uuid::Uuid::new_v4()));
+        let game = root.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(&game).unwrap();
+        assert_eq!(steam_compat_prefix(&game), None);
+
+        let compat = root.join("steamapps/compatdata/1643320");
+        std::fs::create_dir_all(compat.join("drive_c")).unwrap();
+        assert_eq!(
+            steam_compat_prefix(&game),
+            Some(compat.clone()),
+            "direct drive_c layout"
+        );
+
+        let pfx = compat.join("pfx");
+        std::fs::create_dir_all(pfx.join("drive_c")).unwrap();
+        assert_eq!(steam_compat_prefix(&game), Some(pfx), "pfx/drive_c layout");
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

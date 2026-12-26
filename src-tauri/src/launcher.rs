@@ -1,5 +1,5 @@
-use crate::game::{GameInfo, STEAM_APP_ID};
-use crate::model::{GameProfile, Platform, Settings};
+use crate::game::{steam_compat_prefix, GameInfo, STEAM_APP_ID};
+use crate::model::{Db, GameProfile, Platform, Settings};
 use crate::{lutris, overlay::vfs, tr, util};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -73,6 +73,89 @@ pub fn validate_profile(profile: &GameProfile, game: &GameInfo) -> Result<()> {
             "Выберите существующий префикс Wine или Steam compatdata - папку с drive_c или pfx/drive_c."
         ));
     }
+    Ok(())
+}
+
+fn first_runner_version(runner: &Path) -> u64 {
+    let Ok(text) = std::fs::read_to_string(runner.join("version")) else {
+        return 0;
+    };
+    let digits = text
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>();
+    digits.parse().unwrap_or(0)
+}
+
+fn preferred_runner(runners: &[PathBuf]) -> Option<&PathBuf> {
+    let mut sorted = runners.iter().collect::<Vec<_>>();
+    sorted.sort_by(|a, b| {
+        first_runner_version(b)
+            .cmp(&first_runner_version(a))
+            .then_with(|| a.cmp(b))
+    });
+    sorted.into_iter().next()
+}
+
+/// Builds a Steam launch profile for an existing install without writing anything.
+pub fn build_steam_profile(game_root: &Path, runners: &[PathBuf]) -> Result<GameProfile, String> {
+    let root = crate::game::normalize_root(game_root).ok_or_else(|| {
+        tr!(
+            "No Stalker 2 found in {path} (expected a folder containing “Stalker2\\Content\\Paks”).",
+            "В {path} не найден Stalker 2 (ожидается папка с «Stalker2\\Content\\Paks»).",
+            path = game_root.display()
+        )
+    })?;
+    let root = root.canonicalize().unwrap_or(root);
+    let settings = Settings {
+        platform: Platform::Steam,
+        ..Settings::default()
+    };
+    let game = crate::game::inspect(&root, &settings);
+    let exe = game.exe.clone().ok_or_else(|| {
+        tr!(
+            "No Stalker 2 executable found in {path}. Select a game folder containing Stalker2.exe or the shipping EXE.",
+            "В {path} не найден исполняемый файл Stalker 2. Выберите папку игры с Stalker2.exe или shipping EXE.",
+            path = root.display()
+        )
+    })?;
+    let prefix = steam_compat_prefix(&root).ok_or_else(|| {
+        tr!(
+            "No Steam Proton prefix found for Stalker 2 (expected steamapps/compatdata/1643320/pfx/drive_c next to the game). Start the game once from Steam to create it.",
+            "Не найден префикс Proton для Stalker 2 (ожидается steamapps/compatdata/1643320/pfx/drive_c рядом с игрой). Запустите игру один раз через Steam, чтобы его создать."
+        )
+    })?;
+    let runner = preferred_runner(runners).ok_or_else(|| {
+        tr!(
+            "No compatible Proton runner found. Install Proton or GE-Proton in Steam, then try again.",
+            "Совместимый раннер Proton не найден. Установите Proton или GE-Proton в Steam и повторите попытку."
+        )
+    })?;
+    let profile = GameProfile {
+        root: root.to_string_lossy().into_owned(),
+        exe,
+        prefix: prefix.to_string_lossy().into_owned(),
+        runner: runner.to_string_lossy().into_owned(),
+        ..GameProfile::default()
+    };
+    validate_profile(&profile, &game).map_err(|error| format!("{error:#}"))?;
+    Ok(profile)
+}
+
+/// Validates the Steam suggestion first, then assigns all settings at once.
+pub fn setup_steam_install(
+    db: &mut Db,
+    game_root: &Path,
+    runners: &[PathBuf],
+) -> Result<(), String> {
+    let profile = build_steam_profile(game_root, runners)?;
+    let mut settings = db.settings.clone();
+    settings.game_path = Some(profile.root.clone());
+    settings.platform = Platform::Steam;
+    settings.game_profile = Some(profile);
+    db.settings = settings;
+    db.normalize();
     Ok(())
 }
 
@@ -193,7 +276,7 @@ fn launch_spec_with_client_root(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LaunchMethod;
+    use crate::model::{Db, LaunchMethod};
 
     fn game(platform: Platform) -> GameInfo {
         GameInfo {
@@ -395,5 +478,219 @@ mod tests {
             assert!(!spec.env.contains_key(key), "{key} must not be set for non-Steam");
         }
         assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
+    }
+
+    fn temp_root(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("s2mm-{label}-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn steam_game_root(root: &Path) -> PathBuf {
+        let game = root.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks")).unwrap();
+        std::fs::write(game.join("Stalker2.exe"), b"").unwrap();
+        game
+    }
+
+    fn steam_prefix(root: &Path) -> PathBuf {
+        let prefix = root.join("steamapps/compatdata/1643320/pfx");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        prefix
+    }
+
+    fn runner(root: &Path, name: &str, version: Option<&str>) -> PathBuf {
+        let runner = root.join("runners").join(name);
+        std::fs::create_dir_all(&runner).unwrap();
+        if let Some(version) = version {
+            std::fs::write(runner.join("version"), version).unwrap();
+        }
+        runner
+    }
+
+    #[test]
+    fn build_steam_profile_derives_steam_paths() {
+        let root = temp_root("steam-profile");
+        let game_root = steam_game_root(&root);
+        let prefix = steam_prefix(&root);
+        let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
+
+        let profile = build_steam_profile(&game_root, &[runner.clone()]).unwrap();
+        let game_root = game_root.canonicalize().unwrap();
+        assert_eq!(PathBuf::from(&profile.root), game_root);
+        assert_eq!(
+            PathBuf::from(&profile.exe),
+            game_root.join("Stalker2.exe").canonicalize().unwrap()
+        );
+        assert_eq!(
+            PathBuf::from(&profile.prefix),
+            prefix.canonicalize().unwrap()
+        );
+        assert_eq!(
+            PathBuf::from(&profile.runner),
+            runner.canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_accepts_compatdata_direct_drive_c_layout() {
+        let root = temp_root("steam-profile-direct");
+        let game_root = steam_game_root(&root);
+        let prefix = root.join("steamapps/compatdata/1643320");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
+
+        let profile = build_steam_profile(&game_root, &[runner]).unwrap();
+        assert_eq!(
+            PathBuf::from(&profile.prefix),
+            prefix.canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_picks_runner_with_highest_version_timestamp() {
+        let root = temp_root("steam-runner-version");
+        let game_root = steam_game_root(&root);
+        steam_prefix(&root);
+        let older = runner(&root, "Z-Older", Some("1700000000"));
+        let older_alias = runner(&root, "A-Older", Some("1700000000"));
+        let newest = runner(&root, "M-Newest", Some("  release 1712345678\n"));
+        let missing = runner(&root, "A-Missing", None);
+        let unreadable = root.join("runners/A-Unreadable");
+        std::fs::create_dir_all(unreadable.join("version")).unwrap();
+
+        let profile = build_steam_profile(
+            &game_root,
+            &[older, older_alias, newest.clone(), missing, unreadable],
+        )
+        .unwrap();
+        assert_eq!(
+            PathBuf::from(&profile.runner),
+            newest.canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_breaks_runner_timestamp_ties_lexicographically() {
+        let root = temp_root("steam-runner-tie");
+        let game_root = steam_game_root(&root);
+        steam_prefix(&root);
+        let lex_first = runner(&root, "A-Proton", Some("1712345678"));
+        let lex_last = runner(&root, "Z-Proton", Some("1712345678"));
+
+        let profile = build_steam_profile(&game_root, &[lex_last, lex_first.clone()]).unwrap();
+        assert_eq!(
+            PathBuf::from(&profile.runner),
+            lex_first.canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_rejects_missing_exe_with_localized_error() {
+        let root = temp_root("steam-missing-exe");
+        let game_root = root.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        steam_prefix(&root);
+        let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
+
+        let error = build_steam_profile(&game_root, &[runner]).unwrap_err();
+        assert!(
+            error.to_lowercase().contains("executable"),
+            "missing exe error: {error}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_rejects_missing_prefix_with_localized_error() {
+        let root = temp_root("steam-missing-prefix");
+        let game_root = steam_game_root(&root);
+        let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
+
+        let error = build_steam_profile(&game_root, &[runner]).unwrap_err();
+        assert!(
+            error.to_lowercase().contains("prefix"),
+            "missing prefix error: {error}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn build_steam_profile_rejects_missing_runner_with_localized_error() {
+        let root = temp_root("steam-missing-runner");
+        let game_root = steam_game_root(&root);
+        steam_prefix(&root);
+
+        let error = build_steam_profile(&game_root, &[]).unwrap_err();
+        assert!(
+            error.to_lowercase().contains("runner"),
+            "missing runner error: {error}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn setup_steam_install_leaves_settings_unchanged_on_failure() {
+        let root = temp_root("steam-setup-fail");
+        let game_root = steam_game_root(&root);
+        steam_prefix(&root);
+        let mut db = Db::default();
+        db.settings.game_path = Some("/old/game".into());
+        db.settings.platform = Platform::Gog;
+        db.settings.launch_args = "--keep".into();
+        db.settings.game_profile = Some(GameProfile {
+            root: "/old/game".into(),
+            exe: "/old/game/Stalker2.exe".into(),
+            prefix: "/old/prefix".into(),
+            runner: "/old/runner".into(),
+            ..GameProfile::default()
+        });
+        let before = serde_json::to_value(&db.settings).unwrap();
+
+        let error = setup_steam_install(&mut db, &game_root, &[]).unwrap_err();
+        assert!(
+            error.to_lowercase().contains("runner"),
+            "missing runner error: {error}"
+        );
+        assert_eq!(serde_json::to_value(&db.settings).unwrap(), before);
+        assert_eq!(db.profiles.len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn setup_steam_install_sets_steam_path_platform_and_profile() {
+        let root = temp_root("steam-setup-ok");
+        let game_root = steam_game_root(&root);
+        let prefix = steam_prefix(&root);
+        let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
+        let mut db = Db::default();
+        db.profiles.clear();
+        db.settings.launch_args = "--keep".into();
+
+        setup_steam_install(&mut db, &game_root, &[runner.clone()]).unwrap();
+        let game_root = game_root.canonicalize().unwrap();
+        let prefix = prefix.canonicalize().unwrap();
+        let runner = runner.canonicalize().unwrap();
+        assert_eq!(
+            db.settings.game_path,
+            Some(game_root.to_string_lossy().into_owned())
+        );
+        assert_eq!(db.settings.platform, Platform::Steam);
+        assert_eq!(db.settings.launch_args, "--keep");
+        let profile = db.settings.game_profile.as_ref().unwrap();
+        assert_eq!(profile.root, game_root.to_string_lossy());
+        assert_eq!(
+            PathBuf::from(&profile.exe),
+            game_root.join("Stalker2.exe").canonicalize().unwrap()
+        );
+        assert_eq!(PathBuf::from(&profile.prefix), prefix);
+        assert_eq!(PathBuf::from(&profile.runner), runner);
+        assert_eq!(db.profiles.len(), 1);
+        assert_eq!(db.profiles[0].id, "default");
+        assert_eq!(db.profiles[0].name, "Default");
+        assert_eq!(db.active_profile, "default");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

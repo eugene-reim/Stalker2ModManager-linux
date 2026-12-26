@@ -30,7 +30,7 @@ mod util;
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, Deployment, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, Tool, UpdateInfo};
+use model::{Db, Deployment, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
@@ -270,7 +270,11 @@ impl Core {
             launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
         });
         StateView {
-            detected: if game.is_none() { game::detect_installs() } else { Vec::new() },
+            detected: if game.as_ref().is_some_and(|game| game.valid) {
+                Vec::new()
+            } else {
+                game::detect_installs()
+            },
             settings: self.db.settings.clone(),
             game,
             mods,
@@ -627,6 +631,42 @@ async fn detect_proton_runners() -> Res<Vec<String>> {
     tauri::async_runtime::spawn_blocking(launcher::installed_proton)
         .await
         .map_err(|error| error.to_string())
+}
+
+fn installed_proton_paths() -> Vec<PathBuf> {
+    launcher::installed_proton()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[tauri::command]
+async fn suggest_steam_setup(path: String) -> Res<SteamSetupSuggestion> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = launcher::build_steam_profile(Path::new(&path), &installed_proton_paths())?;
+        Ok(SteamSetupSuggestion {
+            exe: profile.exe,
+            prefix: profile.prefix,
+            runner: profile.runner,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn setup_steam_profile(core: State<'_, AppCore>, path: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let previous = c.db.settings.clone();
+        launcher::setup_steam_install(&mut c.db, Path::new(&path), &installed_proton_paths())
+            .map_err(anyhow::Error::msg)?;
+        if let Err(error) = c.save() {
+            c.db.settings = previous;
+            return Err(error);
+        }
+        Ok(c.state_view())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3925,12 +3965,7 @@ pub fn run() {
             if db.settings.language != "auto" {
                 i18n::set(&db.settings.language);
             }
-            if db.settings.game_path.is_none() {
-                if let Some(first) = game::detect_installs().into_iter().next() {
-                    db.settings.game_path = Some(first.path);
-                    db.settings.platform = first.platform;
-                }
-            }
+            // First-run selection stays in SetupScreen until the user confirms it.
             let mut deployment: Deployment = read_json(&paths.deployment)?;
             // Mode C: a crash during a previous staging run leaves a manifest and
             // baseline behind. Restore the game before the UI offers another run.
@@ -4037,6 +4072,8 @@ pub fn run() {
             detect_games,
             detect_lutris_games,
             detect_proton_runners,
+            suggest_steam_setup,
+            setup_steam_profile,
             import_launch_profile,
             save_launch_profile,
             set_game_path,
