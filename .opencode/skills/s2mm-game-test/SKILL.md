@@ -36,12 +36,12 @@ else
 fi
 ```
 
-For a packaged RPM, run the installed `s2mm` binary, or the last binary
-extracted by the rebuild script (its path is recorded in `s2mm-rebuild.bin`
-under `${XDG_RUNTIME_DIR:-/tmp}`):
+For a packaged RPM, run the installed `stalker2mm` binary (`/usr/bin/stalker2mm`),
+or the last binary extracted by the rebuild script (its path is recorded in
+`s2mm-rebuild.bin` under `${XDG_RUNTIME_DIR:-/tmp}`):
 
 ```sh
-s2mm overlay launch
+/usr/bin/stalker2mm overlay launch
 # Or the rebuild script's extracted binary:
 "$(cat "${XDG_RUNTIME_DIR:-/tmp}/s2mm-rebuild.bin")" overlay launch
 ```

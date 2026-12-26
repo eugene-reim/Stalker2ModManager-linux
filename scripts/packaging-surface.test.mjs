@@ -76,6 +76,12 @@ test("game test skill launches an installed or extracted RPM, not a local AppIma
   const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
   assert.equal(game.includes(".AppImage"), false, "s2mm-game-test must not instruct launching a local AppImage");
   assert.ok(game.includes("s2mm-rebuild.bin"), "s2mm-game-test must reference the extracted RPM binary");
+  assert.ok(game.includes("stalker2mm"), "s2mm-game-test must reference the installed stalker2mm binary");
+  assert.equal(
+    /^\s*s2mm overlay launch\s*$/m.test(game),
+    false,
+    "s2mm-game-test must not document a bare s2mm overlay launch command",
+  );
 });
 
 test("verifier and check instructions no longer mention local AppImage builds", () => {
