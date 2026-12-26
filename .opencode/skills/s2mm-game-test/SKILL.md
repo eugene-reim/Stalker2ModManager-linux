@@ -7,12 +7,12 @@ description: Use when verifying S2MM in the real Stalker 2 game: launch, DLC own
 
 ## Pre-flight
 
-Record build ID, runner/runtime and prefix. The supported path for Steam, GOG and Lutris is S2MM-owned Proton/umu launch from a saved profile; the removed Steam-client launch is not a Steam fallback (no `steam://`, `steam -applaunch` or `xdg-open` to Steam). Steam installs always use the mandatory VFS regardless of the optional overlay setting; use the supported Lutris overlay/VFS acceptance path for non-Steam checks when overlay mode is enabled. Prefer Steam for new acceptance tests on a revision that includes #69. Preserve GOG/Lutris compatibility. Confirm the user is ready before launching or closing a game. Capture a clean real-game-folder file baseline before the run and record the existing `<data>/overwrite` tree (including logs, crash dumps and shader cache such as `vkd3d-proton.cache.write`), then compare the real folder and Overwrite after Stop.
+Record build ID, runner/runtime and prefix. The supported path for Steam, GOG and Lutris is S2MM-owned Proton/umu launch from a saved profile; the removed Steam-client launch is not a Steam fallback (no `steam://`, `steam -applaunch` or `xdg-open` to Steam). Steam installs always use the mandatory VFS regardless of the optional VFS mode setting (`vfsStaging`); use the supported Lutris VFS acceptance path for non-Steam checks when VFS mode is enabled. Prefer Steam for new acceptance tests on a revision that includes #69. Preserve GOG/Lutris compatibility. Confirm the user is ready before launching or closing a game. Capture a clean real-game-folder file baseline before the run and record the existing `<data>/overwrite` tree (including logs, crash dumps and shader cache such as `vkd3d-proton.cache.write`), then compare the real folder and Overwrite after Stop.
 
 1. If the local-only helper `.opencode/tools/s2mm` exists (it is not tracked),
    run `.opencode/tools/s2mm state`. Otherwise run the direct checks:
-   `pgrep -x GameThread`, read `<data>/overlay/session.json`, and check whether
-   `<data>/overlay/layers/merged` exists. There must be no `GameThread` and no
+   `pgrep -x GameThread`, read `<data>/vfs/session.json`, and check whether
+   `<data>/vfs/layers/merged` exists. There must be no `GameThread` and no
    active session.
 2. If a previous test is still open, close it with
    `$XWIN close "S.T.A.L.K.E.R."` and wait. `XWIN` is a local X11 helper
@@ -28,11 +28,11 @@ Preferred: the CLI path, which uses the same `game_launch_spec` as the GUI:
 
 ```sh
 if [ -x scripts/s2mm-cli.sh ]; then
-  scripts/s2mm-cli.sh overlay launch
+  scripts/s2mm-cli.sh vfs launch
 else
   # Fresh clone: build the binary or use an installed RPM.
   cargo build --locked --features nexus --manifest-path src-tauri/Cargo.toml
-  src-tauri/target/debug/stalker2mm overlay launch
+  src-tauri/target/debug/stalker2mm vfs launch
 fi
 ```
 
@@ -41,9 +41,9 @@ or the last binary extracted by the rebuild script (its path is recorded in
 `s2mm-rebuild.bin` under `${XDG_RUNTIME_DIR:-/tmp}`):
 
 ```sh
-/usr/bin/stalker2mm overlay launch
+/usr/bin/stalker2mm vfs launch
 # Or the rebuild script's extracted binary:
-"$(cat "${XDG_RUNTIME_DIR:-/tmp}/s2mm-rebuild.bin")" overlay launch
+"$(cat "${XDG_RUNTIME_DIR:-/tmp}/s2mm-rebuild.bin")" vfs launch
 ```
 
 Wait for the window:
@@ -89,7 +89,7 @@ If `XWIN` is unavailable, ask the user to close the game normally.
 
 Wait for the process to exit, then verify:
 
-- `overlay/session.json` is gone and no owned `s2mm-run-*.scope` remains;
+- `vfs/session.json` is gone and no owned `s2mm-run-*.scope` remains;
 - the work directory is empty;
 - the real game folder matches its baseline (no changed, added or removed
   files);
@@ -107,7 +107,7 @@ Wait for the process to exit, then verify:
 ## Failure handling
 
 - If the window never appears, check the dry-run launch spec
-  (`s2mm launch --dry-run`), `umu`/`proton` output, `Stalker2.log` (in
+  (`s2mm vfs launch --dry-run` or `s2mm launch --dry-run`), `umu`/`proton` output, `Stalker2.log` (in
   `<data>/overwrite` or the real game folder), and `session.json`.
 - If launch reports a missing or invalid saved profile, fix the launch profile
   in Settings (game folder, existing EXE, prefix with `drive_c` or

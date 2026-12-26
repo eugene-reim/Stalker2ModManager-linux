@@ -1,6 +1,6 @@
 ---
 name: S2MM VFS debug
-description: Use when debugging S2MM overlay/VFS behavior, Steam/GOG DLC ownership, UE4SS or native DLL loading, VFS write routing, whiteouts, or a failed proton launch in Stalker 2.
+description: Use when debugging S2MM VFS behavior, Steam/GOG DLC ownership, UE4SS or native DLL loading, VFS write routing, whiteouts, or a failed proton launch in Stalker 2.
 ---
 
 # S2MM VFS debug
@@ -22,11 +22,14 @@ description: Use when debugging S2MM overlay/VFS behavior, Steam/GOG DLC ownersh
 
 Key code:
 
-- `src-tauri/src/overlay/vfs.c` - the shim.
-- `src-tauri/src/overlay/vfs.rs` - aliases, Windows exe path, embedded shim.
+- `src-tauri/src/vfs/shim.c` - the shim.
+- `src-tauri/src/vfs/shim.rs` - aliases, Windows exe path, embedded shim.
+- `src-tauri/src/vfs/{mod,exec,session}.rs` - shared types, exec wrapper, session state.
+- `src-tauri/src/staging/farm.rs` - merged farm, layers and work directories.
 - `<data>/vfs/s2mm-vfs.so` - extracted shim.
-- `<data>/overlay/session.json` - game, upper, layers, work.
-- `<data>/overlay/layers/merged` - farm.
+- `<data>/vfs/session.json` - game, upper, layers, work.
+- `<data>/vfs/layers/merged` - farm.
+- `<data>/vfs/work` - per-run work directories.
 - `<data>/overwrite` - Overwrite.
 
 ## First commands
@@ -47,10 +50,10 @@ from `docs/BEHAVIOR.md`):
 
 ```sh
 pgrep -x GameThread
-test -f <data>/overlay/session.json && cat <data>/overlay/session.json
-ls <data>/overlay/layers/merged <data>/overwrite
+test -f <data>/vfs/session.json && cat <data>/vfs/session.json
+ls <data>/vfs/layers/merged <data>/overwrite
 grep merged /proc/<GameThread>/maps
-ls <data>/overlay/layers/merged/Stalker2/Content/Paks/~mods
+ls <data>/vfs/layers/merged/Stalker2/Content/Paks/~mods
 ```
 
 `state` (or the direct checks) must show whether `GameThread` and
