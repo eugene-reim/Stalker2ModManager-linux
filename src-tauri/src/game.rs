@@ -109,18 +109,16 @@ pub fn guess_platform(root: &Path) -> Platform {
     }
 }
 
+/// Inspects a game folder without changing the active game location.
+///
+/// Use [`remember_location`] when `root` becomes the configured game.
 pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
     let valid = root.join("Stalker2").join("Content").join("Paks").is_dir();
     let platform = match settings.platform {
         Platform::Unknown => guess_platform(root),
         p => p,
     };
-    if let Ok(mut location) = GAME_LOCATION.write() {
-        let prefix = settings.game_profile.as_ref()
-            .filter(|profile| Path::new(&profile.root) == root)
-            .map(|profile| effective_prefix(Path::new(&profile.prefix)));
-        *location = Some(GameLocation { root: root.to_path_buf(), prefix });
-    }
+    let location = location_for(root, settings);
     let bin_name = if root.join("Stalker2/Binaries/WinGDK").is_dir() && !root.join("Stalker2/Binaries/Win64").is_dir() {
         "WinGDK"
     } else {
@@ -149,7 +147,7 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
         ue4ss_mods_dir,
         ue4ss_installed,
         exe,
-        config_dir: config_dir(platform, settings).map(|p| p.to_string_lossy().into_owned()),
+        config_dir: config_dir_for(platform, settings, &location).map(|p| p.to_string_lossy().into_owned()),
         build: steam_build(root),
     }
 }
@@ -176,7 +174,65 @@ struct GameLocation {
     prefix: Option<PathBuf>,
 }
 
+#[cfg(not(test))]
 static GAME_LOCATION: std::sync::RwLock<Option<GameLocation>> = std::sync::RwLock::new(None);
+
+/// Unit tests run in parallel with independent settings, so each test thread
+/// keeps its own active location instead of racing on process-global state.
+#[cfg(test)]
+std::thread_local! {
+    static GAME_LOCATION: std::cell::RefCell<Option<GameLocation>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_location<R>(f: impl FnOnce(Option<&GameLocation>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        match GAME_LOCATION.read() {
+            Ok(location) => f(location.as_ref()),
+            Err(_) => f(None),
+        }
+    }
+    #[cfg(test)]
+    {
+        GAME_LOCATION.with(|location| f(location.borrow().as_ref()))
+    }
+}
+
+#[cfg(test)]
+fn location_snapshot() -> Option<GameLocation> {
+    GAME_LOCATION.with(|location| {
+        location.borrow().as_ref().map(|location| GameLocation {
+            root: location.root.clone(),
+            prefix: location.prefix.clone(),
+        })
+    })
+}
+
+#[cfg(test)]
+fn restore_location(location: Option<GameLocation>) {
+    GAME_LOCATION.with(|current| *current.borrow_mut() = location);
+}
+
+fn location_for(root: &Path, settings: &Settings) -> GameLocation {
+    let prefix = settings.game_profile.as_ref()
+        .filter(|profile| Path::new(&profile.root) == root)
+        .map(|profile| effective_prefix(Path::new(&profile.prefix)));
+    GameLocation { root: root.to_path_buf(), prefix }
+}
+
+/// Sets the active game used by `local_appdata()` and `config_dir()`.
+///
+/// Call this only when `root` is (or becomes) the configured game, not for
+/// read-only inspection of candidate installs.
+pub fn remember_location(root: &Path, settings: &Settings) {
+    let location = location_for(root, settings);
+    #[cfg(not(test))]
+    if let Ok(mut current) = GAME_LOCATION.write() {
+        *current = Some(location);
+    }
+    #[cfg(test)]
+    GAME_LOCATION.with(|current| *current.borrow_mut() = Some(location));
+}
 
 /// Effective Wine prefix root for a saved launch profile.
 ///
@@ -196,8 +252,11 @@ pub fn effective_prefix(prefix: &Path) -> PathBuf {
 /// Steam Proton prefix
 /// (`steamapps/compatdata/1643320/pfx/drive_c/users/steamuser/AppData/Local`).
 pub fn local_appdata() -> Option<PathBuf> {
-    let location = GAME_LOCATION.read().ok()?;
-    let GameLocation { root, prefix } = location.as_ref()?;
+    with_location(|location| local_appdata_at(location?))
+}
+
+fn local_appdata_at(location: &GameLocation) -> Option<PathBuf> {
+    let GameLocation { root, prefix } = location;
     if let Some(prefix) = prefix {
         return appdata_in_prefix(prefix);
     }
@@ -240,12 +299,23 @@ fn appdata_in_prefix(prefix: &Path) -> Option<PathBuf> {
 
 /// `%LOCALAPPDATA%\Stalker2\Saved\Config\Windows` (Steam/GOG) or `...\WinGDK` (Game Pass).
 pub fn config_dir(platform: Platform, settings: &Settings) -> Option<PathBuf> {
-    if let Some(dir) = settings.config_dir.as_ref().filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = custom_config_dir(settings) {
+        return Some(dir);
+    }
+    with_location(|location| config_dir_for(platform, settings, location?))
+}
+
+fn custom_config_dir(settings: &Settings) -> Option<PathBuf> {
+    settings.config_dir.as_ref().filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+fn config_dir_for(platform: Platform, settings: &Settings, location: &GameLocation) -> Option<PathBuf> {
+    if let Some(dir) = custom_config_dir(settings) {
+        return Some(dir);
     }
     // Strictly by platform: an old Game Pass "WinGDK" folder next to a Steam install must
     // not catch the tweaks (the Steam build only reads "Windows").
-    let base = local_appdata()?.join("Stalker2/Saved/Config");
+    let base = local_appdata_at(location)?.join("Stalker2/Saved/Config");
     Some(base.join(if platform == Platform::GamePass { "WinGDK" } else { "Windows" }))
 }
 
@@ -290,16 +360,14 @@ mod config_tests {
         let compat_game = base.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
         std::fs::create_dir_all(&compat_local).unwrap();
         std::fs::create_dir_all(compat_game.join("Stalker2/Content/Paks")).unwrap();
-        let previous = GAME_LOCATION.read().unwrap().as_ref().map(|location| GameLocation {
-            root: location.root.clone(),
-            prefix: location.prefix.clone(),
-        });
+        let previous = location_snapshot();
         let mut settings = Settings::default();
         settings.game_profile = Some(crate::model::GameProfile {
             root: compat_game.to_string_lossy().into_owned(),
             prefix: compat_root.to_string_lossy().into_owned(),
             ..crate::model::GameProfile::default()
         });
+        remember_location(&compat_game, &settings);
         let info = inspect(&compat_game, &settings);
         let compat_config = compat_local.join("Stalker2/Saved/Config/Windows");
         assert_eq!(local_appdata(), Some(compat_local.clone()));
@@ -316,12 +384,48 @@ mod config_tests {
             prefix: direct_prefix.to_string_lossy().into_owned(),
             ..crate::model::GameProfile::default()
         });
+        remember_location(&direct_game, &settings);
         inspect(&direct_game, &settings);
         let direct_config = direct_local.join("Stalker2/Saved/Config/Windows");
         assert_eq!(local_appdata(), Some(direct_local.clone()));
         assert_eq!(config_dir(Platform::Gog, &settings), Some(direct_config));
 
-        *GAME_LOCATION.write().unwrap() = previous;
+        restore_location(previous);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn building_steam_profile_does_not_replace_active_game_location() {
+        let _guard = LOCATION_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let base = std::env::temp_dir().join(format!("s2mm-profile-location-{}", uuid::Uuid::new_v4()));
+        let configured_prefix = base.join("configured-wine");
+        let configured_local = configured_prefix.join("drive_c/users/steamuser/AppData/Local");
+        let configured_game = base.join("configured/Stalker2");
+        std::fs::create_dir_all(&configured_local).unwrap();
+        std::fs::create_dir_all(configured_game.join("Stalker2/Content/Paks")).unwrap();
+        let mut settings = Settings::default();
+        settings.game_profile = Some(crate::model::GameProfile {
+            root: configured_game.to_string_lossy().into_owned(),
+            prefix: configured_prefix.to_string_lossy().into_owned(),
+            ..crate::model::GameProfile::default()
+        });
+        let previous = location_snapshot();
+        remember_location(&configured_game, &settings);
+        assert_eq!(local_appdata(), Some(configured_local.clone()));
+
+        let steam_base = base.join("steam");
+        let candidate_game = steam_base.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(candidate_game.join("Stalker2/Content/Paks")).unwrap();
+        std::fs::write(candidate_game.join("Stalker2.exe"), b"").unwrap();
+        std::fs::create_dir_all(steam_base.join("steamapps/compatdata/1643320/pfx/drive_c")).unwrap();
+        let runner = steam_base.join("runners/GE-Proton");
+        std::fs::create_dir_all(&runner).unwrap();
+
+        crate::launcher::build_steam_profile(&candidate_game, &[runner]).unwrap();
+        assert_eq!(local_appdata(), Some(configured_local.clone()));
+        assert_eq!(config_dir(Platform::Gog, &settings), Some(configured_local.join("Stalker2/Saved/Config/Windows")));
+
+        restore_location(previous);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
