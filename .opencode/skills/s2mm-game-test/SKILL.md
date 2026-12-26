@@ -7,7 +7,7 @@ description: Use when verifying S2MM in the real Stalker 2 game: launch, DLC own
 
 ## Pre-flight
 
-Record build ID, runner/runtime and prefix. Until #57/#69 deliver the Steam VFS path, the licensed Steam install on Fedora covers Steam fallback tests only; use the supported Lutris profile for overlay/VFS acceptance tests below. Prefer Steam for new acceptance tests once the assigned revision supports the required path. Preserve GOG/Lutris compatibility. Confirm the user is ready before launching or closing a game. Capture a clean non-passthrough file baseline and compare it after Stop.
+Record build ID, runner/runtime and prefix. The supported path for Steam, GOG and Lutris is S2MM-owned Proton/umu launch from a saved profile; the removed Steam-client launch is not a Steam fallback (no `steam://`, `steam -applaunch` or `xdg-open` to Steam). Steam installs always use the mandatory VFS regardless of the optional overlay setting; use the supported Lutris overlay/VFS acceptance path for non-Steam checks when overlay mode is enabled. Prefer Steam for new acceptance tests on a revision that includes #69. Preserve GOG/Lutris compatibility. Confirm the user is ready before launching or closing a game. Capture a clean real-game-folder file baseline before the run and record the existing `<data>/overwrite` tree (including logs, crash dumps and shader cache such as `vkd3d-proton.cache.write`), then compare the real folder and Overwrite after Stop.
 
 1. If the local-only helper `.opencode/tools/s2mm` exists (it is not tracked),
    run `.opencode/tools/s2mm state`. Otherwise run the direct checks:
@@ -19,11 +19,12 @@ Record build ID, runner/runtime and prefix. Until #57/#69 deliver the Steam VFS 
    (path supplied by the maintainer, not part of the repo). If it is
    unavailable, skip UI automation and ask the user. Do not kill wineserver
    while the game is running.
-3. Note the current real-folder state and the `UE4SS.log` mtime.
+3. Note the current real-folder state, the `<data>/overwrite` contents and the
+   existing `UE4SS.log` location and mtime.
 
 ## Launch
 
-Preferred: the CLI path, which uses the same `direct_spec` as the GUI:
+Preferred: the CLI path, which uses the same `game_launch_spec` as the GUI:
 
 ```sh
 if [ -x scripts/s2mm-cli.sh ]; then
@@ -59,14 +60,21 @@ DISPLAY=:0 import -window <id> "$SHOTS/<name>.png"
 
 ## Checks
 
-- Main menu shows **“DLC КУПЛЕНО”**.
-- Click “ПРОДОЛЖИТЬ” or “ЗАГРУЗИТЬ”; the DLC save must load without a missing
-  DLC warning.
-- `UE4SS.log` mtime/size changed and contains mod hooks.
-- `grep merged /proc/<GameThread>/maps` shows native DLLs/ASI from the farm.
-- `~mods` paks are read (VFS log or game behavior).
-- `find <game> -newermt '-10 minutes' -type f ! -name '*.log'` is empty.
-- Runtime config changes appear under `<data>/overwrite`.
+- DLC ownership: observe the main menu or DLC screen and record the exact
+  visible text; do not report DLC UI as verified unless it was directly seen.
+  Load an owned DLC save and record whether a missing-DLC warning appears.
+- `UE4SS.log` under `<data>/overwrite` changed and contains mod hooks.
+- `grep merged /proc/<GameThread>/maps` shows native DLLs/ASI from the merged
+  mod layer.
+- `~mods` paks are read (VFS debug log or game behavior).
+- Compare the real game folder with its baseline: no files changed (VFS runs
+  keep logs and dumps in Overwrite).
+- New runtime output such as logs, crash dumps and
+  `Stalker2/Binaries/Win64/vkd3d-proton.cache.write` is captured under
+  `<data>/overwrite`.
+- Existing active mod-layer writes appear in the winning mod source in the mod
+  library in place (for example a changed mod config); base-game-only writes
+  copy up to `<data>/overwrite`.
 
 ## Close
 
@@ -78,9 +86,13 @@ If `XWIN` is unavailable, ask the user to close the game normally.
 
 Wait for the process to exit, then verify:
 
-- `overlay/session.json` is gone;
+- `overlay/session.json` is gone and no owned `s2mm-run-*.scope` remains;
 - the work directory is empty;
-- the real game folder only changed in passthrough logs.
+- the real game folder matches its baseline (no changed, added or removed
+  files);
+- Overwrite holds the expected new runtime output (logs, dumps, shader cache)
+  and any base-game copy-ups; mod-library writes landed in the winning mod
+  source.
 
 ## KDE / input
 
@@ -91,7 +103,13 @@ Wait for the process to exit, then verify:
 
 ## Failure handling
 
-- If the window never appears, check `proton` output, `Stalker2.log`, and
-  `session.json`.
+- If the window never appears, check the dry-run launch spec
+  (`s2mm launch --dry-run`), `umu`/`proton` output, `Stalker2.log` (in
+  `<data>/overwrite` or the real game folder), and `session.json`.
+- If launch reports a missing or invalid saved profile, fix the launch profile
+  in Settings (game folder, existing EXE, prefix with `drive_c` or
+  `pfx/drive_c`, compatible Proton folder with an executable `proton`).
+  Steam-client launch is not a fallback.
 - If mods are missing, use the `s2mm-vfs-debug` skill; do not start copying
-  files into the game folder.
+  files into the game folder and do not set the removed
+  `S2MM_VFS_PASSTHROUGH` variable.

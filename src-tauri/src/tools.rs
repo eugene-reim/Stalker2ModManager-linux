@@ -1,6 +1,6 @@
 //! Launch external executables in the game's Wine prefix (Lutris) or natively.
 
-use crate::game::GameInfo;
+use crate::game::{self, GameInfo};
 use crate::model::{Platform, Tool};
 use crate::{lutris, tr, util};
 use anyhow::{bail, Result};
@@ -88,7 +88,8 @@ pub fn split_args(input: &str) -> Vec<String> {
 }
 
 fn windows_path(prefix: &Path, path: &Path) -> String {
-    let prefix = prefix.canonicalize().unwrap_or_else(|_| prefix.to_path_buf());
+    let prefix = game::effective_prefix(prefix);
+    let prefix = prefix.canonicalize().unwrap_or(prefix);
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let drive_c = prefix.join("drive_c");
     if let Ok(relative) = path.strip_prefix(&drive_c) {
@@ -148,12 +149,13 @@ pub fn command(tool: &Tool, game: &GameInfo) -> Result<Command> {
         ));
     };
 
+    let prefix = game::effective_prefix(&runtime.prefix);
     let mut command = util::external_command(&runtime.wine);
-    command.env("WINEPREFIX", &runtime.prefix);
+    command.env("WINEPREFIX", &prefix);
     if ext == "exe" {
         command.arg(&path);
     } else {
-        command.arg("cmd").arg("/c").arg(windows_path(&runtime.prefix, &path));
+        command.arg("cmd").arg("/c").arg(windows_path(&prefix, &path));
     }
     command
         .args(&args)
@@ -183,6 +185,17 @@ mod tests {
             r"C:\Games\My Tool\tool.bat"
         );
         assert_eq!(windows_path(Path::new("/prefix"), Path::new("/opt/tool.exe")), r"Z:\opt\tool.exe");
+    }
+
+    #[test]
+    fn converts_paths_inside_compatdata_prefix_drive_c() {
+        let base = std::env::temp_dir().join(format!("s2mm-tools-prefix-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        let tool = compat.join("pfx/drive_c/Games/My Tool/tool.bat");
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, b"@echo off\n").unwrap();
+        assert_eq!(windows_path(&compat, &tool), r"C:\Games\My Tool\tool.bat");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

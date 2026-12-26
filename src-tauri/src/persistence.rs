@@ -171,7 +171,11 @@ mod tests {
 
     #[test]
     fn legacy_launch_methods_keep_the_primary_state_readable() {
-        for method in ["direct", "lutris"] {
+        for (method, expected) in [
+            ("direct", crate::model::LaunchMethod::Proton),
+            ("lutris", crate::model::LaunchMethod::Proton),
+            ("steam", crate::model::LaunchMethod::Auto),
+        ] {
             let dir = temp();
             let path = dir.join("state.json");
             let state = serde_json::json!({
@@ -192,7 +196,7 @@ mod tests {
             let (db, warnings) = result.unwrap();
             assert!(warnings.is_empty());
             assert!(db.find_mod("retained").is_some());
-            assert_eq!(db.settings.launch_method, crate::model::LaunchMethod::Proton);
+            assert_eq!(db.settings.launch_method, expected, "stored {method}");
             assert_eq!(db.settings.launch_args, "-nosplash");
             assert!(db.settings.game_profile.is_none());
             assert_eq!(after, bytes);

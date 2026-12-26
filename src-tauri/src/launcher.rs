@@ -1,5 +1,5 @@
 use crate::game::{GameInfo, STEAM_APP_ID};
-use crate::model::{GameProfile, LaunchMethod, Platform, Settings};
+use crate::model::{GameProfile, Platform, Settings};
 use crate::{lutris, overlay::vfs, tr, util};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -10,19 +10,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub enum Target<'a> {
-    Steam,
     Proton { profile: &'a GameProfile, umu: PathBuf },
 }
 
-pub(crate) fn uses_steam(method: LaunchMethod, platform: Platform) -> bool {
-    method == LaunchMethod::Steam || (method == LaunchMethod::Auto && platform == Platform::Steam)
+/// Steam installs always use the S2MM-owned VFS, even when the optional
+/// overlay toggle is off for other platforms.
+pub fn effective_use_vfs(overlay_staging: bool, platform: Platform) -> bool {
+    overlay_staging || platform == Platform::Steam
 }
 
 pub fn target<'a>(game: &GameInfo, settings: &'a Settings, use_vfs: bool) -> Result<Target<'a>> {
-    if uses_steam(settings.launch_method, game.platform) {
-        return Ok(Target::Steam);
-    }
-
     let profile = settings.game_profile.as_ref().ok_or_else(|| {
         anyhow!(tr!(
             "Set up a Proton profile in Launch settings.",
@@ -69,10 +66,11 @@ pub fn validate_profile(profile: &GameProfile, game: &GameInfo) -> Result<()> {
             "Выберите существующий EXE внутри папки игры."
         ));
     }
-    if !Path::new(&profile.prefix).is_absolute() || !Path::new(&profile.prefix).join("drive_c").is_dir() {
+    let prefix = Path::new(&profile.prefix);
+    if !prefix.is_absolute() || !(prefix.join("drive_c").is_dir() || prefix.join("pfx/drive_c").is_dir()) {
         bail!(tr!(
-            "Select an existing Wine prefix (the folder containing drive_c).",
-            "Выберите существующий префикс Wine — папку с drive_c."
+            "Select an existing Wine or Steam compatdata prefix (containing drive_c or pfx/drive_c).",
+            "Выберите существующий префикс Wine или Steam compatdata - папку с drive_c или pfx/drive_c."
         ));
     }
     Ok(())
@@ -104,15 +102,6 @@ fn find_umu() -> Option<PathBuf> {
         })
 }
 
-pub fn steam_url(args: &str) -> String {
-    let args = args.trim();
-    if args.is_empty() {
-        format!("steam://rungameid/{STEAM_APP_ID}")
-    } else {
-        format!("steam://run/{STEAM_APP_ID}//{args}/")
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct LaunchSpec {
     pub argv: Vec<String>,
@@ -137,12 +126,26 @@ pub struct VfsPaths<'a> {
 pub fn launch_spec(
     umu: &Path,
     profile: &GameProfile,
+    platform: Platform,
+    args: &str,
+    dll_overrides: BTreeMap<String, String>,
+    overlay: Option<VfsPaths<'_>>,
+) -> Result<LaunchSpec> {
+    let steam_client_root = if platform == Platform::Steam { crate::game::steam_client_root() } else { None };
+    launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, overlay)
+}
+
+fn launch_spec_with_client_root(
+    umu: &Path,
+    profile: &GameProfile,
+    platform: Platform,
+    steam_client_root: Option<&Path>,
     args: &str,
     dll_overrides: BTreeMap<String, String>,
     overlay: Option<VfsPaths<'_>>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
-    let prefix = Path::new(&profile.prefix);
+    let prefix = crate::game::effective_prefix(Path::new(&profile.prefix));
     let exe = Path::new(&profile.exe);
     let mut env = profile.env.clone();
     let mut overrides = profile.overrides.clone();
@@ -155,10 +158,17 @@ pub fn launch_spec(
     }
     let dll_overrides = groups.into_iter().map(|(value, names)| format!("{}={value}", names.join(","))).collect::<Vec<_>>().join(";");
     env.insert("WINEDLLOVERRIDES".into(), dll_overrides);
-    env.insert("WINEPREFIX".into(), profile.prefix.clone());
+    env.insert("WINEPREFIX".into(), prefix.to_string_lossy().into_owned());
     env.insert("PROTONPATH".into(), profile.runner.clone());
     // Keep ownership of the staged run until Proton's Wine session exits.
     env.insert("PROTON_VERB".into(), "waitforexitandrun".into());
+    if platform == Platform::Steam {
+        // umu 1.4.4 only derives child SteamAppId/SteamGameId from `umu-<digits>`.
+        env.insert("GAMEID".into(), format!("umu-{STEAM_APP_ID}"));
+        if let Some(root) = steam_client_root {
+            env.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH".into(), root.to_string_lossy().into_owned());
+        }
+    }
 
     if let Some(paths) = overlay {
         let mut shared_paths = vec![paths.data.to_path_buf(), game.to_path_buf()];
@@ -172,8 +182,7 @@ pub fn launch_spec(
         env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
         env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
         env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(prefix, game).join("|"));
-        env.insert("S2MM_VFS_PASSTHROUGH".into(), "*.log|*.dmp".into());
+        env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(&prefix, game).join("|"));
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
@@ -184,6 +193,7 @@ pub fn launch_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LaunchMethod;
 
     fn game(platform: Platform) -> GameInfo {
         GameInfo {
@@ -201,11 +211,77 @@ mod tests {
     }
 
     #[test]
-    fn auto_only_uses_steam_for_steam_installations() {
-        let settings = Settings::default();
-        assert!(matches!(target(&game(Platform::Steam), &settings, true), Ok(Target::Steam)));
-        assert!(target(&game(Platform::Gog), &settings, true).is_err());
-        assert!(target(&game(Platform::Unknown), &settings, false).is_err());
+    fn steam_installations_require_a_saved_profile_for_auto_and_proton() {
+        for method in [LaunchMethod::Auto, LaunchMethod::Proton] {
+            let settings = Settings { launch_method: method, ..Settings::default() };
+            let error = target(&game(Platform::Steam), &settings, true).err()
+                .expect("Steam launch must require a saved profile");
+            assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "{method:?} missing-profile error: {error:#}");
+        }
+        assert!(target(&game(Platform::Gog), &Settings::default(), true).is_err());
+        assert!(target(&game(Platform::Unknown), &Settings::default(), false).is_err());
+    }
+
+    #[test]
+    fn validates_wine_and_steam_compatdata_prefixes() {
+        let root = std::env::temp_dir().join(format!("s2mm-prefix-validation-{}", uuid::Uuid::new_v4()));
+        let game_root = root.join("S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        let exe = game_root.join("Stalker2.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let steam_prefix = root.join("steamapps/compatdata/1643320");
+        std::fs::create_dir_all(steam_prefix.join("pfx/drive_c")).unwrap();
+        let wine_prefix = root.join("wineprefix");
+        std::fs::create_dir_all(wine_prefix.join("drive_c")).unwrap();
+        let invalid_prefix = root.join("not-a-prefix");
+        std::fs::create_dir_all(&invalid_prefix).unwrap();
+
+        let game = GameInfo {
+            path: game_root.to_string_lossy().into_owned(),
+            platform: Platform::Steam,
+            ..game(Platform::Steam)
+        };
+        let profile = |prefix: &Path| GameProfile {
+            root: game_root.to_string_lossy().into_owned(),
+            exe: exe.to_string_lossy().into_owned(),
+            prefix: prefix.to_string_lossy().into_owned(),
+            ..GameProfile::default()
+        };
+
+        assert!(validate_profile(&profile(&steam_prefix), &game).is_ok(), "Steam compatdata prefix with pfx/drive_c must validate");
+        assert!(validate_profile(&profile(&wine_prefix), &game).is_ok(), "ordinary Wine prefix with drive_c must remain valid");
+        assert!(validate_profile(&profile(&invalid_prefix), &game).is_err(), "a folder without drive_c or pfx/drive_c must be rejected");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn launch_spec_uses_effective_prefix_for_compatdata_and_direct_shapes() {
+        let base = std::env::temp_dir().join(format!("s2mm-launch-prefix-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        std::fs::create_dir_all(compat.join("pfx/drive_c")).unwrap();
+        let direct = base.join("wineprefix");
+        std::fs::create_dir_all(direct.join("drive_c")).unwrap();
+        let umu = Path::new("/usr/bin/umu-run");
+        let overlay = || Some(VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        });
+        for (prefix, effective) in [(&compat, compat.join("pfx")), (&direct, direct.clone())] {
+            let profile = GameProfile {
+                root: "/games/Stalker 2".into(),
+                exe: "/games/Stalker 2/Stalker2.exe".into(),
+                prefix: prefix.to_string_lossy().into_owned(),
+                runner: "/home/player/proton".into(),
+                ..GameProfile::default()
+            };
+            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), overlay()).unwrap();
+            assert_eq!(spec.env["WINEPREFIX"], effective.to_string_lossy(), "WINEPREFIX for {}", prefix.display());
+            let aliases = spec.env["S2MM_VFS_ALIAS"].split('|').collect::<Vec<_>>();
+            let expected = format!("{}/dosdevices/z:/games/Stalker 2", effective.display());
+            assert!(aliases.contains(&expected.as_str()), "missing alias {expected} in {:?}", spec.env["S2MM_VFS_ALIAS"]);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -220,8 +296,8 @@ mod tests {
         };
         let umu = Path::new("/usr/bin/umu-run");
         let plan_overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
-        let plain = launch_spec(umu, &profile, r#"--name "two words""#, plan_overrides.clone(), None).unwrap();
-        let vfs = launch_spec(umu, &profile, r#"--name "two words""#, plan_overrides, Some(VfsPaths {
+        let plain = launch_spec(umu, &profile, Platform::Unknown, r#"--name "two words""#, plan_overrides.clone(), None).unwrap();
+        let vfs = launch_spec(umu, &profile, Platform::Unknown, r#"--name "two words""#, plan_overrides, Some(VfsPaths {
             data: Path::new("/data"),
             upper: Path::new("/data/overwrite"),
             layer: Path::new("/data/merged"),
@@ -235,5 +311,89 @@ mod tests {
         assert!(!plain.env.contains_key("LD_PRELOAD"));
         assert_eq!(vfs.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
+    }
+
+    #[test]
+    fn steam_launch_spec_adds_umu_app_id_context_and_keeps_vfs() {
+        let profile = GameProfile {
+            root: "/games/SteamLibrary/steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl".into(),
+            exe: "/games/SteamLibrary/steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl/Stalker2.exe".into(),
+            prefix: "/games/SteamLibrary/steamapps/compatdata/1643320".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        let spec = launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Steam,
+            Some(Path::new("/home/player/.local/share/Steam")),
+            "--selftest",
+            BTreeMap::new(),
+            Some(VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") }),
+        )
+        .unwrap();
+        assert_eq!(spec.env["GAMEID"], "umu-1643320");
+        assert_eq!(spec.env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], "/home/player/.local/share/Steam");
+        assert_eq!(spec.env["WINEPREFIX"], profile.prefix);
+        assert_eq!(spec.env["PROTONPATH"], profile.runner);
+        assert_eq!(spec.env["PROTON_VERB"], "waitforexitandrun");
+        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
+        assert_eq!(spec.env["S2MM_VFS_ROOT"], profile.root);
+        assert_eq!(spec.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(!spec.env.contains_key("S2MM_VFS_PASSTHROUGH"));
+        assert_eq!(spec.argv, ["/usr/bin/umu-run", profile.exe.as_str(), "--selftest"]);
+        assert!(!spec.argv.iter().any(|arg| arg.contains("steam://") || arg == "xdg-open"));
+        for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {
+            assert!(!spec.env.contains_key(key), "{key} must not be injected");
+        }
+    }
+
+    #[test]
+    fn steam_launch_spec_sets_game_id_without_a_discovered_client_root() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/games/Stalker 2/steamapps/compatdata/1643320".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        let spec = launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Steam,
+            None,
+            "",
+            BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(spec.env["GAMEID"], "umu-1643320");
+        assert!(!spec.env.contains_key("STEAM_COMPAT_CLIENT_INSTALL_PATH"));
+    }
+
+    #[test]
+    fn non_steam_launch_spec_ignores_steam_app_id_context() {
+        let profile = GameProfile {
+            root: "/games/GOG Game".into(),
+            exe: "/games/GOG Game/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        let spec = launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            Some(Path::new("/home/player/.local/share/Steam")),
+            "",
+            BTreeMap::new(),
+            Some(VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") }),
+        )
+        .unwrap();
+        for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {
+            assert!(!spec.env.contains_key(key), "{key} must not be set for non-Steam");
+        }
+        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
     }
 }

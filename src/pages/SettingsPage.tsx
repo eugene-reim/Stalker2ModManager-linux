@@ -89,7 +89,7 @@ export function SettingsPage() {
   if (!state) return null;
   const s = state.settings;
   const game = state.game;
-  const useSteam = s.launchMethod === "steam" || (s.launchMethod === "auto" && (game?.platform ?? s.platform) === "steam");
+  const steamPlatform = (game?.platform ?? s.platform) === "steam";
   const customLibrary = !!s.libraryDir;
 
   const save = async (patch: Partial<Settings>) => {
@@ -224,7 +224,7 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.launch")} id="launch-settings">
-          {!useSteam && (
+          {!steamPlatform && (
             <Row label={t("settings.launch.overlay")} desc={t("settings.launch.overlayHint")}>
               <Toggle checked={s.overlayStaging} label={t("settings.launch.overlay")} onChange={(v) => save({ overlayStaging: v })} />
             </Row>
@@ -237,82 +237,79 @@ export function SettingsPage() {
               onChange={(value) => save({ launchMethod: value as Settings["launchMethod"] })}
               options={[
                 { value: "auto", label: t("common.label.auto") },
-                { value: "steam", label: t("settings.launch.steam") },
                 { value: "proton", label: t("settings.launch.proton") },
               ]}
             />
           </Row>
-          {!useSteam && (
-            <>
-              {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
-              {(
-                [
-                  { field: "exe", label: t("settings.launch.profileExe") },
-                  { field: "prefix", label: t("settings.launch.profilePrefix"), hint: t("settings.launch.profilePrefixHint") },
-                  { field: "runner", label: t("settings.launch.profileRunner"), hint: t("settings.launch.profileRunnerHint") },
-                ] as const
-              ).map(({ field, label, ...info }) => (
-                <Field key={field} label={label} hint={"hint" in info ? info.hint : undefined}>
-                  <div className="flex gap-2">
-                    <Input
-                      aria-label={label}
-                      value={launchProfile[field]}
-                      onChange={(e) => setLaunchProfile({ ...launchProfile, [field]: e.target.value })}
-                      list={field === "runner" ? "proton-runners" : undefined}
-                      className="min-w-0 flex-1 font-mono text-xs"
-                    />
-                    <Button icon={<FolderOpen size={15} />} onClick={() => browseProfilePath(field, label)}>
-                      {t("common.action.select")}
-                    </Button>
-                  </div>
-                </Field>
-              ))}
-              <datalist id="proton-runners">
-                {protonRunners.map((path) => (
-                  <option key={path} value={path} />
-                ))}
-              </datalist>
-              <Button
-                disabled={!game?.valid || Object.values(launchProfile).some((path) => !path.trim())}
-                onClick={async () => {
-                  const { exe, prefix, runner } = launchProfile;
-                  const next = await run(() => api.saveLaunchProfile({ exe: exe.trim(), prefix: prefix.trim(), runner: runner.trim() }));
-                  if (next) setState(next);
-                }}
-              >
-                {t("settings.launch.saveProfile")}
-              </Button>
-              <Row label={t("settings.launch.lutrisGame")} desc={lutrisError ?? t("settings.launch.lutrisHint")}>
-                <Button size="sm" disabled={!game?.valid || lutrisLoading} onClick={loadLutris}>
-                  {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.findLutris")}
-                </Button>
-              </Row>
-              {lutrisGames.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <Select
-                    className="min-w-0 flex-1"
-                    ariaLabel={t("settings.launch.lutrisGame")}
-                    value={lutrisId}
-                    onChange={setLutrisId}
-                    placeholder={t("settings.launch.chooseGame")}
-                    options={lutrisGames.map((entry) => ({
-                      value: String(entry.id),
-                      label: `${entry.name}${entry.runner ? ` (${entry.runner})` : ""}`,
-                    }))}
+          <>
+            {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
+            {(
+              [
+                { field: "exe", label: t("settings.launch.profileExe") },
+                { field: "prefix", label: t("settings.launch.profilePrefix"), hint: t("settings.launch.profilePrefixHint") },
+                { field: "runner", label: t("settings.launch.profileRunner"), hint: t("settings.launch.profileRunnerHint") },
+              ] as const
+            ).map(({ field, label, ...info }) => (
+              <Field key={field} label={label} hint={"hint" in info ? info.hint : undefined}>
+                <div className="flex gap-2">
+                  <Input
+                    aria-label={label}
+                    value={launchProfile[field]}
+                    onChange={(e) => setLaunchProfile({ ...launchProfile, [field]: e.target.value })}
+                    list={field === "runner" ? "proton-runners" : undefined}
+                    className="min-w-0 flex-1 font-mono text-xs"
                   />
-                  <Button
-                    disabled={!lutrisId}
-                    onClick={async () => {
-                      const next = await run(() => api.importLaunchProfile(Number(lutrisId)));
-                      if (next) setState(next);
-                    }}
-                  >
-                    {t(savedProfile?.lutrisId === Number(lutrisId) ? "settings.launch.reimport" : "settings.launch.import")}
+                  <Button icon={<FolderOpen size={15} />} onClick={() => browseProfilePath(field, label)}>
+                    {t("common.action.select")}
                   </Button>
                 </div>
-              )}
-            </>
-          )}
+              </Field>
+            ))}
+            <datalist id="proton-runners">
+              {protonRunners.map((path) => (
+                <option key={path} value={path} />
+              ))}
+            </datalist>
+            <Button
+              disabled={!game?.valid || Object.values(launchProfile).some((path) => !path.trim())}
+              onClick={async () => {
+                const { exe, prefix, runner } = launchProfile;
+                const next = await run(() => api.saveLaunchProfile({ exe: exe.trim(), prefix: prefix.trim(), runner: runner.trim() }));
+                if (next) setState(next);
+              }}
+            >
+              {t("settings.launch.saveProfile")}
+            </Button>
+            <Row label={t("settings.launch.lutrisGame")} desc={lutrisError ?? t("settings.launch.lutrisHint")}>
+              <Button size="sm" disabled={!game?.valid || lutrisLoading} onClick={loadLutris}>
+                {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.findLutris")}
+              </Button>
+            </Row>
+            {lutrisGames.length > 0 && (
+              <div className="flex items-center gap-2">
+                <Select
+                  className="min-w-0 flex-1"
+                  ariaLabel={t("settings.launch.lutrisGame")}
+                  value={lutrisId}
+                  onChange={setLutrisId}
+                  placeholder={t("settings.launch.chooseGame")}
+                  options={lutrisGames.map((entry) => ({
+                    value: String(entry.id),
+                    label: `${entry.name}${entry.runner ? ` (${entry.runner})` : ""}`,
+                  }))}
+                />
+                <Button
+                  disabled={!lutrisId}
+                  onClick={async () => {
+                    const next = await run(() => api.importLaunchProfile(Number(lutrisId)));
+                    if (next) setState(next);
+                  }}
+                >
+                  {t(savedProfile?.lutrisId === Number(lutrisId) ? "settings.launch.reimport" : "settings.launch.import")}
+                </Button>
+              </div>
+            )}
+          </>
           <Field label={t("settings.launch.args")} hint={t("settings.launch.argsHint")}>
             <div className="flex gap-2">
               <Input value={args} onChange={(e) => setArgs(e.target.value)} className="font-mono text-xs" />

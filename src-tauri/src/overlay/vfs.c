@@ -5,9 +5,13 @@
 //
 //     upper (Overwrite)  >  layer (merged mod farm)  >  real game folder
 //
-// Reads are redirected to the winning layer. Writes are copy-up'ed into the
-// Overwrite directory, deletions become whiteouts. The real game folder is
-// never modified, so GOG sees the original volume and DLC stays owned.
+// Reads follow Overwrite > merged mod layer > real game folder. Writes follow
+// MO2/USVFS routing: existing Overwrite files are updated in place, existing
+// mod-layer files are written through to the winning mod source, base-game-only
+// files are copied up into Overwrite so the original stays intact, and new
+// paths are created in Overwrite. Deletions become whiteouts. The real game
+// folder is never modified, so GOG sees the original volume and DLC stays
+// owned.
 //
 // Environment:
 //   S2MM_VFS_ROOT        absolute path of the real game directory
@@ -15,8 +19,6 @@
 //   S2MM_VFS_LAYER       read-only merged mod layer
 //   S2MM_VFS_ALIAS       '|'-separated additional path prefixes for ROOT
 //                        (e.g. <prefix>/dosdevices/c:/GOG Games/STALKER2)
-//   S2MM_VFS_PASSTHROUGH '|'-separated fnmatch patterns that always write to
-//                        the real folder (logs, crash dumps)
 //   S2MM_VFS_LOG         optional debug log file
 //
 // The shim is intentionally self-contained and has no S2MM dependencies.
@@ -26,7 +28,6 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -49,6 +50,8 @@
 
 typedef int (*open_fn)(const char *, int, ...);
 typedef int (*openat_fn)(int, const char *, int, ...);
+typedef FILE *(*fopen_fn)(const char *, const char *);
+typedef FILE *(*freopen_fn)(const char *, const char *, FILE *);
 typedef int (*stat_fn)(const char *, struct stat *);
 typedef int (*fstatat_fn)(int, const char *, struct stat *, int);
 typedef int (*access_fn)(const char *, int);
@@ -89,6 +92,8 @@ typedef ssize_t (*getdents_fn)(int, void *, size_t);
 
 static open_fn r_open;
 static openat_fn r_openat;
+static fopen_fn r_fopen;
+static freopen_fn r_freopen;
 static stat_fn r_stat, r_lstat;
 static fstatat_fn r_fstatat;
 static access_fn r_access;
@@ -138,8 +143,6 @@ static char g_layer[PMAX];
 static char g_whiteout[PMAX];
 static char g_aliases[8][PMAX];
 static int g_alias_count;
-static char g_pass[16][256];
-static int g_pass_count;
 static int g_log_fd = -1;
 static pthread_mutex_t g_wo_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -155,6 +158,8 @@ static void load_syms(void) {
 #define LOAD(name, type) *(void **)(&r_##name) = dlsym(RTLD_NEXT, #name)
     LOAD(open, open_fn);
     LOAD(openat, openat_fn);
+    LOAD(fopen, fopen_fn);
+    LOAD(freopen, freopen_fn);
     LOAD(stat, stat_fn);
     LOAD(lstat, stat_fn);
     LOAD(fstatat, fstatat_fn);
@@ -215,20 +220,6 @@ static void read_alias_list(const char *key, char out[][PMAX], int *count, int m
     }
 }
 
-static void read_pass_list(void) {
-    const char *v = getenv("S2MM_VFS_PASSTHROUGH");
-    if (!v) return;
-    char tmp[4096];
-    snprintf(tmp, sizeof tmp, "%s", v);
-    char *save = NULL;
-    for (char *part = strtok_r(tmp, "|", &save); part && g_pass_count < 16;
-         part = strtok_r(NULL, "|", &save)) {
-        if (!*part) continue;
-        snprintf(g_pass[g_pass_count], sizeof g_pass[0], "%s", part);
-        g_pass_count++;
-    }
-}
-
 static void add_whiteout_node(const char *rel);
 
 static void scan_whiteouts(void) {
@@ -283,7 +274,6 @@ static void init_once(void) {
     strip_slash(g_layer);
     snprintf(g_whiteout, sizeof g_whiteout, "%s/.s2mm-whiteout", g_upper);
     read_alias_list("S2MM_VFS_ALIAS", g_aliases, &g_alias_count, 8);
-    read_pass_list();
     g_enabled = 1;
     scan_whiteouts();
 }
@@ -389,6 +379,39 @@ static int build_abs(int dirfd, const char *path, char *out) {
     return len >= 0 && len < PMAX ? 0 : -1;
 }
 
+// Wine can address the game through a drive mapping (for example Proton's
+// S: Steam library drive) that was created after S2MM_VFS_ALIAS was built.
+// Resolve the `.../dosdevices/<letter>:` prefix so new paths still match.
+static int resolve_drive_alias(const char *norm, char *out) {
+    const char *p = norm;
+    while ((p = strstr(p, "/dosdevices/")) != NULL) {
+        const char *drive = p + strlen("/dosdevices/");
+        int letter = (drive[0] >= 'a' && drive[0] <= 'z') ||
+                     (drive[0] >= 'A' && drive[0] <= 'Z');
+        if (letter && drive[1] == ':') {
+            size_t link_len = (size_t)(drive - norm) + 2;
+            if (link_len < PMAX) {
+                char link[PMAX];
+                memcpy(link, norm, link_len);
+                link[link_len] = 0;
+                char target[PMAX];
+                if (r_realpath && r_realpath(link, target)) {
+                    const char *rest = norm + link_len;
+                    if (!strcmp(target, "/"))
+                        snprintf(out, PMAX, "%s", *rest ? rest : "/");
+                    else if (!*rest)
+                        snprintf(out, PMAX, "%s", target);
+                    else
+                        snprintf(out, PMAX, "%s/%s", target, rest[0] == '/' ? rest + 1 : rest);
+                    return 1;
+                }
+            }
+        }
+        p += strlen("/dosdevices/");
+    }
+    return 0;
+}
+
 // Returns 1 for a path inside the virtual root. `rel` points into `norm`.
 static int virtual_rel(const char *path, char *norm, const char **rel) {
     ensure_init();
@@ -413,6 +436,24 @@ static int virtual_rel(const char *path, char *norm, const char **rel) {
         if (match_prefix(norm, g_aliases[i], rel)) {
             vlog("A %s -> %s\n", candidate, *rel);
             return 1;
+        }
+    }
+    char resolved[PMAX];
+    if (resolve_drive_alias(norm, resolved)) {
+        snprintf(norm, PMAX, "%s", resolved);
+        if (match_prefix(norm, g_root, rel)) {
+            vlog("D %s -> %s\n", candidate, *rel);
+            return 1;
+        }
+        if (*g_physical_root && match_prefix(norm, g_physical_root, rel)) {
+            vlog("D %s -> %s\n", candidate, *rel);
+            return 1;
+        }
+        for (int i = 0; i < g_alias_count; i++) {
+            if (match_prefix(norm, g_aliases[i], rel)) {
+                vlog("D %s -> %s\n", candidate, *rel);
+                return 1;
+            }
         }
     }
     return 0;
@@ -561,21 +602,6 @@ static void drop_whiteout(const char *rel) {
     pthread_mutex_unlock(&g_wo_lock);
 }
 
-static int passthrough(const char *rel) {
-    if (!g_pass_count) return 0;
-    const char *base = strrchr(rel, '/');
-    base = base ? base + 1 : rel;
-    for (int i = 0; i < g_pass_count; i++) {
-        const char *pat = g_pass[i];
-        if (strchr(pat, '/')) {
-            if (fnmatch(pat, rel, FNM_PATHNAME) == 0) return 1;
-        } else if (fnmatch(pat, base, 0) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static int lstat_or_zero(const char *path, struct stat *st) {
     if (r_lstat(path, st) == 0) return 1;
     memset(st, 0, sizeof *st);
@@ -699,18 +725,13 @@ static int mkdir_one(const char *rel) {
     return r_mkdir(path, 0755);
 }
 
-// Resolves a virtual path for writing; copies up existing content.
+// Resolves a virtual path for writing; copies up base-game files.
 // `create` is nonzero for O_CREAT/mkdir-like operations.
 static int resolve_write(const char *rel, char *out, int create) {
     char up[PMAX], lay[PMAX], base[PMAX];
     join_path(up, g_upper, rel);
     join_path(lay, g_layer, rel);
     join_path(base, g_root, rel);
-
-    if (passthrough(rel)) {
-        snprintf(out, PMAX, "%s", base);
-        return 0;
-    }
 
     int gone = whiteouted(rel);
     struct stat st;
@@ -719,12 +740,18 @@ static int resolve_write(const char *rel, char *out, int create) {
         return 0;
     }
     if (!gone && lstat_or_zero(lay, &st)) {
+        if (S_ISREG(st.st_mode)) {
+            // Existing active mod file: write the winning mod source in place.
+            // The merged layer hard-links the mod source, so no Overwrite copy
+            // is created and every layer sees the same inode.
+            snprintf(out, PMAX, "%s", lay);
+            return 0;
+        }
         if (S_ISDIR(st.st_mode)) {
             mkdir_one(rel);
         } else {
             copy_file(lay, up);
         }
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
@@ -734,18 +761,25 @@ static int resolve_write(const char *rel, char *out, int create) {
         } else {
             copy_file(base, up);
         }
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
     if (create) {
         mkdirs_for(up);
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
     snprintf(out, PMAX, "%s", up);
     return 0;
+}
+
+// Clears a whiteout only after the caller successfully created/modified the
+// corresponding Overwrite path, so a failed open never resurrects a deletion.
+static void clear_upper_whiteout(const char *resolved) {
+    size_t n = strlen(g_upper);
+    if (strncmp(resolved, g_upper, n) != 0 || resolved[n] != '/') return;
+    const char *rel = resolved + n + 1;
+    if (*rel) drop_whiteout(rel);
 }
 
 static int exists_any(const char *rel) {
@@ -759,6 +793,20 @@ static int exists_any(const char *rel) {
     join_path(p, g_root, rel);
     if (r_lstat(p, &st) == 0) return 1;
     return 0;
+}
+
+// Exclusive-create guard shared by open/openat and stdio x modes. Runs before
+// resolve_write so a failed exclusive create cannot copy up, create parents,
+// modify a mod source or clear whiteouts.
+static int reject_existing_exclusive(const char *path) {
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return 0;
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    if (!exists_any(relbuf)) return 0;
+    errno = EEXIST;
+    return 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -941,22 +989,15 @@ int open(const char *path, int flags, ...) {
     }
     ensure_init();
     if (!g_enabled) return r_open(path, flags, mode);
+    int write = is_write_flags(flags);
+    int create = (flags & O_CREAT) != 0;
+    if (create && (flags & O_EXCL) && reject_existing_exclusive(path)) return -1;
     char resolved[PMAX];
-    if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
-    if ((flags & O_CREAT) && (flags & O_EXCL)) {
-        char norm[PMAX];
-        const char *rel = NULL;
-        if (virtual_rel(path, norm, &rel)) {
-            char relbuf[PMAX];
-            snprintf(relbuf, sizeof relbuf, "%s", rel);
-            if (exists_any(relbuf)) {
-                errno = EEXIST;
-                return -1;
-            }
-        }
-    }
+    if (resolve_call_path(path, resolved, write, create) != 0) return -1;
     vlog("open %s -> %s (%d)\n", path, resolved, flags);
-    return r_open(resolved, flags, mode);
+    int fd = r_open(resolved, flags, mode);
+    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    return fd;
 }
 
 int open64(const char *path, int flags, ...) {
@@ -970,6 +1011,55 @@ int open64(const char *path, int flags, ...) {
     return open(path, flags, mode);
 }
 
+static int mode_is_write(const char *mode) {
+    if (!mode || !*mode) return 0;
+    return mode[0] == 'w' || mode[0] == 'a' || strchr(mode, '+') != NULL;
+}
+
+static int mode_creates(const char *mode) {
+    return mode && (mode[0] == 'w' || mode[0] == 'a');
+}
+
+FILE *fopen(const char *path, const char *mode) {
+    ensure_init();
+    if (!g_enabled || !r_fopen) return r_fopen(path, mode);
+    int write = mode_is_write(mode);
+    int create = mode_creates(mode);
+    if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
+    vlog("fopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
+    FILE *file = r_fopen(resolved, mode);
+    if (file && write) clear_upper_whiteout(resolved);
+    return file;
+}
+
+FILE *fopen64(const char *path, const char *mode) { return fopen(path, mode); }
+
+FILE *freopen(const char *path, const char *mode, FILE *stream) {
+    ensure_init();
+    if (!g_enabled || !r_freopen || !path) return r_freopen(path, mode, stream);
+    int write = mode_is_write(mode);
+    int create = mode_creates(mode);
+    if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
+    vlog("freopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
+    FILE *file = r_freopen(resolved, mode, stream);
+    if (file && write) clear_upper_whiteout(resolved);
+    return file;
+}
+
+FILE *freopen64(const char *path, const char *mode, FILE *stream) {
+    return freopen(path, mode, stream);
+}
+
+int creat(const char *path, mode_t mode) {
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+
+int creat64(const char *path, mode_t mode) { return creat(path, mode); }
+
 int openat(int dirfd, const char *path, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) {
@@ -980,24 +1070,35 @@ int openat(int dirfd, const char *path, int flags, ...) {
     }
     ensure_init();
     if (!g_enabled || !path) return r_openat(dirfd, path, flags, mode);
+    int write = is_write_flags(flags);
+    int create = (flags & O_CREAT) != 0;
+    int exclusive = create && (flags & O_EXCL) != 0;
     if (path[0] == '/') {
+        if (exclusive && reject_existing_exclusive(path)) return -1;
         char resolved[PMAX];
-        if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
-        return r_openat(AT_FDCWD, resolved, flags, mode);
+        if (resolve_call_path(path, resolved, write, create) != 0) return -1;
+        vlog("openat %s -> %s (%d)\n", path, resolved, flags);
+        int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+        if (fd >= 0 && write) clear_upper_whiteout(resolved);
+        return fd;
     }
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_openat(dirfd, path, flags, mode);
+    if (exclusive && reject_existing_exclusive(abs)) return -1;
     char norm[PMAX];
     const char *rel = NULL;
     if (!virtual_rel(abs, norm, &rel)) return r_openat(dirfd, path, flags, mode);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
-    if (is_write_flags(flags))
-        resolve_write(relbuf, resolved, (flags & O_CREAT) != 0);
+    if (write)
+        resolve_write(relbuf, resolved, create);
     else
         resolve_read(relbuf, resolved);
-    return r_openat(AT_FDCWD, resolved, flags, mode);
+    vlog("openat %s -> %s (%d)\n", path, resolved, flags);
+    int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    return fd;
 }
 
 int openat64(int dirfd, const char *path, int flags, ...) {
@@ -1203,11 +1304,6 @@ int mkdir(const char *path, mode_t mode) {
     if (!virtual_rel(path, norm, &rel)) return r_mkdir(path, mode);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
-    if (passthrough(relbuf)) {
-        char base[PMAX];
-        join_path(base, g_root, relbuf);
-        return r_mkdir(base, mode);
-    }
     if (exists_any(relbuf)) {
         errno = EEXIST;
         return -1;
@@ -1215,8 +1311,9 @@ int mkdir(const char *path, mode_t mode) {
     char up[PMAX];
     join_path(up, g_upper, relbuf);
     mkdirs_for(up);
-    drop_whiteout(relbuf);
-    return r_mkdir(up, mode);
+    int rc = r_mkdir(up, mode);
+    if (rc == 0) clear_upper_whiteout(up);
+    return rc;
 }
 
 int mkdirat(int dirfd, const char *path, mode_t mode) {
@@ -1230,12 +1327,19 @@ int mkdirat(int dirfd, const char *path, mode_t mode) {
     return mkdir(abs, mode);
 }
 
+static int path_under(const char *path, const char *prefix) {
+    size_t n = strlen(prefix);
+    if (strncmp(path, prefix, n) != 0) return 0;
+    return path[n] == '/' || path[n] == 0;
+}
+
+static int same_file(const char *a, const char *b) {
+    struct stat sa, sb;
+    if (r_stat(a, &sa) != 0 || r_stat(b, &sb) != 0) return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static int unlink_common(const char *rel, int is_dir) {
-    if (passthrough(rel)) {
-        char base[PMAX];
-        join_path(base, g_root, rel);
-        return is_dir ? r_rmdir(base) : r_unlink(base);
-    }
     char up[PMAX];
     join_path(up, g_upper, rel);
     struct stat st;
@@ -1291,21 +1395,26 @@ int rmdir(const char *path) {
 
 static int rename_internal(const char *src, const char *dst) {
     // src/dst are virtual relative paths.
-    if (passthrough(src) && passthrough(dst)) {
-        char a[PMAX], b[PMAX];
-        join_path(a, g_root, src);
-        join_path(b, g_root, dst);
-        return r_rename(a, b);
-    }
     char up_dst[PMAX];
     resolve_write(dst, up_dst, 1);
     char up_src[PMAX];
     join_path(up_src, g_upper, src);
     struct stat st;
     if (r_lstat(up_src, &st) == 0) {
-        drop_whiteout(dst);
-        int rc = r_rename(up_src, up_dst);
-        if (rc == 0 && exists_any(src)) add_whiteout(src);
+        if (same_file(up_src, up_dst)) return 0;
+        int rc;
+        if (path_under(up_dst, g_layer)) {
+            // Destination is an active mod file: replace its contents in place
+            // so the winning mod source inode is updated.
+            rc = copy_file(up_src, up_dst);
+            if (rc == 0 && r_unlink(up_src) != 0) rc = -1;
+        } else {
+            rc = r_rename(up_src, up_dst);
+        }
+        if (rc == 0) {
+            clear_upper_whiteout(up_dst);
+            if (exists_any(src)) add_whiteout(src);
+        }
         return rc;
     }
     char resolved[PMAX];
@@ -1329,11 +1438,14 @@ static int rename_internal(const char *src, const char *dst) {
             }
             r_closedir(d);
         }
+        clear_upper_whiteout(up_dst);
         add_whiteout(src);
         return 0;
     }
+    if (same_file(resolved, up_dst)) return 0;
     mkdirs_for(up_dst);
     if (copy_file(resolved, up_dst) != 0) return -1;
+    clear_upper_whiteout(up_dst);
     add_whiteout(src);
     return 0;
 }
@@ -1386,12 +1498,19 @@ int link(const char *src, const char *dst) {
     char a[PMAX], b[PMAX];
     snprintf(a, sizeof a, "%s", r1);
     snprintf(b, sizeof b, "%s", r2);
-    char src_up[PMAX], dst_up[PMAX];
-    resolve_write(a, src_up, 1);
+    char src_path[PMAX], dst_up[PMAX];
+    resolve_write(a, src_path, 0);
+    if (!path_under(src_path, g_upper)) {
+        char copy[PMAX];
+        join_path(copy, g_upper, a);
+        if (copy_file(src_path, copy) != 0) return -1;
+        snprintf(src_path, sizeof src_path, "%s", copy);
+    }
     join_path(dst_up, g_upper, b);
     mkdirs_for(dst_up);
-    drop_whiteout(b);
-    return r_link(src_up, dst_up);
+    int rc = r_link(src_path, dst_up);
+    if (rc == 0) clear_upper_whiteout(dst_up);
+    return rc;
 }
 
 int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) {
@@ -1414,8 +1533,9 @@ int symlink(const char *target, const char *path) {
     char up[PMAX];
     join_path(up, g_upper, relbuf);
     mkdirs_for(up);
-    drop_whiteout(relbuf);
-    return r_symlink(target, up);
+    int rc = r_symlink(target, up);
+    if (rc == 0) clear_upper_whiteout(up);
+    return rc;
 }
 
 int symlinkat(const char *target, int dirfd, const char *path) {
@@ -1511,7 +1631,7 @@ int truncate(const char *path, off_t len) {
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char out[PMAX];
-    resolve_write(relbuf, out, 1);
+    resolve_write(relbuf, out, 0);
     return r_truncate(out, len);
 }
 

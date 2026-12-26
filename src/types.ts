@@ -1,5 +1,5 @@
 export type Platform = "steam" | "gamePass" | "gog" | "epic" | "unknown";
-export type LaunchMethod = "auto" | "steam" | "proton";
+export type LaunchMethod = "auto" | "proton";
 export type TargetKind = "pak" | "zoneKit" | "ue4ss" | "binary" | "asi" | "gameFile";
 export type GroupKind = "exactlyOne" | "atMostOne" | "atLeastOne" | "any" | "all";
 

@@ -14,6 +14,7 @@ pub const STEAM_APP_ID: &str = "1643320";
 pub const STEAM_DIR: &str = "S.T.A.L.K.E.R. 2 Heart of Chornobyl";
 pub const NEXUS_DOMAIN: &str = "stalker2heartofchornobyl";
 pub const SHIPPING_EXES: [&str; 2] = ["Stalker2-Win64-Shipping.exe", "Stalker2-WinGDK-Shipping.exe"];
+const STEAM_ROOT_PATHS: [&str; 4] = [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"];
 
 /// Proxy DLL names that can carry an ASI loader. dwmapi.dll is deliberately
 /// absent: it is UE4SS, not an ASI loader.
@@ -116,8 +117,8 @@ pub fn inspect(root: &Path, settings: &Settings) -> GameInfo {
     };
     if let Ok(mut location) = GAME_LOCATION.write() {
         let prefix = settings.game_profile.as_ref()
-            .filter(|profile| !crate::launcher::uses_steam(settings.launch_method, platform) && Path::new(&profile.root) == root)
-            .map(|profile| PathBuf::from(&profile.prefix));
+            .filter(|profile| Path::new(&profile.root) == root)
+            .map(|profile| effective_prefix(Path::new(&profile.prefix)));
         *location = Some(GameLocation { root: root.to_path_buf(), prefix });
     }
     let bin_name = if root.join("Stalker2/Binaries/WinGDK").is_dir() && !root.join("Stalker2/Binaries/Win64").is_dir() {
@@ -160,6 +161,20 @@ struct GameLocation {
 
 static GAME_LOCATION: std::sync::RwLock<Option<GameLocation>> = std::sync::RwLock::new(None);
 
+/// Effective Wine prefix root for a saved launch profile.
+///
+/// Accepts a direct Wine prefix containing `drive_c` and a Steam compatdata
+/// folder containing `pfx/drive_c`; the latter resolves to `<prefix>/pfx`.
+pub fn effective_prefix(prefix: &Path) -> PathBuf {
+    if prefix.join("drive_c").is_dir() {
+        prefix.to_path_buf()
+    } else if prefix.join("pfx/drive_c").is_dir() {
+        prefix.join("pfx")
+    } else {
+        prefix.to_path_buf()
+    }
+}
+
 /// The game's `%LOCALAPPDATA%` inside a Wine prefix (Lutris/Bottles/Heroic) or the
 /// Steam Proton prefix
 /// (`steamapps/compatdata/1643320/pfx/drive_c/users/steamuser/AppData/Local`).
@@ -193,6 +208,7 @@ fn wine_local_appdata(root: &Path) -> Option<PathBuf> {
 }
 
 fn appdata_in_prefix(prefix: &Path) -> Option<PathBuf> {
+    let prefix = effective_prefix(prefix);
     let users = prefix.join("drive_c/users");
     let preferred = users.join("steamuser/AppData/Local");
     if preferred.is_dir() {
@@ -219,9 +235,13 @@ pub fn config_dir(platform: Platform, settings: &Settings) -> Option<PathBuf> {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static LOCATION_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn config_location_follows_platform_even_before_folder_exists() {
+        let _guard = LOCATION_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let mut settings = Settings::default();
         if local_appdata().is_some() {
             assert!(config_dir(Platform::Steam, &settings).unwrap().ends_with("Stalker2/Saved/Config/Windows"));
@@ -242,6 +262,50 @@ mod config_tests {
         std::fs::create_dir_all(root.join("Stalker2/Content/Paks")).unwrap();
         assert_eq!(wine_local_appdata(&root), Some(local));
         std::fs::remove_dir_all(&prefix).unwrap();
+    }
+
+    #[test]
+    fn compatible_prefix_shapes_resolve_local_appdata_and_config_dir() {
+        let _guard = LOCATION_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let base = std::env::temp_dir().join(format!("s2mm-prefix-shapes-{}", uuid::Uuid::new_v4()));
+        let compat_root = base.join("steamapps/compatdata/1643320");
+        let compat_local = compat_root.join("pfx/drive_c/users/steamuser/AppData/Local");
+        let compat_game = base.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(&compat_local).unwrap();
+        std::fs::create_dir_all(compat_game.join("Stalker2/Content/Paks")).unwrap();
+        let previous = GAME_LOCATION.read().unwrap().as_ref().map(|location| GameLocation {
+            root: location.root.clone(),
+            prefix: location.prefix.clone(),
+        });
+        let mut settings = Settings::default();
+        settings.game_profile = Some(crate::model::GameProfile {
+            root: compat_game.to_string_lossy().into_owned(),
+            prefix: compat_root.to_string_lossy().into_owned(),
+            ..crate::model::GameProfile::default()
+        });
+        let info = inspect(&compat_game, &settings);
+        let compat_config = compat_local.join("Stalker2/Saved/Config/Windows");
+        assert_eq!(local_appdata(), Some(compat_local.clone()));
+        assert_eq!(config_dir(Platform::Steam, &settings), Some(compat_config.clone()));
+        assert_eq!(info.config_dir.as_deref(), Some(compat_config.to_string_lossy().as_ref()));
+
+        let direct_prefix = base.join("wineprefix");
+        let direct_local = direct_prefix.join("drive_c/users/steamuser/AppData/Local");
+        let direct_game = base.join("gog/Stalker2");
+        std::fs::create_dir_all(&direct_local).unwrap();
+        std::fs::create_dir_all(direct_game.join("Stalker2/Content/Paks")).unwrap();
+        settings.game_profile = Some(crate::model::GameProfile {
+            root: direct_game.to_string_lossy().into_owned(),
+            prefix: direct_prefix.to_string_lossy().into_owned(),
+            ..crate::model::GameProfile::default()
+        });
+        inspect(&direct_game, &settings);
+        let direct_config = direct_local.join("Stalker2/Saved/Config/Windows");
+        assert_eq!(local_appdata(), Some(direct_local.clone()));
+        assert_eq!(config_dir(Platform::Gog, &settings), Some(direct_config));
+
+        *GAME_LOCATION.write().unwrap() = previous;
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
 
@@ -296,7 +360,7 @@ pub fn detect_installs() -> Vec<DetectedInstall> {
 pub(crate) fn steam_libraries() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for rel in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/data/Steam", ".steam/root"] {
+        for rel in STEAM_ROOT_PATHS {
             roots.push(home.join(rel));
         }
     }
@@ -310,6 +374,45 @@ pub(crate) fn steam_libraries() -> Vec<PathBuf> {
     libs.sort();
     libs.dedup();
     libs
+}
+
+/// Steam client installation root under `home`, identified by its own
+/// `steamapps/libraryfolders.vdf`. Library folders listed in that file are not
+/// client roots.
+pub(crate) fn steam_client_root_in(home: &Path) -> Option<PathBuf> {
+    STEAM_ROOT_PATHS.iter().map(|rel| home.join(rel)).find(|root| root.join("steamapps/libraryfolders.vdf").is_file())
+}
+
+/// Steam client installation root for the current user, if discoverable.
+pub(crate) fn steam_client_root() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    steam_client_root_in(&home)
+}
+
+#[cfg(test)]
+mod steam_client_tests {
+    use super::*;
+
+    #[test]
+    fn detects_only_a_steam_client_root_with_libraryfolders_vdf() {
+        let home = std::env::temp_dir().join(format!("s2mm-steam-home-{}", uuid::Uuid::new_v4()));
+        let client = home.join(".local/share/Steam");
+        std::fs::create_dir_all(client.join("steamapps")).unwrap();
+        std::fs::write(client.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        let library = home.join("Games/SteamLibrary");
+        std::fs::create_dir_all(library.join("steamapps")).unwrap();
+        std::fs::write(library.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        assert_eq!(steam_client_root_in(&home), Some(client));
+
+        let incomplete = std::env::temp_dir().join(format!("s2mm-steam-incomplete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(incomplete.join(".steam/steam/steamapps")).unwrap();
+        let unrelated = incomplete.join("Games/SteamLibrary");
+        std::fs::create_dir_all(unrelated.join("steamapps")).unwrap();
+        std::fs::write(unrelated.join("steamapps/libraryfolders.vdf"), "\"libraryfolders\"\n{}\n").unwrap();
+        assert_eq!(steam_client_root_in(&incomplete), None);
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::remove_dir_all(&incomplete).unwrap();
+    }
 }
 
 /// PIDs of the game's shipping executables. Empty when the game is not running.

@@ -1,12 +1,13 @@
 //! End-to-end checks for the LD_PRELOAD VFS shim.
 //!
-//! The test runs a real `/bin/sh` with the embedded shim preloaded and checks
-//! the MO2 semantics: union reads, copy-up on write, whiteouts on delete and
-//! passthrough for log files.
+//! The test runs real host processes with the embedded shim preloaded and
+//! checks MO2/USVFS write routing: Overwrite > active mod layer > real game
+//! folder, with the real game folder never modified.
 
+use stalker2mm_lib::overlay::{build_layers, LayerFile, LayerSpec};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("s2mm-vfs-it-{name}-{}", std::process::id()));
@@ -25,53 +26,168 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+fn tree(root: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
+        entries.sort();
+        for path in entries {
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let is_dir = path.is_dir();
+            out.push(format!("{rel}{}", if is_dir { "/" } else { "" }));
+            if is_dir {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn shim(dir: &Path) -> PathBuf {
+    let shim = dir.join("vfs.so");
+    fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
+    shim
+}
+
+fn run_sh(
+    script: &str,
+    dir: &Path,
+    game: &Path,
+    upper: &Path,
+    layer: &Path,
+    extra_env: &[(&str, &str)],
+) -> Output {
+    let shim = dir.join("vfs.so");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(game)
+        .arg(upper)
+        .arg(layer)
+        .env("LD_PRELOAD", &shim)
+        .env("S2MM_VFS_ROOT", game)
+        .env("S2MM_VFS_UPPER", upper)
+        .env("S2MM_VFS_LAYER", layer);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.output().expect("run sh with the VFS shim")
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
+    let source_path = dir.join(format!("{name}.c"));
+    let helper = dir.join(name);
+    write(&source_path, source);
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the VFS probe");
+    let build = Command::new(compiler)
+        .arg("-o")
+        .arg(&helper)
+        .arg(&source_path)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile C probe {name}: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    helper
+}
+
 #[test]
 fn relative_enumeration_with_symlinked_root_includes_overlay() {
     let dir = temp("symlink");
     let root = dir.join("root");
     let link = dir.join("game-link");
     let layer = dir.join("layer");
+    let upper = dir.join("upper");
     std::os::unix::fs::symlink(&root, &link).unwrap();
     write(&root.join("dir/real.txt"), "real");
     write(&layer.join("dir/mod.txt"), "mod");
-    let shim = dir.join("vfs.so");
-    fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
+    shim(&dir);
     let output = Command::new("/bin/sh")
-        .args(["-c", r#"
+        .args([
+            "-c",
+            r#"
 set -eu
 [ "$(ls "$1/dir" | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
 [ "$(ls "$2/dir" | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
 cd "$1/dir"
 [ "$(ls . | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
 [ "$(cat mod.txt)" = "mod" ]
-"#, "sh"])
+echo relative-mod > mod.txt
+[ "$(cat "$3/dir/mod.txt")" = relative-mod ]
+if [ -e "$4/dir/mod.txt" ]; then exit 1; fi
+echo relative-new > new-rel.txt
+[ -f "$4/dir/new-rel.txt" ]
+"#,
+            "sh",
+        ])
         .arg(&link)
         .arg(&root)
-        .env("LD_PRELOAD", &shim)
+        .arg(&layer)
+        .arg(&upper)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
         .env("S2MM_VFS_ROOT", &link)
-        .env("S2MM_VFS_UPPER", dir.join("upper"))
+        .env("S2MM_VFS_UPPER", &upper)
         .env("S2MM_VFS_LAYER", &layer)
-        .output().unwrap();
-    assert!(output.status.success(), "relative symlink listing failed: {}", String::from_utf8_lossy(&output.stderr));
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(root.join("dir/real.txt")).unwrap(),
+        "real"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("dir/mod.txt")).unwrap(),
+        "relative-mod\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("dir/new-rel.txt")).unwrap(),
+        "relative-new\n"
+    );
+    assert!(!root.join("dir/new-rel.txt").exists());
 }
 
 #[test]
-fn union_copy_up_whiteout_and_passthrough() {
-    let dir = temp("basic");
+fn write_routing_uses_overwrite_mod_source_and_protected_game_files() {
+    let dir = temp("routing");
     let root = dir.join("root");
     let layer = dir.join("layer");
     let upper = dir.join("upper");
+    let mod_src = dir.join("mods/m/files");
 
     write(&root.join("real.txt"), "real");
     write(&root.join("dir/real.txt"), "real-dir");
     write(&root.join("dir/real2.txt"), "real2");
-    write(&layer.join("real.txt"), "mod-real");
+    write(&root.join("base-only.txt"), "base-only");
+    write(&mod_src.join("real.txt"), "mod-real");
+    write(&mod_src.join("rename-target.txt"), "rename-target");
+    fs::create_dir_all(&layer).unwrap();
+    fs::hard_link(&mod_src.join("real.txt"), &layer.join("real.txt")).unwrap();
+    fs::hard_link(
+        &mod_src.join("rename-target.txt"),
+        &layer.join("rename-target.txt"),
+    )
+    .unwrap();
     write(&layer.join("mod-only.txt"), "mod-only");
     write(&layer.join("dir/mod-dir.txt"), "mod-dir");
     write(&layer.join("newdir/x.txt"), "mod-newdir");
-
-    let shim = dir.join("vfs.so");
-    fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
+    shim(&dir);
 
     let script = r#"
 set -eu
@@ -81,65 +197,546 @@ R="$1"; U="$2"; L="$3"
 [ "$(cat "$R/dir/real.txt")" = "real-dir" ]
 [ "$(cat "$R/dir/mod-dir.txt")" = "mod-dir" ]
 [ "$(cat "$R/newdir/x.txt")" = "mod-newdir" ]
-[ "$(ls "$R" | sort | tr '\n' ' ')" = "dir mod-only.txt newdir real.txt " ]
 
-# Wine changes into the real directory before enumerating it with opendir(".").
-(
-    cd "$R/dir"
-    [ "$(ls . | LC_ALL=C sort | tr '\n' ' ')" = "mod-dir.txt real.txt real2.txt " ] ||
-        { echo "relative directory listing did not include both layers" >&2; exit 1; }
-    [ -f mod-dir.txt ]
-    [ "$(cat mod-dir.txt)" = "mod-dir" ]
-)
-
+# Existing active mod file: modify the winning mod source in place, no Overwrite.
 echo changed > "$R/real.txt"
-[ "$(cat "$R/real.txt")" = "changed" ]
-[ "$(cat "$L/real.txt")" = "mod-real" ]
-[ "$(cat "$U/real.txt")" = "changed" ]
+[ "$(cat "$R/real.txt")" = changed ]
+[ "$(cat "$L/real.txt")" = changed ]
+if [ -e "$U/real.txt" ]; then exit 1; fi
 
+# Rename over an active mod file updates the winning mod source in place.
+echo renamed > "$R/rename-src.txt"
+mv -f "$R/rename-src.txt" "$R/rename-target.txt"
+[ "$(cat "$L/rename-target.txt")" = renamed ]
+[ "$(cat "$R/rename-target.txt")" = renamed ]
+if [ -e "$U/rename-target.txt" ]; then exit 1; fi
+if [ -e "$R/rename-src.txt" ]; then exit 1; fi
+
+# Existing base-game-only file: copy-up, never modify the original.
+echo base-copy > "$R/base-only.txt"
+[ -f "$U/base-only.txt" ]
+echo base-copy-2 > "$R/base-only.txt"
+[ "$(cat "$U/base-only.txt")" = base-copy-2 ]
+[ "$(cat "$R/base-only.txt")" = base-copy-2 ]
+
+# Nested base-game-only file and metadata copy-up.
+echo base-dir > "$R/dir/real.txt"
+[ -f "$U/dir/real.txt" ]
+chmod 600 "$R/dir/real2.txt"
+[ "$(stat -c '%a' "$R/dir/real2.txt")" = 600 ]
+
+# Existing Overwrite file update.
+echo first > "$R/over.txt"
+echo second > "$R/over.txt"
+[ "$(cat "$U/over.txt")" = second ]
+
+# Relative write to an active mod file.
+cd "$R/dir"
+echo mod-dir-changed > mod-dir.txt
+[ "$(cat "$L/dir/mod-dir.txt")" = mod-dir-changed ]
+if [ -e "$U/dir/mod-dir.txt" ]; then exit 1; fi
+cd "$R"
+
+# Delete-then-recreate an active mod file: whiteout, then a new Overwrite object.
 rm "$R/mod-only.txt"
 if cat "$R/mod-only.txt" >/dev/null 2>&1; then exit 1; fi
 [ -f "$U/.s2mm-whiteout/mod-only.txt" ]
-[ -f "$L/mod-only.txt" ]
+[ "$(cat "$L/mod-only.txt")" = mod-only ]
+echo recreated > "$R/mod-only.txt"
+[ "$(cat "$R/mod-only.txt")" = recreated ]
+[ -f "$U/mod-only.txt" ]
+if [ -e "$U/.s2mm-whiteout/mod-only.txt" ]; then exit 1; fi
+[ "$(cat "$L/mod-only.txt")" = mod-only ]
 
-echo new > "$R/new.txt"
-[ -f "$U/new.txt" ]
-
-chmod 600 "$R/dir/real2.txt"
-[ "$(stat -c '%a' "$R/dir/real2.txt")" = "600" ]
-
-echo game-log > "$R/game.log"
-[ -f "$R/game.log" ]
-if [ -e "$U/game.log" ]; then exit 1; fi
+# New nested shader cache, log and dump files always land in Overwrite.
+echo cache-write > "$R/Stalker2/Binaries/Win64/vkd3d-proton.cache.write"
+[ -f "$U/Stalker2/Binaries/Win64/vkd3d-proton.cache.write" ]
+echo game-log > "$R/Stalker2/Saved/Logs/Stalker2.log"
+[ -f "$U/Stalker2/Saved/Logs/Stalker2.log" ]
+echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
+[ -f "$U/Stalker2/Saved/Crashes/crash.dmp" ]
 "#;
 
+    // A stale legacy passthrough variable must not reopen the log/dump bypass.
+    let output = run_sh(
+        script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_PASSTHROUGH", "*.log|*.dmp")],
+    );
+    assert_success(&output);
+
+    assert_eq!(fs::read_to_string(root.join("real.txt")).unwrap(), "real");
+    assert_eq!(
+        fs::read_to_string(root.join("base-only.txt")).unwrap(),
+        "base-only"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dir/real.txt")).unwrap(),
+        "real-dir"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dir/real2.txt")).unwrap(),
+        "real2"
+    );
+    assert_eq!(
+        fs::read_to_string(&mod_src.join("real.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("real.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(mod_src.join("rename-target.txt")).unwrap(),
+        "renamed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("rename-target.txt")).unwrap(),
+        "renamed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(),
+        "mod-dir-changed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
+        "mod-only"
+    );
+    assert!(!upper.join("real.txt").exists());
+    assert!(!upper.join("rename-target.txt").exists());
+    assert!(!upper.join("rename-src.txt").exists());
+    assert!(!upper.join("dir/mod-dir.txt").exists());
+    assert_eq!(
+        fs::read_to_string(upper.join("base-only.txt")).unwrap(),
+        "base-copy-2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("dir/real.txt")).unwrap(),
+        "base-dir\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("over.txt")).unwrap(),
+        "second\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
+        "recreated\n"
+    );
+    assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
+        "cache-write\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
+        "game-log\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Saved/Crashes/crash.dmp")).unwrap(),
+        "crash-dump\n"
+    );
+    for relative in [
+        "Stalker2/Binaries/Win64/vkd3d-proton.cache.write",
+        "Stalker2/Saved/Logs/Stalker2.log",
+        "Stalker2/Saved/Crashes/crash.dmp",
+    ] {
+        assert!(
+            !root.join(relative).exists(),
+            "real folder leaked {relative}"
+        );
+    }
+}
+
+#[test]
+fn nested_cache_and_log_writes_through_unlisted_drive_symlink_land_in_overwrite() {
+    let dir = temp("drive");
+    let game = dir.join("SteamLibrary/steamapps/common/Game");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let prefix = dir.join("compatdata/1643320");
+    fs::create_dir_all(game.join("Stalker2/Binaries/Win64")).unwrap();
+    fs::create_dir_all(game.join("Stalker2/Saved/Logs")).unwrap();
+    fs::create_dir_all(prefix.join("pfx/dosdevices")).unwrap();
+    std::os::unix::fs::symlink(&dir, prefix.join("pfx/dosdevices/s:")).unwrap();
+    let shim = shim(&dir);
+
+    let drive = prefix.join("pfx/dosdevices/s:");
+    let cache = drive.join(
+        "SteamLibrary/steamapps/common/Game/Stalker2/Binaries/Win64/vkd3d-proton.cache.write",
+    );
+    let log = drive.join("SteamLibrary/steamapps/common/Game/Stalker2/Saved/Logs/Stalker2.log");
+
     let output = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(script)
-        .arg("sh")
-        .arg(&root)
-        .arg(&upper)
-        .arg(&layer)
+        .args(["-c", "set -eu; printf 'cache-data' > \"$1\"", "sh"])
+        .arg(&cache)
         .env("LD_PRELOAD", &shim)
+        .env("S2MM_VFS_ROOT", &game)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_VFS_PASSTHROUGH", "*.log|*.dmp|*.cache*")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
+        "cache-data"
+    );
+    assert!(!game
+        .join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")
+        .exists());
+
+    let source = dir.join("fopen_writer.c");
+    let helper = dir.join("fopen_writer");
+    fs::write(
+        &source,
+        r#"#include <stdio.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    FILE *file = fopen(argv[1], "wb");
+    if (!file) return 3;
+    if (fputs("log-data", file) < 0) return 4;
+    return fclose(file) == 0 ? 0 : 5;
+}
+"#,
+    )
+    .unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the VFS probe");
+    let build = Command::new(compiler)
+        .arg("-o")
+        .arg(&helper)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile VFS probe: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = Command::new(&helper)
+        .arg(&log)
+        .env("LD_PRELOAD", &shim)
+        .env("S2MM_VFS_ROOT", &game)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_VFS_PASSTHROUGH", "*.log|*.dmp|*.cache*")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
+        "log-data"
+    );
+    assert!(!game.join("Stalker2/Saved/Logs/Stalker2.log").exists());
+}
+
+#[test]
+fn built_layer_writes_modify_winning_source_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("built-layer");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let low_src = dir.join("mods/low/files/Stalker2/Content/Paks/a.pak");
+    let high_src = dir.join("mods/high/files/Stalker2/Content/Paks/a.pak");
+    write(&low_src, "low");
+    write(&high_src, "high");
+    let layers = build_layers(
+        &[
+            LayerSpec {
+                mod_id: "low".into(),
+                files: vec![LayerFile {
+                    src: low_src.clone(),
+                    target: "Stalker2/Content/Paks/a.pak".into(),
+                }],
+                dirs: vec![],
+            },
+            LayerSpec {
+                mod_id: "high".into(),
+                files: vec![LayerFile {
+                    src: high_src.clone(),
+                    target: "Stalker2/Content/Paks/a.pak".into(),
+                }],
+                dirs: vec![],
+            },
+        ],
+        &dir.join("layers"),
+    )
+    .unwrap();
+    let layer = layers[0].dir.clone();
+    assert_eq!(
+        fs::metadata(layer.join("Stalker2/Content/Paks/a.pak"))
+            .unwrap()
+            .ino(),
+        fs::metadata(&high_src).unwrap().ino(),
+        "built layer must hardlink the winning mod source"
+    );
+    shim(&dir);
+    let output = run_sh(
+        "set -eu\nprintf 'edited' > \"$1/Stalker2/Content/Paks/a.pak\"\n",
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[],
+    );
+    assert_success(&output);
+    assert_eq!(fs::read_to_string(&high_src).unwrap(), "edited");
+    assert_eq!(fs::read_to_string(&low_src).unwrap(), "low");
+    assert!(!upper.join("Stalker2/Content/Paks/a.pak").exists());
+}
+
+#[test]
+fn failed_read_write_fopen_and_freopen_keep_whiteout() {
+    let dir = temp("rplus");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("base-only.txt"), "base");
+    write(&root.join("dir/base-dir.txt"), "base-dir");
+    write(&layer.join("mod-only.txt"), "mod");
+    write(&layer.join("dir/mod-dir.txt"), "mod-dir");
+    shim(&dir);
+
+    let output = run_sh(
+        "set -eu\nrm \"$1/mod-only.txt\"\nrm \"$1/dir/mod-dir.txt\"\nrm \"$1/base-only.txt\"\nrm \"$1/dir/base-dir.txt\"\n",
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[],
+    );
+    assert_success(&output);
+    for rel in [
+        "mod-only.txt",
+        "dir/mod-dir.txt",
+        "base-only.txt",
+        "dir/base-dir.txt",
+    ] {
+        assert!(upper.join(".s2mm-whiteout").join(rel).is_file(), "missing whiteout marker {rel}");
+    }
+    assert!(!upper.join("dir").exists());
+
+    let helper = compile_c_probe(
+        &dir,
+        "rplus_probe",
+        r#"#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *op = argv[1];
+    const char *path = argv[2];
+    if (!strcmp(op, "fopen-rplus")) {
+        errno = 0;
+        FILE *file = fopen(path, "r+");
+        if (file) { fclose(file); return 10; }
+        return errno == ENOENT ? 0 : 11;
+    }
+    if (!strcmp(op, "freopen-rplus")) {
+        FILE *stream = fopen("/dev/null", "r");
+        if (!stream) return 20;
+        errno = 0;
+        FILE *file = freopen(path, "r+", stream);
+        if (file) { fclose(file); return 21; }
+        return errno == ENOENT ? 0 : 22;
+    }
+    return 3;
+}
+"#,
+    );
+    for (op, rel) in [
+        ("fopen-rplus", "mod-only.txt"),
+        ("freopen-rplus", "dir/mod-dir.txt"),
+        ("fopen-rplus", "base-only.txt"),
+        ("freopen-rplus", "dir/base-dir.txt"),
+    ] {
+        let output = Command::new(&helper)
+            .arg(op)
+            .arg(root.join(rel))
+            .env("LD_PRELOAD", dir.join("vfs.so"))
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "failed {op} on {rel} cleared the whiteout"
+        );
+    }
+    assert!(!upper.join("dir").exists(), "failed r+ probes created Overwrite parents");
+    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(root.join("dir/base-dir.txt")).unwrap(), "base-dir");
+    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
+    assert_eq!(fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(), "mod-dir");
+
+    let output = run_sh(
+        "set -eu\n[ ! -e \"$1/mod-only.txt\" ]\n[ ! -e \"$1/dir/mod-dir.txt\" ]\n[ ! -e \"$1/base-only.txt\" ]\n[ ! -e \"$1/dir/base-dir.txt\" ]\n",
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[],
+    );
+    assert_success(&output);
+
+    let output = run_sh(
+        "set -eu\nprintf 'recreated' > \"$1/mod-only.txt\"\n[ \"$(cat \"$1/mod-only.txt\")\" = recreated ]\n",
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[],
+    );
+    assert_success(&output);
+    assert_eq!(fs::read_to_string(upper.join("mod-only.txt")).unwrap(), "recreated");
+    assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
+}
+
+#[test]
+fn exclusive_create_rejects_existing_virtual_paths_without_side_effects() {
+    let dir = temp("exclusive");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("base-only.txt"), "base");
+    write(&root.join("nested/base.txt"), "nested-base");
+    write(&layer.join("mod-only.txt"), "mod");
+    write(&upper.join("over.txt"), "over");
+    fs::create_dir_all(upper.join(".s2mm-whiteout")).unwrap();
+    fs::write(upper.join(".s2mm-whiteout/deleted.txt"), b"keep-marker").unwrap();
+    shim(&dir);
+
+    let helper = compile_c_probe(
+        &dir,
+        "exclusive_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *op = argv[1];
+    const char *path = argv[2];
+    errno = 0;
+    if (!strcmp(op, "open-excl")) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); return 10; }
+        return errno == EEXIST ? 0 : 11;
+    }
+    if (!strcmp(op, "openat-excl")) {
+        int fd = openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); return 12; }
+        return errno == EEXIST ? 0 : 13;
+    }
+    if (!strcmp(op, "openat-rel-excl")) {
+        char dir[4096];
+        if (strlen(path) >= sizeof dir) return 14;
+        strcpy(dir, path);
+        char *slash = strrchr(dir, '/');
+        if (!slash) return 15;
+        *slash = 0;
+        const char *base = slash + 1;
+        int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+        if (dfd < 0) return 16;
+        errno = 0;
+        int fd = openat(dfd, base, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); close(dfd); return 17; }
+        int rc = errno == EEXIST ? 0 : 18;
+        close(dfd);
+        return rc;
+    }
+    if (!strcmp(op, "fopen-wx")) {
+        FILE *file = fopen(path, "wx");
+        if (file) { fclose(file); return 19; }
+        return errno == EEXIST ? 0 : 20;
+    }
+    if (!strcmp(op, "freopen-wx")) {
+        FILE *stream = fopen("/dev/null", "r");
+        if (!stream) return 21;
+        errno = 0;
+        FILE *file = freopen(path, "wx", stream);
+        if (file) { fclose(file); return 22; }
+        return errno == EEXIST ? 0 : 23;
+    }
+    if (!strcmp(op, "create")) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0) return 24;
+        ssize_t written = write(fd, "created", 7);
+        if (written != 7) { close(fd); return 25; }
+        if (close(fd) != 0) return 26;
+        return 0;
+    }
+    return 3;
+}
+"#,
+    );
+
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+    let targets = [
+        root.join("base-only.txt"),
+        root.join("nested/base.txt"),
+        root.join("mod-only.txt"),
+        root.join("over.txt"),
+    ];
+    for op in ["open-excl", "openat-excl", "openat-rel-excl", "fopen-wx", "freopen-wx"] {
+        for path in &targets {
+            let output = Command::new(&helper)
+                .arg(op)
+                .arg(path)
+                .env("LD_PRELOAD", dir.join("vfs.so"))
+                .env("S2MM_VFS_ROOT", &root)
+                .env("S2MM_VFS_UPPER", &upper)
+                .env("S2MM_VFS_LAYER", &layer)
+                .output()
+                .unwrap();
+            assert_success(&output);
+        }
+    }
+    assert_eq!(tree(&root), before_root, "exclusive failure changed the game root");
+    assert_eq!(tree(&layer), before_layer, "exclusive failure changed the mod layer");
+    assert_eq!(tree(&upper), before_upper, "exclusive failure changed Overwrite or whiteouts");
+    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(root.join("nested/base.txt")).unwrap(), "nested-base");
+    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
+    assert_eq!(fs::read_to_string(upper.join("over.txt")).unwrap(), "over");
+    assert_eq!(
+        fs::read_to_string(upper.join(".s2mm-whiteout/deleted.txt")).unwrap(),
+        "keep-marker"
+    );
+
+    let created = root.join("new-exclusive.txt");
+    let output = Command::new(&helper)
+        .arg("create")
+        .arg(&created)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
         .env("S2MM_VFS_ROOT", &root)
         .env("S2MM_VFS_UPPER", &upper)
         .env("S2MM_VFS_LAYER", &layer)
-        .env("S2MM_VFS_PASSTHROUGH", "*.log")
         .output()
-        .expect("run sh with the VFS shim");
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(), "created");
+    assert!(!created.exists(), "exclusive create leaked into the real game root");
 
-    assert_eq!(fs::read_to_string(root.join("real.txt")).unwrap(), "real");
-    assert_eq!(fs::read_to_string(root.join("dir/real2.txt")).unwrap(), "real2");
-    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod-only");
-    assert_eq!(fs::read_to_string(upper.join("real.txt")).unwrap(), "changed\n");
-    assert_eq!(fs::read_to_string(upper.join("new.txt")).unwrap(), "new\n");
-    assert!(upper.join(".s2mm-whiteout/mod-only.txt").is_file());
-    assert!(root.join("game.log").is_file());
-    assert!(!upper.join("game.log").exists());
+    let output = Command::new(&helper)
+        .arg("open-excl")
+        .arg(&created)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
 }

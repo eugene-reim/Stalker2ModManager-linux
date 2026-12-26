@@ -20,3 +20,9 @@ Reassess the unmerged launcher work (#57) and prioritize Steam native path
 (#69). Test inherited VFS, DLC, saves, native DLL mods, Overwrite, process
 ownership, performance and unchanged original game files. No claim that
 independent Steam launch is already implemented.
+
+## Amendment
+
+Amended by #69: the Steam launch path now uses the S2MM-owned Proton/umu launch
+with the per-process VFS from decision-7, and the Steam-client fallback has
+been removed. See docs/BEHAVIOR.md for the implemented behavior.
