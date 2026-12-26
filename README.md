@@ -74,9 +74,7 @@ Conflict detection reads pak and IoStore indexes. It helps identify overlapping 
 
 ### Profiles and deployment
 
-Keep separate mod profiles, including a built-in Vanilla profile. Mods live in a separate library and are hard-linked or copied into the game. Original files replaced during managed deployment are backed up.
-
-Restore Vanilla can also move manually installed mods into a dated backup folder. Review its options before applying it.
+Keep separate mod profiles, starting from the single built-in **Default** profile. Every profile uses the same global game installation; there is no built-in Vanilla profile and no vanilla restore flow. Mods live in a separate library. On Steam installations, and on other installations with Overlay mode enabled, S2MM launches the game with a per-process VFS so the original game files stay untouched; in non-VFS staged runs it deploys into the game folder with backups and restores the original files on finish.
 
 S2MM keeps a recovery copy of its state and metadata alongside staged mods. If library entries need to be recovered, they are added disabled so you can review them before applying anything.
 
@@ -120,7 +118,7 @@ Get the available packages from [GitHub Releases](https://github.com/eugene-reim
 Releases include a Fedora RPM, a Debian package and an AppImage for x86_64 Linux.
 
 1. Back up your saves and any existing manual mod setup.
-2. Start S2MM and check the detected game folder.
+2. Start S2MM. On first run it scans Steam and Lutris installations (other layouts can be chosen manually) and waits for you to confirm the game folder. For a Steam install, review the suggested executable, Proton prefix and runner, then click **Start** to save the game path and launch profile in one step.
 3. Drop your downloaded mod archives into the app.
 4. Choose installation options, arrange the load order and review conflicts.
 5. Close the game, then click **Run**.
