@@ -89,7 +89,7 @@ export function SetupScreen() {
         <h1 className="font-display text-4xl font-semibold tracking-wide">{t("setup.title")}</h1>
         <p className="mt-3 text-[15px] leading-relaxed text-muted">
           {t("setup.intro.before")}{" "}
-          <code className="font-mono text-[13px] text-text">Stalker2\Content\Paks\~mods</code> {t("setup.intro.after")}
+          <code className="font-mono text-[13px] text-text">Stalker2\Content\Paks\~mods</code>. {t("setup.intro.after")}
         </p>
         {state.game && !state.game.valid && (
           <p className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">

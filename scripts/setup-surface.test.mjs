@@ -170,10 +170,13 @@ test("setup locales name only Steam and Lutris detection and include Steam setup
     for (const stale of ["Game Pass", "Xbox", "GOG", "Epic"]) {
       assert.ok(!none.includes(stale), `${lang}.json setup.noneFound must not claim ${stale} detection`);
     }
-    assert.ok(
-      !/backing them up|резервного копирования/i.test(dict["setup.intro.after"]),
-      `${lang}.json setup intro must describe untouched game files`,
-    );
+    const intro = `${dict["setup.intro.before"]} ${dict["setup.intro.after"]}`;
+    const scoped = lang === "en"
+      ? [/steam/i, /overlay/i, /virtual filesystem/i, /untouched/i, /backups/i]
+      : [/steam/i, /overlay/i, /виртуальную файловую систему/i, /нетронутыми/i, /резервн/i];
+    for (const pattern of scoped) {
+      assert.ok(pattern.test(intro), `${lang}.json setup intro must scope VFS to Steam and Overlay and mention backups`);
+    }
     for (const key of STEAM_SETUP_KEYS) {
       assert.equal(typeof dict[key], "string", `${lang}.json missing ${key}`);
       assert.ok(dict[key].trim().length > 0, `${lang}.json has empty ${key}`);
