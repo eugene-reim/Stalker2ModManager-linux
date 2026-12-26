@@ -752,7 +752,6 @@ static int resolve_write(const char *rel, char *out, int create) {
         } else {
             copy_file(lay, up);
         }
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
@@ -762,18 +761,25 @@ static int resolve_write(const char *rel, char *out, int create) {
         } else {
             copy_file(base, up);
         }
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
     if (create) {
         mkdirs_for(up);
-        drop_whiteout(rel);
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
     snprintf(out, PMAX, "%s", up);
     return 0;
+}
+
+// Clears a whiteout only after the caller successfully created/modified the
+// corresponding Overwrite path, so a failed open never resurrects a deletion.
+static void clear_upper_whiteout(const char *resolved) {
+    size_t n = strlen(g_upper);
+    if (strncmp(resolved, g_upper, n) != 0 || resolved[n] != '/') return;
+    const char *rel = resolved + n + 1;
+    if (*rel) drop_whiteout(rel);
 }
 
 static int exists_any(const char *rel) {
@@ -969,9 +975,9 @@ int open(const char *path, int flags, ...) {
     }
     ensure_init();
     if (!g_enabled) return r_open(path, flags, mode);
-    char resolved[PMAX];
-    if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
-    if ((flags & O_CREAT) && (flags & O_EXCL)) {
+    int write = is_write_flags(flags);
+    int create = (flags & O_CREAT) != 0;
+    if (create && (flags & O_EXCL)) {
         char norm[PMAX];
         const char *rel = NULL;
         if (virtual_rel(path, norm, &rel)) {
@@ -983,8 +989,12 @@ int open(const char *path, int flags, ...) {
             }
         }
     }
+    char resolved[PMAX];
+    if (resolve_call_path(path, resolved, write, create) != 0) return -1;
     vlog("open %s -> %s (%d)\n", path, resolved, flags);
-    return r_open(resolved, flags, mode);
+    int fd = r_open(resolved, flags, mode);
+    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    return fd;
 }
 
 int open64(const char *path, int flags, ...) {
@@ -999,20 +1009,25 @@ int open64(const char *path, int flags, ...) {
 }
 
 static int mode_is_write(const char *mode) {
-    if (!mode) return 0;
-    for (const char *p = mode; *p; p++)
-        if (*p == 'w' || *p == 'a' || *p == '+') return 1;
-    return 0;
+    if (!mode || !*mode) return 0;
+    return mode[0] == 'w' || mode[0] == 'a' || strchr(mode, '+') != NULL;
+}
+
+static int mode_creates(const char *mode) {
+    return mode && (mode[0] == 'w' || mode[0] == 'a');
 }
 
 FILE *fopen(const char *path, const char *mode) {
     ensure_init();
     if (!g_enabled || !r_fopen) return r_fopen(path, mode);
     int write = mode_is_write(mode);
+    int create = mode_creates(mode);
     char resolved[PMAX];
-    if (resolve_call_path(path, resolved, write, write) != 0) return NULL;
+    if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     vlog("fopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    return r_fopen(resolved, mode);
+    FILE *file = r_fopen(resolved, mode);
+    if (file && write) clear_upper_whiteout(resolved);
+    return file;
 }
 
 FILE *fopen64(const char *path, const char *mode) { return fopen(path, mode); }
@@ -1021,10 +1036,13 @@ FILE *freopen(const char *path, const char *mode, FILE *stream) {
     ensure_init();
     if (!g_enabled || !r_freopen || !path) return r_freopen(path, mode, stream);
     int write = mode_is_write(mode);
+    int create = mode_creates(mode);
     char resolved[PMAX];
-    if (resolve_call_path(path, resolved, write, write) != 0) return NULL;
+    if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     vlog("freopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    return r_freopen(resolved, mode, stream);
+    FILE *file = r_freopen(resolved, mode, stream);
+    if (file && write) clear_upper_whiteout(resolved);
+    return file;
 }
 
 FILE *freopen64(const char *path, const char *mode, FILE *stream) {
@@ -1047,11 +1065,15 @@ int openat(int dirfd, const char *path, int flags, ...) {
     }
     ensure_init();
     if (!g_enabled || !path) return r_openat(dirfd, path, flags, mode);
+    int write = is_write_flags(flags);
+    int create = (flags & O_CREAT) != 0;
     if (path[0] == '/') {
         char resolved[PMAX];
-        if (resolve_call_path(path, resolved, is_write_flags(flags), (flags & O_CREAT) != 0) != 0) return -1;
+        if (resolve_call_path(path, resolved, write, create) != 0) return -1;
         vlog("openat %s -> %s (%d)\n", path, resolved, flags);
-        return r_openat(AT_FDCWD, resolved, flags, mode);
+        int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+        if (fd >= 0 && write) clear_upper_whiteout(resolved);
+        return fd;
     }
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_openat(dirfd, path, flags, mode);
@@ -1061,12 +1083,14 @@ int openat(int dirfd, const char *path, int flags, ...) {
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
-    if (is_write_flags(flags))
-        resolve_write(relbuf, resolved, (flags & O_CREAT) != 0);
+    if (write)
+        resolve_write(relbuf, resolved, create);
     else
         resolve_read(relbuf, resolved);
     vlog("openat %s -> %s (%d)\n", path, resolved, flags);
-    return r_openat(AT_FDCWD, resolved, flags, mode);
+    int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    return fd;
 }
 
 int openat64(int dirfd, const char *path, int flags, ...) {
@@ -1279,8 +1303,9 @@ int mkdir(const char *path, mode_t mode) {
     char up[PMAX];
     join_path(up, g_upper, relbuf);
     mkdirs_for(up);
-    drop_whiteout(relbuf);
-    return r_mkdir(up, mode);
+    int rc = r_mkdir(up, mode);
+    if (rc == 0) clear_upper_whiteout(up);
+    return rc;
 }
 
 int mkdirat(int dirfd, const char *path, mode_t mode) {
@@ -1369,7 +1394,6 @@ static int rename_internal(const char *src, const char *dst) {
     struct stat st;
     if (r_lstat(up_src, &st) == 0) {
         if (same_file(up_src, up_dst)) return 0;
-        drop_whiteout(dst);
         int rc;
         if (path_under(up_dst, g_layer)) {
             // Destination is an active mod file: replace its contents in place
@@ -1379,7 +1403,10 @@ static int rename_internal(const char *src, const char *dst) {
         } else {
             rc = r_rename(up_src, up_dst);
         }
-        if (rc == 0 && exists_any(src)) add_whiteout(src);
+        if (rc == 0) {
+            clear_upper_whiteout(up_dst);
+            if (exists_any(src)) add_whiteout(src);
+        }
         return rc;
     }
     char resolved[PMAX];
@@ -1403,12 +1430,14 @@ static int rename_internal(const char *src, const char *dst) {
             }
             r_closedir(d);
         }
+        clear_upper_whiteout(up_dst);
         add_whiteout(src);
         return 0;
     }
     if (same_file(resolved, up_dst)) return 0;
     mkdirs_for(up_dst);
     if (copy_file(resolved, up_dst) != 0) return -1;
+    clear_upper_whiteout(up_dst);
     add_whiteout(src);
     return 0;
 }
@@ -1462,7 +1491,7 @@ int link(const char *src, const char *dst) {
     snprintf(a, sizeof a, "%s", r1);
     snprintf(b, sizeof b, "%s", r2);
     char src_path[PMAX], dst_up[PMAX];
-    resolve_write(a, src_path, 1);
+    resolve_write(a, src_path, 0);
     if (!path_under(src_path, g_upper)) {
         char copy[PMAX];
         join_path(copy, g_upper, a);
@@ -1471,8 +1500,9 @@ int link(const char *src, const char *dst) {
     }
     join_path(dst_up, g_upper, b);
     mkdirs_for(dst_up);
-    drop_whiteout(b);
-    return r_link(src_path, dst_up);
+    int rc = r_link(src_path, dst_up);
+    if (rc == 0) clear_upper_whiteout(dst_up);
+    return rc;
 }
 
 int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) {
@@ -1495,8 +1525,9 @@ int symlink(const char *target, const char *path) {
     char up[PMAX];
     join_path(up, g_upper, relbuf);
     mkdirs_for(up);
-    drop_whiteout(relbuf);
-    return r_symlink(target, up);
+    int rc = r_symlink(target, up);
+    if (rc == 0) clear_upper_whiteout(up);
+    return rc;
 }
 
 int symlinkat(const char *target, int dirfd, const char *path) {
@@ -1592,7 +1623,7 @@ int truncate(const char *path, off_t len) {
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char out[PMAX];
-    resolve_write(relbuf, out, 1);
+    resolve_write(relbuf, out, 0);
     return r_truncate(out, len);
 }
 

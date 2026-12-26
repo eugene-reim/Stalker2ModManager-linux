@@ -286,11 +286,15 @@ pub fn build_layers(specs: &[LayerSpec], root: &Path) -> Result<Vec<LayerInfo>> 
             if destination.exists() {
                 continue;
             }
-            if fs::hard_link(&file.src, &destination).is_err() {
-                // Different filesystem or a filesystem without hardlinks.
-                fs::copy(&file.src, &destination)
-                    .with_context(|| format!("link or copy {} -> {}", file.src.display(), destination.display()))?;
-            }
+            // The shim writes through layer entries to the winning mod source,
+            // so a copied layer file would silently break in-place mod writes.
+            fs::hard_link(&file.src, &destination).with_context(|| {
+                format!(
+                    "hard-link {} -> {} (hardlinks are required for in-place mod writes)",
+                    file.src.display(),
+                    destination.display()
+                )
+            })?;
             files += 1;
         }
     }
@@ -541,6 +545,26 @@ mod tests {
         assert_eq!(fs::metadata(&b).unwrap().ino(), fs::metadata(&high).unwrap().ino());
         assert!(layers[0].dir.join("Stalker2/Mods/Empty").is_dir());
         assert!(lowerdir(&layers, Path::new("/game")).unwrap().ends_with("/game"));
+    }
+
+    #[test]
+    fn layer_build_fails_when_hardlinks_are_unavailable() {
+        let root = temp("hardlink-fail");
+        let mods = temp("hardlink-fail-mods");
+        let directory = mods.join("not-a-file");
+        fs::create_dir_all(&directory).unwrap();
+        let err = build_layers(
+            &[LayerSpec {
+                mod_id: "m".into(),
+                files: vec![LayerFile { src: directory, target: "Stalker2/Content/Paks/a.pak".into() }],
+                dirs: vec![],
+            }],
+            &root,
+        )
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("hard-link"), "hardlink failure must be explicit: {message}");
+        assert!(!root.join("merged/Stalker2/Content/Paks/a.pak").exists());
     }
 
     #[test]
