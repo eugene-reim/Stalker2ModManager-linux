@@ -77,7 +77,8 @@ default only after issue #88 is accepted.
 ## Overlay / VFS
 
 - `plan_layout`/session behavior unchanged unless intended.
-- Real game folder unchanged except passthrough logs.
+- Real game folder unchanged; VFS logs, dumps and shader cache are captured
+  in Overwrite.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.
 - Whiteouts and Overwrite writes behave as expected.
 - `cargo test --locked` includes the VFS integration test.

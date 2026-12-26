@@ -26,6 +26,24 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+fn tree(root: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
+        entries.sort();
+        for path in entries {
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let is_dir = path.is_dir();
+            out.push(format!("{rel}{}", if is_dir { "/" } else { "" }));
+            if is_dir {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
 fn shim(dir: &Path) -> PathBuf {
     let shim = dir.join("vfs.so");
     fs::write(&shim, stalker2mm_lib::overlay::vfs::shim_bytes()).unwrap();
@@ -580,4 +598,145 @@ int main(int argc, char **argv) {
     assert_success(&output);
     assert_eq!(fs::read_to_string(upper.join("mod-only.txt")).unwrap(), "recreated");
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
+}
+
+#[test]
+fn exclusive_create_rejects_existing_virtual_paths_without_side_effects() {
+    let dir = temp("exclusive");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("base-only.txt"), "base");
+    write(&root.join("nested/base.txt"), "nested-base");
+    write(&layer.join("mod-only.txt"), "mod");
+    write(&upper.join("over.txt"), "over");
+    fs::create_dir_all(upper.join(".s2mm-whiteout")).unwrap();
+    fs::write(upper.join(".s2mm-whiteout/deleted.txt"), b"keep-marker").unwrap();
+    shim(&dir);
+
+    let helper = compile_c_probe(
+        &dir,
+        "exclusive_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *op = argv[1];
+    const char *path = argv[2];
+    errno = 0;
+    if (!strcmp(op, "open-excl")) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); return 10; }
+        return errno == EEXIST ? 0 : 11;
+    }
+    if (!strcmp(op, "openat-excl")) {
+        int fd = openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); return 12; }
+        return errno == EEXIST ? 0 : 13;
+    }
+    if (!strcmp(op, "openat-rel-excl")) {
+        char dir[4096];
+        if (strlen(path) >= sizeof dir) return 14;
+        strcpy(dir, path);
+        char *slash = strrchr(dir, '/');
+        if (!slash) return 15;
+        *slash = 0;
+        const char *base = slash + 1;
+        int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+        if (dfd < 0) return 16;
+        errno = 0;
+        int fd = openat(dfd, base, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) { close(fd); close(dfd); return 17; }
+        int rc = errno == EEXIST ? 0 : 18;
+        close(dfd);
+        return rc;
+    }
+    if (!strcmp(op, "fopen-wx")) {
+        FILE *file = fopen(path, "wx");
+        if (file) { fclose(file); return 19; }
+        return errno == EEXIST ? 0 : 20;
+    }
+    if (!strcmp(op, "freopen-wx")) {
+        FILE *stream = fopen("/dev/null", "r");
+        if (!stream) return 21;
+        errno = 0;
+        FILE *file = freopen(path, "wx", stream);
+        if (file) { fclose(file); return 22; }
+        return errno == EEXIST ? 0 : 23;
+    }
+    if (!strcmp(op, "create")) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0) return 24;
+        ssize_t written = write(fd, "created", 7);
+        if (written != 7) { close(fd); return 25; }
+        if (close(fd) != 0) return 26;
+        return 0;
+    }
+    return 3;
+}
+"#,
+    );
+
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+    let targets = [
+        root.join("base-only.txt"),
+        root.join("nested/base.txt"),
+        root.join("mod-only.txt"),
+        root.join("over.txt"),
+    ];
+    for op in ["open-excl", "openat-excl", "openat-rel-excl", "fopen-wx", "freopen-wx"] {
+        for path in &targets {
+            let output = Command::new(&helper)
+                .arg(op)
+                .arg(path)
+                .env("LD_PRELOAD", dir.join("vfs.so"))
+                .env("S2MM_VFS_ROOT", &root)
+                .env("S2MM_VFS_UPPER", &upper)
+                .env("S2MM_VFS_LAYER", &layer)
+                .output()
+                .unwrap();
+            assert_success(&output);
+        }
+    }
+    assert_eq!(tree(&root), before_root, "exclusive failure changed the game root");
+    assert_eq!(tree(&layer), before_layer, "exclusive failure changed the mod layer");
+    assert_eq!(tree(&upper), before_upper, "exclusive failure changed Overwrite or whiteouts");
+    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(root.join("nested/base.txt")).unwrap(), "nested-base");
+    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
+    assert_eq!(fs::read_to_string(upper.join("over.txt")).unwrap(), "over");
+    assert_eq!(
+        fs::read_to_string(upper.join(".s2mm-whiteout/deleted.txt")).unwrap(),
+        "keep-marker"
+    );
+
+    let created = root.join("new-exclusive.txt");
+    let output = Command::new(&helper)
+        .arg("create")
+        .arg(&created)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(), "created");
+    assert!(!created.exists(), "exclusive create leaked into the real game root");
+
+    let output = Command::new(&helper)
+        .arg("open-excl")
+        .arg(&created)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
 }

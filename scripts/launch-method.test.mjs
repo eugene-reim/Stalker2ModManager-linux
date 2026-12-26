@@ -7,6 +7,70 @@ const locales = Object.fromEntries(
   ["en", "ru"].map((lang) => [lang, JSON.parse(read(`src/locales/${lang}.json`))]),
 );
 
+test("locale hints describe VFS write routing and accepted prefix shapes", () => {
+  for (const [lang, dict] of Object.entries(locales)) {
+    for (const [key, value] of Object.entries(dict)) {
+      if (!key.startsWith("settings.launch.") && key !== "overwrite.page.precedence") continue;
+      assert.doesNotMatch(
+        value,
+        /logs (?:still )?go to the game folder|логи остаются в папке игры/i,
+        `${lang} ${key} still sends VFS logs to the real game folder: ${value}`,
+      );
+    }
+    assert.match(dict["settings.launch.overlayHint"], /Overwrite/, `${lang} overlayHint`);
+    assert.match(
+      dict["settings.launch.overlayHint"],
+      lang === "ru" ? /папка игры/i : /real game folder/i,
+      `${lang} overlayHint`,
+    );
+    for (const shape of ["drive_c", "pfx/drive_c"]) {
+      assert.ok(
+        dict["settings.launch.profilePrefixHint"].includes(shape),
+        `${lang} profilePrefixHint must mention ${shape}`,
+      );
+    }
+    assert.match(dict["overwrite.page.precedence"], /Overwrite/, `${lang} precedence`);
+    assert.match(
+      dict["overwrite.page.precedence"],
+      lang === "ru" ? /исходник победившего мода/i : /winning mod source/i,
+      `${lang} precedence active mod writes`,
+    );
+    assert.match(
+      dict["overwrite.page.precedence"],
+      lang === "ru" ? /базовой игры/i : /base-game-only/i,
+      `${lang} precedence base copy-up`,
+    );
+    assert.match(
+      dict["overwrite.page.precedence"],
+      lang === "ru" ? /логи, дампы и кэш/i : /logs, dumps and shader cache/i,
+      `${lang} precedence runtime output`,
+    );
+  }
+});
+
+test("VFS debug and done instructions no longer describe passthrough or copy-up-all writes", () => {
+  const debug = read(".opencode/skills/s2mm-vfs-debug/SKILL.md");
+  assert.doesNotMatch(debug, /Writes copy up into Overwrite/i);
+  assert.doesNotMatch(debug, /passthrough patterns must include/i);
+  assert.doesNotMatch(debug, /matched a passthrough pattern/i);
+  assert.doesNotMatch(debug, /`\*\.log` and `\*\.dmp` bypass/i);
+  assert.match(debug, /winning mod source/i);
+  assert.match(debug, /base-game-only/i);
+  assert.match(debug, /S2MM_VFS_PASSTHROUGH` is removed/i);
+
+  const done = read(".opencode/skills/s2mm-done/SKILL.md");
+  assert.doesNotMatch(done, /except passthrough logs/i);
+  assert.match(done, /real game folder unchanged/i);
+  assert.match(done, /captured\s+in Overwrite/i);
+});
+
+test("decision-17 records the #69 amendment without rewriting history", () => {
+  const decision = read("docs/decisions/decision-17 - Steam-first launcher direction.md");
+  assert.match(decision, /Preserve existing GOG\/Lutris compatibility and the current Steam fallback/);
+  assert.match(decision, /#69/);
+  assert.match(decision, /decision-7/);
+});
+
 test("launch method types and settings UI only offer auto and proton", () => {
   const types = read("src/types.ts");
   assert.match(types, /export type LaunchMethod = "auto" \| "proton";/);

@@ -85,7 +85,9 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - `Auto` and `Proton` both launch through the S2MM-owned `umu-run` path using a
   saved launch profile: the game folder, an existing executable inside it, an
   existing Wine or Steam `compatdata` prefix (`drive_c` or `pfx/drive_c`) and a
-  compatible Proton folder with an executable `proton` script. Steam
+  compatible Proton folder with an executable `proton` script. Runtime lookups
+  use the effective Wine prefix root: `<prefix>/pfx` when the saved folder is a
+  Steam compatdata root containing `pfx/drive_c`, otherwise `<prefix>`. Steam
   installations require a valid saved profile for both methods; a missing or
   invalid profile fails before staging with an actionable localized error (for
   example asking to set up a Proton profile or select a compatible Proton
@@ -124,9 +126,9 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   mode off, and external tools), S2MM deploys into the game folder with backups
   and on finish restores the original files, writes changed deployed mod configs
   (`.ini/.cfg/.json/.yaml/.yml/.xml/.txt`) back to the mod library when owned,
-  captures other changed or new mod-location files into Overwrite, and leaves
-  ignored runtime files (saves, logs, crash dumps, temp/cache files) in the game
-  folder. Manual/baseline files are preserved, never deleted by S2MM.
+  captures other changed or new non-ignored game-root files into Overwrite, and
+  leaves ignored runtime files (saves, logs, crash dumps, temp/cache files) in
+  the game folder. Manual/baseline files are preserved, never deleted by S2MM.
 - UE4SS is a deployment target for Lua mods, but must be installed manually.
 - After changing exclusions or DLL target names the user must click Apply
   (Russian UI: «Применить»). Previously deployed files are removed on the next

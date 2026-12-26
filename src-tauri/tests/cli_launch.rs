@@ -7,7 +7,7 @@ struct LaunchFixture {
     data: PathBuf,
     home: PathBuf,
     game: PathBuf,
-    prefix: PathBuf,
+    wine_prefix: PathBuf,
     runner: PathBuf,
     steam_root: PathBuf,
     umu: PathBuf,
@@ -37,7 +37,13 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
     )
     .unwrap();
     let prefix = library.join("steamapps/compatdata/1643320");
-    std::fs::create_dir_all(prefix.join("pfx/drive_c")).unwrap();
+    let wine_prefix = if platform == "steam" {
+        std::fs::create_dir_all(prefix.join("pfx/drive_c")).unwrap();
+        prefix.join("pfx")
+    } else {
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        prefix.clone()
+    };
     let runner = root.join("GE-Proton11-12");
     write_executable(&runner.join("proton"), "#!/bin/sh\nexit 0\n");
     let umu = home.join(".local/bin/umu-run");
@@ -72,7 +78,7 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
     });
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-    LaunchFixture { root, data, home, game, prefix, runner, steam_root, umu, exe }
+    LaunchFixture { root, data, home, game, wine_prefix, runner, steam_root, umu, exe }
 }
 
 fn dry_run(fixture: &LaunchFixture, args: &[&str]) -> (bool, String, String) {
@@ -120,7 +126,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
 
     assert_eq!(env["GAMEID"], "umu-1643320");
     assert_eq!(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], path(&fixture.steam_root));
-    assert_eq!(env["WINEPREFIX"], path(&fixture.prefix));
+    assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix));
     assert_eq!(env["PROTONPATH"], path(&fixture.runner));
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun");
     assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")));
@@ -190,7 +196,7 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
 
     assert_eq!(env["GAMEID"], "umu-1643320", "{method} GAMEID");
     assert_eq!(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], path(&fixture.steam_root), "{method} client root");
-    assert_eq!(env["WINEPREFIX"], path(&fixture.prefix), "{method} prefix");
+    assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix), "{method} prefix");
     assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{method} runner");
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
     assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")), "{method} VFS preload");
@@ -221,7 +227,7 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
     for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {
         assert!(env.get(key).is_none(), "{key} must not be set for a non-Steam launch");
     }
-    assert_eq!(env["WINEPREFIX"], fixture.prefix.to_string_lossy().as_ref());
+    assert_eq!(env["WINEPREFIX"], fixture.wine_prefix.to_string_lossy().as_ref());
     assert_eq!(env["LD_PRELOAD"], fixture.data.join("vfs/s2mm-vfs.so").to_string_lossy().as_ref());
     assert_eq!(spec["argv"], serde_json::json!([
         fixture.umu.to_string_lossy(),

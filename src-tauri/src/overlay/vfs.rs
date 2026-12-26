@@ -41,13 +41,18 @@ pub fn ensure_shim(data: &Path) -> Result<PathBuf> {
 /// Wine can address the game through `C:` when it lives in `drive_c`, and
 /// through `Z:` for host paths. Proton may spell either path through `pfx`.
 pub fn aliases(prefix: &Path, game: &Path) -> Vec<String> {
+    let prefix = crate::game::effective_prefix(prefix);
+    let mut bases = vec![prefix.clone()];
+    if prefix.file_name().and_then(|name| name.to_str()) != Some("pfx") {
+        bases.push(prefix.join("pfx"));
+    }
     let mut result = Vec::new();
     for (drive, relative) in [
         ("c:", game.strip_prefix(prefix.join("drive_c"))),
         ("z:", game.strip_prefix("/")),
     ] {
         if let Ok(relative) = relative {
-            for base in [prefix.to_path_buf(), prefix.join("pfx")] {
+            for base in &bases {
                 result.push(base.join("dosdevices").join(drive).join(relative).to_string_lossy().into_owned());
             }
         }
@@ -57,6 +62,7 @@ pub fn aliases(prefix: &Path, game: &Path) -> Vec<String> {
 
 /// Windows path Proton's `run` should start.
 pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
+    let prefix = crate::game::effective_prefix(prefix);
     if let Ok(relative) = exe.strip_prefix(prefix.join("drive_c")) {
         format!("C:\\{}", relative.to_string_lossy().replace('/', "\\"))
     } else {
@@ -82,6 +88,28 @@ mod tests {
                 "/mnt/games/Stalker 2/pfx/dosdevices/z:/mnt/games/Stalker 2/drive_c/GOG Games/STALKER2".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn compatdata_prefix_aliases_use_effective_wine_root() {
+        let base = std::env::temp_dir().join(format!("s2mm-vfs-aliases-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        let game = compat.join("pfx/drive_c/Games/STALKER2");
+        std::fs::create_dir_all(&game).unwrap();
+        let effective = compat.join("pfx");
+        let aliases = aliases(&compat, &game);
+        let expected = format!("{}/dosdevices/c:/Games/STALKER2", effective.display());
+        assert_eq!(aliases.len(), 2, "aliases: {aliases:?}");
+        assert!(aliases.contains(&expected), "missing {expected} in {aliases:?}");
+        assert!(
+            aliases.iter().all(|alias| alias.starts_with(&format!("{}/dosdevices/", effective.display()))),
+            "aliases escaped the effective prefix: {aliases:?}"
+        );
+        assert!(
+            aliases.iter().all(|alias| !alias.contains("/pfx/pfx/")),
+            "duplicated pfx spelling: {aliases:?}"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

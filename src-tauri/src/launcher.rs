@@ -145,7 +145,7 @@ fn launch_spec_with_client_root(
     overlay: Option<VfsPaths<'_>>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
-    let prefix = Path::new(&profile.prefix);
+    let prefix = crate::game::effective_prefix(Path::new(&profile.prefix));
     let exe = Path::new(&profile.exe);
     let mut env = profile.env.clone();
     let mut overrides = profile.overrides.clone();
@@ -158,7 +158,7 @@ fn launch_spec_with_client_root(
     }
     let dll_overrides = groups.into_iter().map(|(value, names)| format!("{}={value}", names.join(","))).collect::<Vec<_>>().join(";");
     env.insert("WINEDLLOVERRIDES".into(), dll_overrides);
-    env.insert("WINEPREFIX".into(), profile.prefix.clone());
+    env.insert("WINEPREFIX".into(), prefix.to_string_lossy().into_owned());
     env.insert("PROTONPATH".into(), profile.runner.clone());
     // Keep ownership of the staged run until Proton's Wine session exits.
     env.insert("PROTON_VERB".into(), "waitforexitandrun".into());
@@ -182,7 +182,7 @@ fn launch_spec_with_client_root(
         env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
         env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
         env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(prefix, game).join("|"));
+        env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(&prefix, game).join("|"));
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
@@ -252,6 +252,36 @@ mod tests {
         assert!(validate_profile(&profile(&wine_prefix), &game).is_ok(), "ordinary Wine prefix with drive_c must remain valid");
         assert!(validate_profile(&profile(&invalid_prefix), &game).is_err(), "a folder without drive_c or pfx/drive_c must be rejected");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn launch_spec_uses_effective_prefix_for_compatdata_and_direct_shapes() {
+        let base = std::env::temp_dir().join(format!("s2mm-launch-prefix-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        std::fs::create_dir_all(compat.join("pfx/drive_c")).unwrap();
+        let direct = base.join("wineprefix");
+        std::fs::create_dir_all(direct.join("drive_c")).unwrap();
+        let umu = Path::new("/usr/bin/umu-run");
+        let overlay = || Some(VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        });
+        for (prefix, effective) in [(&compat, compat.join("pfx")), (&direct, direct.clone())] {
+            let profile = GameProfile {
+                root: "/games/Stalker 2".into(),
+                exe: "/games/Stalker 2/Stalker2.exe".into(),
+                prefix: prefix.to_string_lossy().into_owned(),
+                runner: "/home/player/proton".into(),
+                ..GameProfile::default()
+            };
+            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), overlay()).unwrap();
+            assert_eq!(spec.env["WINEPREFIX"], effective.to_string_lossy(), "WINEPREFIX for {}", prefix.display());
+            let aliases = spec.env["S2MM_VFS_ALIAS"].split('|').collect::<Vec<_>>();
+            let expected = format!("{}/dosdevices/z:/games/Stalker 2", effective.display());
+            assert!(aliases.contains(&expected.as_str()), "missing alias {expected} in {:?}", spec.env["S2MM_VFS_ALIAS"]);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

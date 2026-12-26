@@ -486,11 +486,11 @@
   "settings.launch.lutrisNotFound": "Профили Lutris не найдены. Можно указать пути вручную выше.",
   "settings.launch.method": "Способ запуска",
   "settings.launch.overlay": "Режим overlay (экспериментально)",
-  "settings.launch.overlayHint": "При запуске через Proton моды подключаются через виртуальную файловую систему. Для Steam она используется всегда. Логи остаются в папке игры.",
+  "settings.launch.overlayHint": "При запуске через Proton моды подключаются через виртуальную файловую систему. Для Steam она используется всегда. В этом режиме новые логи, дампы и кэш шейдеров попадают в Overwrite, а настоящая папка игры остаётся неизменной.",
   "settings.launch.methodHint": "Автоматический режим и Proton запускают игру через S2MM с помощью umu; для установок Steam, GOG и Lutris нужен сохранённый профиль запуска.",
   "settings.launch.profileExe": "Исполняемый файл игры",
   "settings.launch.profilePrefix": "Префикс Wine",
-  "settings.launch.profilePrefixHint": "Укажите существующую папку с drive_c.",
+  "settings.launch.profilePrefixHint": "Укажите существующую папку префикса Wine с drive_c или папку compatdata Steam с pfx/drive_c.",
   "settings.launch.profileRunner": "Установка Proton",
   "settings.launch.profileRunnerHint": "Укажите папку совместимой сборки со скриптом proton. S2MM запускает игру с помощью umu-launcher.",
   "settings.launch.proton": "Через Proton (umu)",
@@ -692,5 +692,5 @@
   "kinds.asi.title": "ASI-плагин (требуется ASI-загрузчик)",
   "mods.banner.asiLoader": "Найдены ASI-плагины, но Ultimate ASI Loader не обнаружен. Включите мод с dsound.dll/version.dll или установите Ultimate ASI Loader x64.",
   "mods.action.getAsiLoader": "Скачать ASI Loader",
-  "overwrite.page.precedence": "Файлы в Overwrite имеют приоритет над модами при следующем запуске. Изменения конфигураций модов во время игры попадают сюда; логи остаются в папке игры."
+  "overwrite.page.precedence": "Файлы в Overwrite имеют приоритет над модами при следующем запуске. При запуске с VFS запись в активные файлы модов идёт напрямую в исходник победившего мода, файлы только из базовой игры копируются в Overwrite, а новые логи, дампы и кэш шейдеров сохраняются в Overwrite, а не остаются в папке игры."
 }

@@ -795,6 +795,20 @@ static int exists_any(const char *rel) {
     return 0;
 }
 
+// Exclusive-create guard shared by open/openat and stdio x modes. Runs before
+// resolve_write so a failed exclusive create cannot copy up, create parents,
+// modify a mod source or clear whiteouts.
+static int reject_existing_exclusive(const char *path) {
+    char norm[PMAX];
+    const char *rel = NULL;
+    if (!virtual_rel(path, norm, &rel)) return 0;
+    char relbuf[PMAX];
+    snprintf(relbuf, sizeof relbuf, "%s", rel);
+    if (!exists_any(relbuf)) return 0;
+    errno = EEXIST;
+    return 1;
+}
+
 // ---------------------------------------------------------------------------
 // merged directory streams
 // ---------------------------------------------------------------------------
@@ -977,18 +991,7 @@ int open(const char *path, int flags, ...) {
     if (!g_enabled) return r_open(path, flags, mode);
     int write = is_write_flags(flags);
     int create = (flags & O_CREAT) != 0;
-    if (create && (flags & O_EXCL)) {
-        char norm[PMAX];
-        const char *rel = NULL;
-        if (virtual_rel(path, norm, &rel)) {
-            char relbuf[PMAX];
-            snprintf(relbuf, sizeof relbuf, "%s", rel);
-            if (exists_any(relbuf)) {
-                errno = EEXIST;
-                return -1;
-            }
-        }
-    }
+    if (create && (flags & O_EXCL) && reject_existing_exclusive(path)) return -1;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return -1;
     vlog("open %s -> %s (%d)\n", path, resolved, flags);
@@ -1022,6 +1025,7 @@ FILE *fopen(const char *path, const char *mode) {
     if (!g_enabled || !r_fopen) return r_fopen(path, mode);
     int write = mode_is_write(mode);
     int create = mode_creates(mode);
+    if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     vlog("fopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
@@ -1037,6 +1041,7 @@ FILE *freopen(const char *path, const char *mode, FILE *stream) {
     if (!g_enabled || !r_freopen || !path) return r_freopen(path, mode, stream);
     int write = mode_is_write(mode);
     int create = mode_creates(mode);
+    if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     vlog("freopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
@@ -1067,7 +1072,9 @@ int openat(int dirfd, const char *path, int flags, ...) {
     if (!g_enabled || !path) return r_openat(dirfd, path, flags, mode);
     int write = is_write_flags(flags);
     int create = (flags & O_CREAT) != 0;
+    int exclusive = create && (flags & O_EXCL) != 0;
     if (path[0] == '/') {
+        if (exclusive && reject_existing_exclusive(path)) return -1;
         char resolved[PMAX];
         if (resolve_call_path(path, resolved, write, create) != 0) return -1;
         vlog("openat %s -> %s (%d)\n", path, resolved, flags);
@@ -1077,6 +1084,7 @@ int openat(int dirfd, const char *path, int flags, ...) {
     }
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_openat(dirfd, path, flags, mode);
+    if (exclusive && reject_existing_exclusive(abs)) return -1;
     char norm[PMAX];
     const char *rel = NULL;
     if (!virtual_rel(abs, norm, &rel)) return r_openat(dirfd, path, flags, mode);
