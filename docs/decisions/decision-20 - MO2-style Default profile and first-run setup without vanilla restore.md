@@ -28,9 +28,12 @@ read-only Vanilla profile and no restore-vanilla flow.
   mod-pack builds need it.
 - First-run setup is a dedicated screen shown until the game configuration is
   valid. It detects Steam libraries and Lutris only, offers manual folder
-  browse, never selects a detected install silently, and confirms Steam launch
-  setup (executable, Proton prefix and compatible runner) atomically before
-  entering the manager.
+  browse, never selects a detected install silently, and asks for the
+  interface language first when the language is automatic. The game
+  confirmation screen shows detected installs with game title and platform
+  and a single Continue button, with no technical launch preview; for Steam
+  installs, Continue configures the Steam launch profile atomically before
+  entering the manager. Setup errors are plain localized messages.
 - The conditional rebuild gate stays unchanged: full `/check` is mandatory for
   app-affecting changes, while `/rebuild` and real-game runtime verification
   run only when runtime or packaging verification is needed or explicitly

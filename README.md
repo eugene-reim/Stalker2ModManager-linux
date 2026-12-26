@@ -118,7 +118,7 @@ Get the available packages from [GitHub Releases](https://github.com/eugene-reim
 Releases include a Fedora RPM, a Debian package and an AppImage for x86_64 Linux.
 
 1. Back up your saves and any existing manual mod setup.
-2. Start S2MM. On first run it scans Steam and Lutris installations (other layouts can be chosen manually) and waits for you to confirm the game folder. For a Steam install, review the suggested executable, Proton prefix and runner, then click **Start** to save the game path and launch profile in one step.
+2. Start S2MM. On first run, choose the interface language if needed, then confirm the detected game installation (or choose the game folder manually). **Continue** saves the game folder and configures the Steam launch profile automatically for Steam installs; setup problems show a plain message.
 3. Drop your downloaded mod archives into the app.
 4. Choose installation options, arrange the load order and review conflicts.
 5. Close the game, then click **Run**.
