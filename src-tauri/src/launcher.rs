@@ -195,7 +195,6 @@ fn launch_spec_with_client_root(
         env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
         env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
         env.insert("S2MM_VFS_ALIAS".into(), vfs::aliases(prefix, game).join("|"));
-        env.insert("S2MM_VFS_PASSTHROUGH".into(), "*.log|*.dmp".into());
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
@@ -289,6 +288,7 @@ mod tests {
         assert!(!plain.env.contains_key("LD_PRELOAD"));
         assert_eq!(vfs.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
     }
 
     #[test]
@@ -318,6 +318,7 @@ mod tests {
         assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
         assert_eq!(spec.env["S2MM_VFS_ROOT"], profile.root);
         assert_eq!(spec.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(!spec.env.contains_key("S2MM_VFS_PASSTHROUGH"));
         assert_eq!(spec.argv, ["/usr/bin/umu-run", profile.exe.as_str(), "--selftest"]);
         assert!(!spec.argv.iter().any(|arg| arg.contains("steam://") || arg == "xdg-open"));
         for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {

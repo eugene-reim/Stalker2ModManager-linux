@@ -117,7 +117,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("overlay/layers/merged")));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
     assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()));
-    assert_eq!(env["S2MM_VFS_PASSTHROUGH"], "*.log|*.dmp");
+    assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "log/dump passthrough must not be configured");
     let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
     assert!(shared.split(':').any(|entry| entry == path(&fixture.data)), "shared paths: {shared}");
     assert!(shared.split(':').any(|entry| entry == path(&fixture.game)), "shared paths: {shared}");

@@ -4,8 +4,9 @@
 //! upper layer and the real game folder is the bottom layer. The `LD_PRELOAD`
 //! shim in [`vfs`] resolves every path below the game root as
 //! Overwrite > layer > real game folder, so the running game sees the merged
-//! files while the real folder stays untouched. Writes copy up into Overwrite,
-//! deletes become whiteouts and `*.log`/`*.dmp` pass through.
+//! files while the real folder stays untouched. Existing mod files are written
+//! in place, base-game files copy up into Overwrite, new paths go to Overwrite,
+//! and deletes become whiteouts.
 //!
 //! The layer builder is pure file-system work and testable without a running
 //! game. The mount path in [`ns`] is only used when a spec carries mounts;

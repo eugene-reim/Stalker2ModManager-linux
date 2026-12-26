@@ -2,9 +2,11 @@
 //!
 //! A tiny `LD_PRELOAD` shim (built from `vfs.c` by `build.rs`) intercepts the
 //! libc file calls of the Wine process. Paths below the game root are resolved
-//! as Overwrite > merged mod layer > real game folder; writes are copied up into
-//! Overwrite and deletions become whiteouts. Nothing is mounted or copied into
-//! the game folder, so GOG keeps seeing the real volume and DLC stays owned.
+//! as Overwrite > merged mod layer > real game folder. Existing mod files are
+//! written through to the winning source, base-game files copy up into
+//! Overwrite, new paths are created in Overwrite and deletions become whiteouts.
+//! Nothing is mounted or copied into the game folder, so GOG keeps seeing the
+//! real volume and DLC stays owned.
 
 use anyhow::{Context, Result};
 use std::fs;
