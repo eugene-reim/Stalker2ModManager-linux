@@ -1,14 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut, ShieldAlert } from "lucide-react";
+import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
 import { Select } from "../components/Select";
-import { VanillaDialog } from "../components/VanillaDialog";
 import { AboutSection } from "../components/About";
 import type { DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
-import { LANGUAGES, t, tp } from "../i18n";
+import { LANGUAGES, t } from "../i18n";
 
 function Section({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
   return (
@@ -37,7 +36,6 @@ export function SettingsPage() {
   const [detected, setDetected] = useState<DetectedInstall[]>([]);
   const [args, setArgs] = useState(state?.settings.launchArgs ?? "");
   const [configDir, setConfigDir] = useState(state?.settings.configDir ?? "");
-  const [vanilla, setVanilla] = useState(false);
   const [lutrisGames, setLutrisGames] = useState<LutrisGame[]>([]);
   const [lutrisLoading, setLutrisLoading] = useState(false);
   const [lutrisError, setLutrisError] = useState<string | null>(null);
@@ -462,15 +460,6 @@ export function SettingsPage() {
           <p className="text-xs leading-relaxed text-dim">
             {t("settings.data.portableBefore")} <code className="font-mono">portable.txt</code> {t("settings.data.portableAfter")}
           </p>
-        </Section>
-
-        <Section title={t("common.action.reset")}>
-          <Row label={t("setup.vanilla.restore")} desc={tp("settings.reset.vanillaHint", state.deployedFiles)}>
-            <Button variant="danger" icon={<ShieldAlert size={15} />} onClick={() => setVanilla(true)}>
-              {t("setup.vanilla.title")}
-            </Button>
-          </Row>
-          {vanilla && <VanillaDialog onClose={() => setVanilla(false)} />}
         </Section>
 
         <Section title={t("settings.section.about")}>

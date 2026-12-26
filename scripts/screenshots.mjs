@@ -129,9 +129,6 @@ await click("main button", "Auto-sort");
 await sleep(500);
 await shot("08-autosort");
 
-await open("&welcome=1");
-await shot("09-restore-vanilla");
-
 console.log("GIFs:");
 // Drag "Quick Actions" from position 7 up to position 3.
 {

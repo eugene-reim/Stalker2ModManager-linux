@@ -1,6 +1,6 @@
 // Browser-only preview of the UI with fake backend data (`npm run dev` outside Tauri).
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
-// URL parameters: ?lang=en|ru  ?welcome=1 (show the first-start dialog)
+// URL parameters: ?lang=en|ru
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
@@ -234,7 +234,6 @@ const state = (): AppState => ({
     autoInstallDownloads: true,
     checkUpdatesOnStart: true,
     libraryDir: null,
-    firstRunDone: params.get("welcome") !== "1",
     language: mockLanguage,
     ...settingsOverride,
     protectEngineIni,
@@ -255,8 +254,7 @@ const state = (): AppState => ({
   detected: [],
   mods,
   profiles: [
-    { id: "vanilla", name: "Vanilla" },
-    { id: "default", name: "Standard" },
+    { id: "default", name: "Default" },
     { id: "p2", name: "Hardcore run" },
   ],
   activeProfile: "default",
@@ -610,16 +608,6 @@ export function install() {
           { id: "nightvision", from: 7, to: 6, reason: "Pak mod · 4 assets" },
           { id: "weight", from: 5, to: 7, reason: "Patch/compatibility – has to win" },
         ];
-      case "restore_vanilla":
-        return {
-          state: { ...state(), activeProfile: "vanilla", settings: { ...state().settings, firstRunDone: true } },
-          report: {
-            removedDeployed: 42,
-            moved: ["Stalker2/Content/Paks/~mods/OldMod_P.pak"],
-            engineIniReset: ["Engine.ini"],
-            quarantine: "C:/backup",
-          },
-        };
       case "detect_games":
         return [];
       case "detect_proton_runners":

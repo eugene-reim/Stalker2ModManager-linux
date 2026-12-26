@@ -255,9 +255,7 @@ export function formatDate(secs: number) {
   return new Date(secs * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 }
 
-export function profileName(id?: string, name?: string) {
-  if (id === "vanilla") return "Vanilla";
-  if (id === "default" && name === "Standard") return t("common.label.default");
+export function profileName(_id?: string, name?: string) {
   return name ?? "";
 }
 

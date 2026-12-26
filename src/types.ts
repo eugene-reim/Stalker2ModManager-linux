@@ -30,17 +30,9 @@ export interface Settings {
   autoInstallDownloads: boolean;
   checkUpdatesOnStart: boolean;
   libraryDir: string | null;
-  firstRunDone: boolean;
   language: string;
   protectEngineIni: boolean;
   overlayStaging: boolean;
-}
-
-export interface VanillaReport {
-  removedDeployed: number;
-  moved: string[];
-  engineIniReset: string[];
-  quarantine: string | null;
 }
 
 export interface SortEntry {

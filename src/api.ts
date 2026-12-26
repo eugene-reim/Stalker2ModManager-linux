@@ -5,7 +5,6 @@ import type {
   SaveFileInfo,
   SaveView,
   SortEntry,
-  VanillaReport,
   ConflictReport,
   DetectedInstall,
   Download,
@@ -69,9 +68,6 @@ export const api = {
   overwriteSync: (modId: string, path?: string | null) => invoke<AppState>("overwrite_sync", { modId, path: path ?? null }),
   overwriteCreateMod: (name: string) => invoke<AppState>("overwrite_create_mod", { name }),
   overwriteClear: () => invoke<AppState>("overwrite_clear"),
-  restoreVanilla: (options: { ue4ss: boolean; engineIni: boolean; foreignMods: boolean }) =>
-    invoke<{ state: AppState; report: VanillaReport }>("restore_vanilla", { options }),
-  finishFirstRun: () => invoke<AppState>("finish_first_run"),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
   autosortPreview: () => invoke<SortEntry[]>("autosort_preview"),
   purge: () => invoke<AppState>("purge"),
