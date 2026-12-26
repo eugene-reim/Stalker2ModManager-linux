@@ -162,6 +162,55 @@ test("SetupScreen drives confirmable Steam first-run setup with inline errors", 
   }
 });
 
+const SETUP_LANGUAGE_KEYS = {
+  "setup.language.title": {
+    en: "Choose interface language",
+    ru: "Выберите язык интерфейса",
+  },
+  "setup.language.hint": {
+    en: "You can change it later in Settings.",
+    ru: "Позже её можно изменить в настройках.",
+  },
+};
+
+test("SetupScreen asks for interface language before detection when language is auto", () => {
+  const screen = readFileSync("src/pages/SetupScreen.tsx", "utf8");
+  assert.match(
+    screen,
+    /state\.settings\.language\s*===\s*"auto"/,
+    "SetupScreen must detect the auto language setting",
+  );
+  assert.ok(screen.includes("LANGUAGES"), "SetupScreen must render choices from LANGUAGES");
+  assert.ok(screen.includes("api." + "saveSettings"), "language choice must persist through api.saveSettings");
+  assert.ok(
+    /saveSettings\(\s*\{\s*\.\.\.state\.settings,\s*language\b/.test(screen),
+    "language choice must save the current settings with the chosen language",
+  );
+  assert.ok(
+    screen.includes("setup.language.title") && screen.includes("setup.language.hint"),
+    "SetupScreen must use the setup.language title and hint keys",
+  );
+  assert.ok(
+    !screen.includes('"English"') && !screen.includes('"Русский"'),
+    "language buttons must use native labels from LANGUAGES",
+  );
+  const languageStep = screen.indexOf("setup.language.title");
+  const detection = screen.indexOf("setup.detected.title");
+  assert.ok(
+    languageStep >= 0 && detection >= 0 && languageStep < detection,
+    "language step must render before the detection UI",
+  );
+});
+
+test("setup language locales contain the pinned English and Russian prompt strings", () => {
+  for (const lang of ["en", "ru"]) {
+    const dict = readLocale(lang);
+    for (const [key, expected] of Object.entries(SETUP_LANGUAGE_KEYS)) {
+      assert.equal(dict[key], expected[lang], `${lang}.json ${key} must match the pinned value`);
+    }
+  }
+});
+
 test("setup locales name only Steam and Lutris detection and include Steam setup keys", () => {
   for (const lang of ["en", "ru"]) {
     const dict = readLocale(lang);
@@ -182,6 +231,28 @@ test("setup locales name only Steam and Lutris detection and include Steam setup
       assert.ok(dict[key].trim().length > 0, `${lang}.json has empty ${key}`);
     }
   }
+});
+
+test("devMock setup fixtures start with auto language and save_settings updates it", () => {
+  const mock = readFileSync("src/devMock.ts", "utf8");
+  assert.ok(mock.includes('"save_' + 'settings"'), "devMock must handle save_settings");
+  assert.match(
+    mock,
+    /const mockLanguage\s*=[^;]*setupFixture[^;]*"auto"[^;]*"en"/,
+    "setup fixtures must start with language auto while the default main shell stays English",
+  );
+  assert.match(
+    mock,
+    /language:\s*mockLanguage,\s*\.\.\.settingsOverride/,
+    "saved settings must override the fixture language",
+  );
+  const saveStart = mock.indexOf('case "save_' + 'settings":');
+  assert.ok(saveStart >= 0, "devMock must handle save_settings");
+  const saveEnd = mock.indexOf("case ", saveStart + 1);
+  const saveBody = mock.slice(saveStart, saveEnd > saveStart ? saveEnd : undefined);
+  assert.ok(saveBody.includes("a.settings"), "save_settings must read submitted settings");
+  assert.ok(saveBody.includes("settingsOverride"), "save_settings must persist settings overrides");
+  assert.ok(saveBody.includes("return state()"), "save_settings must return the updated state");
 });
 
 test("devMock provides setup fixtures, handlers and a valid default main-shell state", () => {

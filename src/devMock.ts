@@ -5,16 +5,27 @@ import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks"
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
 const params = new URLSearchParams(location.search);
+const setupFixture = params.get("setup");
+const langParam = (params.get("lang") ?? "").trim().toLowerCase();
+const requestedLanguage = ["auto", "en", "ru"].includes(langParam) ? langParam : langParam ? "en" : null;
 // Mirrors `persistence::normalize_language_value`: unknown values become English,
 // so `?lang=de` reproduces the production result instead of the system language.
-const langParam = (params.get("lang") ?? "").trim().toLowerCase();
-const mockLanguage = ["auto", "en", "ru"].includes(langParam) ? langParam : "en";
+// Setup fixtures start with auto so the first-run language choice is exercised.
+const mockLanguage = setupFixture !== null ? "auto" : (requestedLanguage ?? "en");
 let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
 let settingsOverride: Partial<AppState["settings"]> = {};
 let mockRun: RunView = { kind: "none" };
 const NEXUS = "stalker2heartofchornobyl";
+
+function mockUiLanguage(): "en" | "ru" {
+  const setting = settingsOverride.language ?? mockLanguage;
+  if (setting === "ru") return "ru";
+  if (setting === "en") return "en";
+  const system = (navigator.languages?.[0] || navigator.language || "en").toLowerCase();
+  return system.startsWith("ru") ? "ru" : "en";
+}
 
 let externalTools: Tool[] = [
   { id: "ini-editor", name: "INI-Editor", path: "C:\\Program Files\\Notepad++\\notepad++.exe", args: "-multiInst", workDir: null },
@@ -215,7 +226,6 @@ const mockGamePath = params.has("lutris") ? "/home/stalker/Games/stalker2" : moc
 const mockProtonPath = "/home/stalker/.local/share/Steam/compatibilitytools.d/GE-Proton";
 const mockSteamPrefix = "/home/stalker/.local/share/Steam/steamapps/compatdata/1643320/pfx";
 const mockSteamSuggestion = { exe: "Stalker2.exe", prefix: mockSteamPrefix, runner: mockProtonPath };
-const setupFixture = params.get("setup");
 let mockSetupComplete = false;
 let setupPathOverride: string | null = null;
 const awaitingSetup = () => setupFixture !== null && !mockSetupComplete;
@@ -230,7 +240,7 @@ const state = (): AppState => {
   const gameProfile = waiting ? null : (settingsOverride.gameProfile ?? defaultProfile);
   return {
     recoveryWarnings: params.has("recovery")
-      ? [params.get("lang") === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
+      ? [mockUiLanguage() === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
       : [],
     settings: {
       gamePath: waiting ? null : activePath,
@@ -295,7 +305,7 @@ const state = (): AppState => {
     run: mockRun,
     launchIssue:
       (settingsOverride.launchMethod === "proton" || params.has("lutris")) && !gameProfile
-        ? params.get("lang") === "ru"
+        ? mockUiLanguage() === "ru"
           ? "Настройте профиль Proton в настройках запуска."
           : "Set up a Proton profile in Launch settings."
         : null,
@@ -629,7 +639,7 @@ export function install() {
       case "suggest_steam_setup":
         if (setupFixture === "fail") {
           throw new Error(
-            params.get("lang") === "ru"
+            mockUiLanguage() === "ru"
               ? "Не найден префикс Proton для Stalker 2 (ожидается steamapps/compatdata/1643320/pfx/drive_c рядом с игрой)."
               : "No Steam Proton prefix found for Stalker 2 (expected steamapps/compatdata/1643320/pfx/drive_c next to the game).",
           );
@@ -638,7 +648,7 @@ export function install() {
       case "setup_steam_profile":
         if (setupFixture === "fail-setup") {
           throw new Error(
-            params.get("lang") === "ru"
+            mockUiLanguage() === "ru"
               ? "Не удалось сохранить настройки Steam."
               : "Could not save the Steam launch profile.",
           );
