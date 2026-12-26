@@ -92,17 +92,19 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Run `/review` on the exact base..head range, including documentation/workflow.
   Only `Ready to merge: Yes` authorizes merge. With fixes requires scoped
   re-review and a new verdict; No blocks. A canceled review is not approval.
-- Review findings must not live only in PR text or chat. An actionable
-  finding is a violation of project rules, acceptance criteria, correctness,
-  tests or maintainability; a style nitpick is a preference not tied to
-  project rules, correctness or risk, and a non-actionable observation is
-  context requiring no change. Style nitpicks and non-actionable observations
-  are not findings and must not be reported as Minor; omit them or list them
-  separately as "No action noted". Every actionable finding is either fixed
-  before merge or tracked in a GitHub issue naming the source review/range,
-  `file:line` and reason, linked from the PR. A deferred finding is an
-  actionable finding tracked instead of fixed; record every deferred finding
-  and its verdict. PR records distinguish fixed, tracked and no-action items.
+- Review findings must not live only in PR text or chat. A finding is any
+  concrete concern in the reviewed range, including Minor style,
+  documentation, maintainability and test-quality concerns. Every finding must
+  be concrete (`file:line`, what is wrong, why it matters and required fix) and
+  is either fixed before merge or deferred: tracked in a GitHub issue naming
+  the source review/range, `file:line` and reason, linked from the PR. A
+  deferred finding is a finding tracked instead of fixed; record every
+  deferred finding and its verdict. PR records distinguish fixed, deferred and
+  no-action items. A no-action record is only for a true scope fact that
+  cannot be changed in the change (for example a historical record or
+  required public visibility), recorded with the reason in the PR and subject
+  to reviewer/maintainer challenge; it is not a way to dismiss style,
+  documentation, maintainability, test-quality or minor quality findings.
 - Primary agent owns reviewed PR lifecycle: push branch, create PR with a
   conventional-commit title, wait for CI check, then squash-merge.
 - Release branch: bump version with `node scripts/bump-version.mjs <version>`,
