@@ -52,14 +52,13 @@ Use the review contract appropriate to the assigned phase:
 - SDD fix re-review: verdict each finding ADDRESSED or NOT ADDRESSED
   using the pinned re-review template.
 - Whole-branch review and merge-gate follow-up: use /review and
-  end with exactly one project verdict. Return `Ready to merge: With fixes`
-  for findings that can be resolved in a revision (open Critical or Important
-  findings, or unfixed or untracked Minor findings, including unverified
-  tracking links); return `Ready to merge: Yes` only when no open Critical or
-  Important findings remain and every Minor is fixed in the diff or deferred
-  via a GitHub issue linked in the PR, with no finding lacking a fixed or
-  tracked disposition; return `Ready to merge: No` for blocking or unfixable
-  findings:
+  end with exactly one project verdict. `Ready to merge: Yes` requires no
+  open Critical or Important findings, every Minor fixed in the diff or
+  deferred via a PR-linked GitHub issue, and no finding lacking a fixed or
+  tracked disposition. Return `Ready to merge: With fixes` for findings that
+  can be resolved in a revision: open Critical or Important findings, Minor
+  findings without a fixed or tracked disposition, or unverified tracking
+  links. Return `Ready to merge: No` for blocking or unfixable findings:
 
 Ready to merge: Yes
 Ready to merge: With fixes

@@ -53,13 +53,13 @@ another agent:
    `Ready to merge: With fixes`
    `Ready to merge: No`
 
-`Ready to merge: Yes` requires no open Critical or Important findings and
-every Minor either fixed in the diff or deferred via a GitHub issue linked in
-the PR; any finding without a fixed or tracked disposition blocks `Yes`.
-Return `Ready to merge: With fixes` for findings that can be resolved in a
-revision (open Critical or Important findings, or unfixed or untracked Minor
-findings, including unverified tracking links). Return `Ready to merge: No`
-for blocking or unfixable findings.
+`Ready to merge: Yes` requires no open Critical or Important findings, every
+Minor fixed in the diff or deferred via a PR-linked GitHub issue, and no
+finding lacking a fixed or tracked disposition. Return `Ready to merge: With
+fixes` for findings that can be resolved in a revision: open Critical or
+Important findings, Minor findings without a fixed or tracked disposition, or
+unverified tracking links. Return `Ready to merge: No` for blocking or
+unfixable findings.
 
 These verdicts are the project gate. The review skill's own "Assessment" is
 advisory and never replaces them.
