@@ -91,8 +91,39 @@ jobs:
           name: packages-linux
           path: out/*
 
+  fedora-rpm:
+    name: fedora-rpm
+    needs: check
+    runs-on: ubuntu-22.04
+    container: fedora:45
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fedora build dependencies
+        run: dnf install -y gcc gcc-c++ make pkgconf-pkg-config git nodejs npm rust cargo webkit2gtk4.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel
+
+      - run: npm ci
+
+      - name: Build RPM
+        env:
+          CFLAGS: -DNDEBUG
+          CXXFLAGS: -DNDEBUG
+        run: npx tauri build --bundles rpm
+
+      - name: Collect RPM package
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          mkdir -p out
+          cp src-tauri/target/release/bundle/rpm/*.rpm "out/S2MM_${version}_x86_64.rpm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-fedora-rpm
+          path: out/*
+
   release:
-    needs: build
+    needs: [build, fedora-rpm]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
