@@ -1919,12 +1919,29 @@ mod tests {
     fn vfs_run_mode_serializes_as_vfs_and_recovery_uses_vfs_finish() {
         let f = fixture("vfs-mode");
         assert_eq!(serde_json::to_value(RunMode::Vfs).unwrap(), serde_json::json!("vfs"));
+        let work = crate::staging::farm::make_work(&f.data, "vfs-mode").unwrap();
+        std::fs::write(work.join("marker"), b"runtime").unwrap();
+        let session = crate::vfs::session::VfsSession {
+            game: f.game.to_string_lossy().into_owned(),
+            upper: f.overwrite.to_string_lossy().into_owned(),
+            work: work.to_string_lossy().into_owned(),
+            layers: vec![],
+            started_at: 1,
+            origins: Default::default(),
+            upper_before: Default::default(),
+        };
+        session.save(&f.data).unwrap();
+        let session_path = crate::vfs::session::VfsSession::path(&f.data);
+        assert!(session_path.is_file());
         f.staging.begin_vfs(&f.game).unwrap();
         let state = f.staging.load_run_state().unwrap().unwrap();
         assert_eq!(state.mode, RunMode::Vfs);
         f.staging.recover_pending_with(|| false).unwrap();
         assert!(!f.staging.paths.run.exists());
         assert!(!f.staging.paths.lock.exists());
+        assert!(!session_path.exists());
+        assert!(!work.exists());
+        assert!(f.staging.load_run_state().unwrap().is_none());
     }
 
     #[test]

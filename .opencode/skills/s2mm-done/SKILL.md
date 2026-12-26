@@ -78,7 +78,7 @@ launches the packaged binary.
 
 ## VFS
 
-- `plan_layout`/session behavior unchanged unless intended.
+- VFS layer build, session state and finish cleanup unchanged unless intended.
 - Real game folder unchanged; VFS logs, dumps and shader cache are captured
   in Overwrite.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.

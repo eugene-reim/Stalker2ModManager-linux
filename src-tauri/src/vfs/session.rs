@@ -41,7 +41,8 @@ pub struct VfsSession {
 pub struct FinishReport {
     /// Config files written back into the mod library (always zero for VFS).
     pub captured: usize,
-    /// Files left in Overwrite.
+    /// Files left in Overwrite (always zero for VFS; runtime output stays in
+    /// Overwrite).
     pub kept: usize,
     /// Files removed after capture (always zero for VFS).
     pub removed: usize,

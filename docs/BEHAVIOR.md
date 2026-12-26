@@ -125,8 +125,9 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; Steam installs still include VFS
   variables. `s2mm vfs launch` explicitly uses the VFS (`--dry-run` prints its
-  launch spec). `s2mm vfs farm`, `s2mm vfs session` and `s2mm vfs finish`
-  inspect or clean the merged layer and session headlessly.
+  launch spec). `s2mm vfs farm` builds or rebuilds the merged layer,
+  `s2mm vfs session` inspects the active session state, and `s2mm vfs finish`
+  clears the session file and per-run work directory headlessly.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
   full staging lifecycle (recover -> apply -> launch -> watch -> finish).
   Each owned launch has its own systemd scope. Stop terminates that scope after

@@ -82,7 +82,18 @@ test("game test skill launches an installed or extracted RPM, not a local AppIma
     false,
     "s2mm-game-test must not document a bare s2mm vfs launch command",
   );
-  assert.match(game, /\bvfs launch\b/, "s2mm-game-test must use the vfs launch command");
+  assert.ok(
+    game.includes("scripts/s2mm-cli.sh vfs launch"),
+    "s2mm-game-test must document the CLI launcher with vfs launch",
+  );
+  assert.ok(
+    game.includes("src-tauri/target/debug/stalker2mm vfs launch"),
+    "s2mm-game-test must document the built binary with vfs launch",
+  );
+  assert.ok(
+    game.includes("/usr/bin/stalker2mm vfs launch"),
+    "s2mm-game-test must document the installed RPM binary with vfs launch",
+  );
   assert.ok(game.includes("vfs/session.json"), "s2mm-game-test must use the VFS session path");
 });
 
