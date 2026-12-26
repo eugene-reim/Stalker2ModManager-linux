@@ -646,7 +646,7 @@ export function install() {
         }
         return mockSteamSuggestion;
       case "setup_steam_profile":
-        if (setupFixture === "fail-setup") {
+        if (setupFixture === "fail" || setupFixture === "fail-setup") {
           throw new Error(
             mockUiLanguage() === "ru"
               ? "Не удалось сохранить настройки Steam."

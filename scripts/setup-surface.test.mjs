@@ -131,45 +131,78 @@ test("startup never auto-selects the first detected installation", () => {
   );
 });
 
-const STEAM_SETUP_KEYS = [
+const SETUP_SCREEN_KEYS = [
+  "setup.found.title",
+  "setup.gameName",
+  "setup.continue",
+  "setup.browse",
+  "setup.noneFound",
+  "setup.pathInvalid",
+  "setup.steam.error",
+];
+
+const REMOVED_SETUP_KEYS = [
+  "setup.title",
+  "setup.intro.before",
+  "setup.intro.after",
+  "setup.detected.title",
   "setup.steam.title",
+  "setup.steam.preview",
   "setup.steam.exe",
   "setup.steam.prefix",
   "setup.steam.runner",
   "setup.steam.start",
   "setup.steam.back",
-  "setup.steam.error",
 ];
 
 function readLocale(lang) {
   return JSON.parse(readFileSync(`src/locales/${lang}.json`, "utf8"));
 }
 
-test("SetupScreen drives confirmable Steam first-run setup with inline errors", () => {
+test("SetupScreen shows a simplified game confirmation screen", () => {
   const screen = readFileSync("src/pages/SetupScreen.tsx", "utf8");
-  assert.ok(screen.includes("suggest" + "SteamSetup"), "SetupScreen must request a Steam suggestion");
-  assert.ok(screen.includes("setup" + "SteamProfile"), "SetupScreen must confirm the Steam launch profile");
-  assert.ok(screen.includes("api.set" + "GamePath"), "non-Steam and manual selection must keep set_game_path");
-  assert.ok(screen.includes("errorText"), "SetupScreen must render backend errors locally");
+  assert.ok(!screen.includes("suggest" + "SteamSetup"), "SetupScreen must not request a technical Steam suggestion preview");
+  assert.ok(screen.includes("api.set" + "upSteamProfile"), "Continue must save the Steam launch profile");
+  assert.ok(screen.includes("api.set" + "GamePath"), "non-Steam selection must call set_game_path");
+  assert.ok(screen.includes("looksLikeSteam"), "manual Steam library folders must use Steam setup");
+  assert.ok(!screen.includes("errorText"), "first-run errors must use plain localized copy, not raw backend text");
   assert.ok(screen.includes("setError"), "SetupScreen must keep setup errors in local state");
   assert.ok(screen.includes('role="alert"'), "SetupScreen must render errors inline");
   assert.ok(!/catch\s*\([^)]*\)\s*\{[^}]*setState/s.test(screen), "setup errors must not replace state or close setup");
-  for (const field of ["exe", "prefix", "runner"]) {
-    assert.ok(screen.includes(`suggestion.${field}`), `SetupScreen must show the ${field} suggestion`);
-  }
-  for (const key of STEAM_SETUP_KEYS) {
+  assert.ok(screen.includes("aria-pressed"), "detected install rows must show a clear selection state");
+  assert.ok(/disabled=\{\s*!selected\s*\}/.test(screen), "Continue must be disabled until a selection exists");
+  assert.ok(screen.includes("platformLabel"), "detected install cards must show the platform label");
+  assert.ok(!screen.includes("suggestion."), "SetupScreen must not render executable/prefix/runner suggestions");
+  assert.ok(!screen.includes("setup.intro") && !screen.includes("Paks"), "SetupScreen must not show the VFS/backup intro");
+  assert.ok(!screen.includes("ArrowLeft") && !screen.includes("setup.steam.back"), "SetupScreen must not have a back/preview flow");
+  assert.ok(!screen.includes("font-mono"), "SetupScreen must not render raw technical paths");
+  for (const key of SETUP_SCREEN_KEYS) {
     assert.ok(screen.includes(`"${key}"`), `SetupScreen must use ${key}`);
   }
+  assert.ok(!/setup\.pathInvalid["']\s*,/.test(screen), "setup.pathInvalid must not pass a path placeholder");
 });
 
 const SETUP_LANGUAGE_KEYS = {
   "setup.language.title": {
-    en: "Choose interface language",
-    ru: "Выберите язык интерфейса",
+    en: "Choose language",
+    ru: "Выберите язык",
   },
   "setup.language.hint": {
-    en: "You can change it later in Settings.",
-    ru: "Позже её можно изменить в настройках.",
+    en: "You can change the language later in Settings.",
+    ru: "Язык можно изменить позже в настройках.",
+  },
+};
+
+const SETUP_COPY = {
+  "setup.found.title": { en: "Game found", ru: "Найдена игра" },
+  "setup.gameName": { en: "S.T.A.L.K.E.R. 2: Heart of Chornobyl", ru: "S.T.A.L.K.E.R. 2: Heart of Chornobyl" },
+  "setup.continue": { en: "Continue", ru: "Продолжить" },
+  "setup.browse": { en: "Choose another folder…", ru: "Выбрать другую папку…" },
+  "setup.noneFound": { en: "No game found. Choose the game folder manually.", ru: "Игра не найдена. Выберите папку вручную." },
+  "setup.pathInvalid": { en: "No Stalker 2 found in that folder.", ru: "В этой папке нет Stalker 2." },
+  "setup.steam.error": {
+    en: "Could not prepare the Steam launch. Check Steam and Proton or choose another folder.",
+    ru: "Не удалось подготовить запуск через Steam. Проверьте Steam и Proton или выберите другую папку.",
   },
 };
 
@@ -195,10 +228,10 @@ test("SetupScreen asks for interface language before detection when language is 
     "language buttons must use native labels from LANGUAGES",
   );
   const languageStep = screen.indexOf("setup.language.title");
-  const detection = screen.indexOf("setup.detected.title");
+  const detection = screen.indexOf("setup.found.title");
   assert.ok(
     languageStep >= 0 && detection >= 0 && languageStep < detection,
-    "language step must render before the detection UI",
+    "language step must render before the game screen",
   );
 });
 
@@ -211,25 +244,16 @@ test("setup language locales contain the pinned English and Russian prompt strin
   }
 });
 
-test("setup locales name only Steam and Lutris detection and include Steam setup keys", () => {
+test("setup locales carry the simplified first-run copy and drop removed preview keys", () => {
   for (const lang of ["en", "ru"]) {
     const dict = readLocale(lang);
-    const none = dict["setup.noneFound"];
-    assert.ok(/steam/i.test(none) && /lutris/i.test(none), `${lang}.json setup.noneFound must name Steam and Lutris`);
-    for (const stale of ["Game Pass", "Xbox", "GOG", "Epic"]) {
-      assert.ok(!none.includes(stale), `${lang}.json setup.noneFound must not claim ${stale} detection`);
+    for (const [key, expected] of Object.entries(SETUP_COPY)) {
+      assert.equal(dict[key], expected[lang], `${lang}.json ${key} must match the pinned value`);
     }
-    const intro = `${dict["setup.intro.before"]} ${dict["setup.intro.after"]}`;
-    const scoped = lang === "en"
-      ? [/steam/i, /vfs/i, /virtual filesystem/i, /untouched/i, /backups/i]
-      : [/steam/i, /vfs/i, /виртуальную файловую систему/i, /нетронутыми/i, /резервн/i];
-    for (const pattern of scoped) {
-      assert.ok(pattern.test(intro), `${lang}.json setup intro must scope VFS to Steam and VFS-enabled runs and mention backups`);
+    for (const key of REMOVED_SETUP_KEYS) {
+      assert.ok(!(key in dict), `${lang}.json must drop removed key ${key}`);
     }
-    for (const key of STEAM_SETUP_KEYS) {
-      assert.equal(typeof dict[key], "string", `${lang}.json missing ${key}`);
-      assert.ok(dict[key].trim().length > 0, `${lang}.json has empty ${key}`);
-    }
+    assert.ok(!/\{\w+\}/.test(dict["setup.pathInvalid"]), `${lang}.json setup.pathInvalid must not keep placeholders`);
   }
 });
 
@@ -266,6 +290,16 @@ test("devMock provides setup fixtures, handlers and a valid default main-shell s
     assert.ok(mock.includes(handler), `devMock missing handler ${handler}`);
   }
   assert.ok(mock.includes("setup=") && mock.includes('"steam"') && mock.includes('"fail"'), "devMock must expose setup fixtures");
+  assert.match(
+    mock,
+    /detected:\s*waiting\s*\?\s*\[\{\s*path:\s*mockSteamPath,\s*platform:\s*"steam"\s*\}\]/,
+    "setup fixtures must supply a detected Steam install",
+  );
+  const setupStart = mock.indexOf('case "setup_' + 'steam_profile":');
+  assert.ok(setupStart >= 0, "devMock must handle setup_steam_profile");
+  const setupEnd = mock.indexOf("case ", setupStart + 1);
+  const setupBody = mock.slice(setupStart, setupEnd > setupStart ? setupEnd : undefined);
+  assert.match(setupBody, /setupFixture\s*===\s*"fail"/, "setup_steam_profile failure must follow the fail fixture");
   assert.ok(mock.includes("gameProfile:"), "devMock default state must include a ready gameProfile");
   assert.ok(!mock.includes('"restore_' + 'vanilla"'), "devMock must not keep the removed restore handler");
 });

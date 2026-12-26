@@ -68,13 +68,18 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - First-run setup appears when no valid game is configured (`!game ||
   !game.valid`). Detection scans Steam libraries and Lutris only; other
   installations use manual folder selection. Startup never auto-selects a
-  detected install. Detected Steam rows and manually chosen folders under a
-  Steam library call `suggest_steam_setup` to show the executable, Proton
-  prefix and compatible runner; confirming calls `setup_steam_profile`, which
-  validates and saves game path, `platform = steam` and the launch profile
-  atomically. Non-Steam/Lutris rows and other manual folders call
-  `set_game_path`, and a missing launch profile keeps the existing launch issue
-  in the main UI. Setup errors render inline and keep the setup screen open.
+  detected install. When the saved language is `auto`, the first screen asks
+  for the interface language and saves it before detection. The game screen
+  shows "Game found" with detected install cards (game title and platform,
+  no raw paths) and one Continue button; the user selects a card or chooses
+  another folder manually. There is no technical launch preview. For a Steam
+  install (detected Steam or a manual folder under `steamapps`), Continue
+  calls `setup_steam_profile`, which validates and saves game path,
+  `platform = steam` and the launch profile atomically. Non-Steam/Lutris
+  folders call `set_game_path`, and a missing launch profile keeps the
+  existing launch issue in the main UI. Setup failures render plain localized
+  messages inline and keep the setup screen open; raw backend error text is
+  not shown in first-run.
 - Run game uses a per-process `LD_PRELOAD` VFS for Steam installations always
   and for other installations when VFS mode (`vfsStaging`) is enabled.
   Every path below the game
