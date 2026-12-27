@@ -1055,7 +1055,17 @@ impl Drop for PtyCleanupGuard {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
                 let waited = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
-                if waited == pid as i32 || waited == -1 {
+                if waited == pid as i32 {
+                    break;
+                }
+                if waited == -1 {
+                    let raw = std::io::Error::last_os_error().raw_os_error();
+                    if raw == Some(libc::EINTR) {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        continue;
+                    }
                     break;
                 }
                 if Instant::now() >= deadline {
