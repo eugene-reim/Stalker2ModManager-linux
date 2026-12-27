@@ -1,6 +1,8 @@
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 struct LaunchFixture {
     root: PathBuf,
@@ -116,6 +118,14 @@ fn spec_json(fixture: &LaunchFixture) -> serde_json::Value {
     serde_json::from_str(&stdout).unwrap()
 }
 
+fn preload(data: &Path) -> String {
+    format!(
+        "{}:{}",
+        data.join("vfs/s2mm-vfs.so").display(),
+        data.join("vfs/s2mm-vfs32.so").display()
+    )
+}
+
 #[test]
 fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     let fixture = launch_fixture("steam");
@@ -128,7 +138,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix));
     assert_eq!(env["PROTONPATH"], path(&fixture.runner));
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun");
-    assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")));
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
@@ -198,7 +208,7 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
     assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix), "{method} prefix");
     assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{method} runner");
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
-    assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")), "{method} VFS preload");
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data), "{method} VFS preload");
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")), "{method} VFS layer");
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
@@ -227,7 +237,7 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
         assert!(env.get(key).is_none(), "{key} must not be set for a non-Steam launch");
     }
     assert_eq!(env["WINEPREFIX"], fixture.wine_prefix.to_string_lossy().as_ref());
-    assert_eq!(env["LD_PRELOAD"], fixture.data.join("vfs/s2mm-vfs.so").to_string_lossy().as_ref());
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
     assert_eq!(spec["argv"], serde_json::json!([
         fixture.umu.to_string_lossy(),
         fixture.exe.to_string_lossy(),
@@ -240,7 +250,7 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
 fn launch_dry_runs_do_not_create_a_data_directory() {
     let data = std::env::temp_dir().join(format!("s2mm-dry-run-{}", uuid::Uuid::new_v4()));
     let mut created_by = Vec::new();
-    for args in [&["launch", "--dry-run"][..], &["vfs", "launch", "--dry-run"][..]] {
+    for args in [&["launch", "--dry-run"][..], &["vfs", "launch", "--dry-run"][..], &["vfs", "run", "--dry-run", "--", "/bin/true"][..]] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
             .args(args)
             .env("S2MM_DATA", &data)
@@ -258,7 +268,7 @@ fn launch_dry_runs_do_not_create_a_data_directory() {
 }
 
 #[test]
-fn help_output_lists_vfs_commands_and_no_run_command() {
+fn help_output_lists_vfs_commands_including_run() {
     let data = std::env::temp_dir().join(format!("s2mm-help-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
         .arg("help")
@@ -276,6 +286,7 @@ fn help_output_lists_vfs_commands_and_no_run_command() {
     for command in [
         "s2mm vfs farm",
         "s2mm vfs launch",
+        "s2mm vfs run",
         "s2mm vfs session",
         "s2mm vfs finish",
     ] {
@@ -285,12 +296,679 @@ fn help_output_lists_vfs_commands_and_no_run_command() {
         );
     }
     assert!(
-        !lines.iter().any(|line| line.starts_with("s2mm vfs run")),
-        "help must not list `s2mm vfs run`: {stdout}"
-    );
-    assert!(
         !data.exists(),
         "help must not create the data directory: {}",
         data.display()
     );
+}
+
+fn fixture_command(fixture: &LaunchFixture, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_stalker2mm"));
+    command
+        .args(args)
+        .env("S2MM_DATA", &fixture.data)
+        .env("HOME", &fixture.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
+        .env_remove("XDG_CURRENT_DESKTOP")
+        .env_remove("XDG_SESSION_DESKTOP")
+        .env_remove("PRESSURE_VESSEL_FILESYSTEMS_RW")
+        .env_remove("LD_PRELOAD");
+    command
+}
+
+fn run_fixture(fixture: &LaunchFixture, args: &[&str]) -> std::process::Output {
+    fixture_command(fixture, args).output().unwrap()
+}
+
+fn add_fixture_mod(fixture: &LaunchFixture) {
+    let files = fixture.data.join("mods/fixture/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("mod.txt"), "from merged mod").unwrap();
+    rewrite_state(fixture, |state| {
+        state["mods"] = serde_json::json!([{
+            "id": "fixture",
+            "name": "Fixture Mod",
+            "version": null,
+            "author": null,
+            "summary": null,
+            "installedAt": 0,
+            "updatedAt": 0,
+            "archiveName": null,
+            "nexus": null,
+            "pictureUrl": null,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [
+                    {"src": "mod.txt", "dest": "Stalker2/Content/Paks/mod.txt"}
+                ],
+                "groups": []
+            }
+        }]);
+        state["profiles"][0]["mods"] = serde_json::json!([{"id": "fixture", "enabled": true}]);
+    });
+}
+
+#[test]
+fn vfs_run_dry_run_prints_command_cwd_and_vfs_env_without_staging() {
+    let fixture = launch_fixture("gog");
+    let (success, stdout, stderr) = dry_run(
+        &fixture,
+        &["vfs", "run", "--dry-run", "--", "/bin/echo", "hello world"],
+    );
+    assert!(success, "vfs run --dry-run failed: {stderr}");
+    let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let env = &spec["env"];
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!(["/bin/echo", "hello world"])
+    );
+    assert_eq!(
+        spec["cwd"],
+        serde_json::json!(path(&std::env::current_dir().unwrap()))
+    );
+    let preload = env["LD_PRELOAD"].as_str().expect("LD_PRELOAD");
+    assert_eq!(preload, path(&fixture.data.join("vfs/s2mm-vfs.so")));
+    assert!(
+        !preload.contains("s2mm-vfs32.so"),
+        "native command must preload only the host 64-bit shim: {preload}"
+    );
+    assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
+    assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
+    assert_eq!(
+        env["S2MM_VFS_LAYER"],
+        path(&fixture.data.join("vfs/layers/merged"))
+    );
+    assert!(
+        env["S2MM_VFS_ALIAS"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "S2MM_VFS_ALIAS must be present and non-empty with a saved profile"
+    );
+    for dir in ["staging", "vfs", "overwrite"] {
+        assert!(
+            !fixture.data.join(dir).exists(),
+            "dry-run must not stage {dir}"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_runs_native_command_through_vfs_without_profile_and_cleans_up() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let paks = fixture.data.join("overwrite/Stalker2/Content/Paks");
+    std::fs::create_dir_all(&paks).unwrap();
+    std::fs::write(paks.join("overlay.txt"), "from overwrite").unwrap();
+    add_fixture_mod(&fixture);
+
+    let script = r#"printf 'visible-out\n'
+if [ ! -f "$S2MM_DATA/staging/lock" ] || [ ! -f "$S2MM_DATA/staging/run.json" ] || [ ! -f "$S2MM_DATA/vfs/session.json" ]; then
+  printf 'session missing\n' >&2
+  exit 9
+fi
+printf 'session=active\n'
+IFS= read -r value < "$S2MM_VFS_ROOT/Stalker2/Content/Paks/overlay.txt"
+printf 'read=%s\n' "$value"
+IFS= read -r mod_value < "$S2MM_VFS_ROOT/Stalker2/Content/Paks/mod.txt"
+printf 'mod=%s\n' "$mod_value"
+printf 'new-file\n' > "$S2MM_VFS_ROOT/Stalker2/Content/Paks/created.txt"
+printf 'root=%s\n' "$S2MM_VFS_ROOT"
+printf 'upper=%s\n' "$S2MM_VFS_UPPER"
+printf 'layer=%s\n' "$S2MM_VFS_LAYER"
+printf 'alias=%s\n' "$S2MM_VFS_ALIAS"
+printf 'preload=%s\n' "$LD_PRELOAD"
+"#;
+    let output = run_fixture(&fixture, &["vfs", "run", "--", "/bin/sh", "-c", script]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "vfs run failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("visible-out"),
+        "stdio must stay visible: {stdout}"
+    );
+    assert!(
+        stdout.contains("session=active"),
+        "VFS session and lock must exist during the run: {stdout}"
+    );
+    assert!(
+        stdout.contains("read=from overwrite"),
+        "command must see Overwrite: {stdout}"
+    );
+    assert!(
+        stdout.contains("mod=from merged mod"),
+        "command must see the merged farm layer: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "preload={}",
+            fixture.data.join("vfs/s2mm-vfs.so").display()
+        )),
+        "LD_PRELOAD must point at the host shim: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("root={}", fixture.game.display())),
+        "S2MM_VFS_ROOT: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "upper={}",
+            fixture.data.join("overwrite").display()
+        )),
+        "S2MM_VFS_UPPER: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "layer={}",
+            fixture.data.join("vfs/layers/merged").display()
+        )),
+        "S2MM_VFS_LAYER: {stdout}"
+    );
+    assert!(
+        stdout.contains("alias="),
+        "S2MM_VFS_ALIAS must be set: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(paks.join("created.txt")).unwrap(),
+        "new-file\n"
+    );
+    assert!(
+        !fixture
+            .game
+            .join("Stalker2/Content/Paks/created.txt")
+            .exists(),
+        "VFS writes must land in Overwrite, not the game folder"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_propagates_exit_status_and_cleans_up_on_failure() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let output = run_fixture(
+        &fixture,
+        &[
+            "vfs",
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'command stderr\\n' >&2; exit 7",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "exit status must propagate\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("command stderr"),
+        "command stderr must stay visible"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_spawn_failure_cleans_up_staging_state() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    let output = run_fixture(
+        &fixture,
+        &["vfs", "run", "--", "/nonexistent/s2mm-vfs-command"],
+    );
+    assert!(!output.status.success(), "missing program must fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("s2mm-vfs-command"),
+        "spawn failure must name the program: {stderr}"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_rejects_missing_command_and_unsupported_forms() {
+    let fixture = launch_fixture("gog");
+    for args in [
+        &["vfs", "run"][..],
+        &["vfs", "run", "--dry-run"][..],
+        &["vfs", "run", "--"][..],
+        &["vfs", "run", "--dry-run", "--"][..],
+        &["vfs", "run", "/bin/true"][..],
+        &["vfs", "run", "--unknown", "--", "/bin/true"][..],
+    ] {
+        let (success, stdout, stderr) = dry_run(&fixture, args);
+        assert!(!success, "{args:?} must fail");
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains("usage: s2mm vfs run [--dry-run] -- <program> [args...]"),
+            "{args:?} must print explicit usage: {combined}"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+struct ProcessGroupGuard(u32);
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            unsafe {
+                libc::kill(-(self.0 as i32), libc::SIGKILL);
+            }
+        }
+    }
+}
+
+fn process_group_alive(pgid: u32) -> bool {
+    unsafe { libc::kill(-(pgid as i32), 0) == 0 }
+}
+
+fn wait_for_child_pid(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                return pid;
+            }
+        }
+        assert!(Instant::now() < deadline, "child pid file was not written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_run_state_pid(fixture: &LaunchFixture) -> (u32, serde_json::Value) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(fixture.data.join("staging/run.json")) {
+            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(pid) = state["pid"].as_u64() {
+                    return (pid as u32, state);
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "vfs run did not record its child pid"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_process_group_gone(pgid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while process_group_alive(pgid) {
+        assert!(
+            Instant::now() < deadline,
+            "process group {pgid} is still alive"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_cli_exit(child: &mut std::process::Child, label: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{label} did not exit in time");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn long_running_vfs_run(fixture: &LaunchFixture, pid_file: &Path) -> std::process::Child {
+    let script = "echo $$ > \"$S2MM_TEST_CHILD_PID_FILE\"\nexec sleep 30\n";
+    fixture_command(fixture, &["vfs", "run", "--", "/bin/sh", "-c", script])
+        .env("S2MM_TEST_CHILD_PID_FILE", pid_file)
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn vfs_run_forwards_sigint_and_sigterm_and_cleans_up() {
+    for (signal, name) in [(libc::SIGINT, "SIGINT"), (libc::SIGTERM, "SIGTERM")] {
+        let fixture = launch_fixture("gog");
+        rewrite_state(&fixture, |state| {
+            state["settings"]["gameProfile"] = serde_json::Value::Null;
+        });
+        std::fs::remove_file(&fixture.umu).unwrap();
+        let pid_file = fixture.root.join("child.pid");
+        let mut parent = long_running_vfs_run(&fixture, &pid_file);
+        let (state_pid, state) = wait_for_run_state_pid(&fixture);
+        let child_pid = wait_for_child_pid(&pid_file);
+        let _guard = ProcessGroupGuard(child_pid);
+        assert_eq!(state_pid, child_pid, "{name}: recorded child pid");
+        assert_eq!(state["kind"], "tool", "{name}: run kind");
+        assert_eq!(state["toolName"], "s2mm vfs run", "{name}: run label");
+        assert_eq!(state["mode"], "vfs", "{name}: run mode");
+        let work_root = fixture.data.join("vfs/work");
+        assert!(
+            std::fs::read_dir(&work_root).unwrap().count() > 0,
+            "{name}: per-run work directory must exist during the run"
+        );
+
+        unsafe {
+            assert_eq!(libc::kill(parent.id() as i32, signal), 0);
+        }
+        let status = wait_for_cli_exit(&mut parent, &format!("vfs run parent ({name})"));
+        assert_eq!(
+            status.code(),
+            Some(128 + signal),
+            "{name}: interrupted CLI must exit with the signal status"
+        );
+        wait_for_process_group_gone(child_pid);
+        for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+            assert!(
+                !fixture.data.join(path).exists(),
+                "{name}: {path} must be cleaned up"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&work_root)
+                .map(|dir| dir.count())
+                .unwrap_or(0),
+            0,
+            "{name}: per-run work directory must be removed"
+        );
+        drop(_guard);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+}
+
+#[test]
+fn vfs_run_recovery_waits_for_a_live_child_after_parent_death() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let pid_file = fixture.root.join("child.pid");
+    let mut parent = long_running_vfs_run(&fixture, &pid_file);
+    let (state_pid, state) = wait_for_run_state_pid(&fixture);
+    let child_pid = wait_for_child_pid(&pid_file);
+    let _guard = ProcessGroupGuard(child_pid);
+    assert_eq!(state_pid, child_pid, "recorded child pid");
+    assert_eq!(
+        state["kind"], "tool",
+        "run kind must not be reported as a game"
+    );
+    assert_eq!(state["toolName"], "s2mm vfs run", "run label");
+    let session_path = fixture.data.join("vfs/session.json");
+    assert!(
+        session_path.is_file(),
+        "session must be active during the run"
+    );
+
+    unsafe {
+        assert_eq!(libc::kill(parent.id() as i32, libc::SIGKILL), 0);
+    }
+    let status = wait_for_cli_exit(&mut parent, "vfs run parent");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(
+        process_group_alive(child_pid),
+        "the child must survive an abrupt parent death"
+    );
+
+    let refused = run_fixture(&fixture, &["staging", "recover"]);
+    assert!(
+        !refused.status.success(),
+        "recovery must refuse while the child is alive\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(fixture.data.join("staging/run.json").is_file());
+    assert!(fixture.data.join("staging/lock").is_file());
+    assert!(session_path.is_file());
+
+    unsafe {
+        assert_eq!(libc::kill(-(child_pid as i32), libc::SIGKILL), 0);
+    }
+    wait_for_process_group_gone(child_pid);
+    let recovered = run_fixture(&fixture, &["staging", "recover"]);
+    assert!(
+        recovered.status.success(),
+        "recovery must finish after the child exits\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&recovered.stdout),
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!session_path.exists());
+    assert_eq!(
+        std::fs::read_dir(fixture.data.join("vfs/work"))
+            .map(|dir| dir.count())
+            .unwrap_or(0),
+        0,
+        "per-run work directory must be removed"
+    );
+    drop(_guard);
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+fn open_pty_pair() -> (std::fs::File, std::fs::File) {
+    use std::os::unix::io::FromRawFd;
+    unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(
+            master >= 0,
+            "posix_openpt failed: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::grantpt(master),
+            0,
+            "grantpt failed: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::unlockpt(master),
+            0,
+            "unlockpt failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let name = libc::ptsname(master);
+        assert!(
+            !name.is_null(),
+            "ptsname failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let pts = std::ffi::CStr::from_ptr(name)
+            .to_string_lossy()
+            .into_owned();
+        let c_pts = std::ffi::CString::new(pts).unwrap();
+        let slave = libc::open(c_pts.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        assert!(
+            slave >= 0,
+            "open pty slave failed: {}",
+            std::io::Error::last_os_error()
+        );
+        (
+            std::fs::File::from_raw_fd(master),
+            std::fs::File::from_raw_fd(slave),
+        )
+    }
+}
+
+fn kill_fixture_run(fixture: &LaunchFixture, child: &mut std::process::Child) {
+    if let Ok(text) = std::fs::read_to_string(fixture.data.join("staging/run.json")) {
+        if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(pid) = state["pid"].as_u64() {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
+fn wait_for_pty_output(
+    rx: &std::sync::mpsc::Receiver<String>,
+    seen: &mut String,
+    needle: &str,
+    fixture: &LaunchFixture,
+    child: &mut std::process::Child,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !seen.contains(needle) {
+        if Instant::now() >= deadline {
+            kill_fixture_run(fixture, child);
+            panic!("timed out waiting for {needle:?}; output: {seen:?}");
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => {
+                seen.push_str(&line);
+                seen.push('\n');
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if !seen.contains(needle) {
+                    kill_fixture_run(fixture, child);
+                    panic!("output closed before {needle:?}; output: {seen:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn vfs_run_interactive_pty_stdin_and_ctrl_c_cleanup() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let script = fixture.root.join("interactive.sh");
+    let pid_file = fixture.root.join("child.pid");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+printf 'ready\n'
+stty -echo || exit 4
+IFS= read -r line || exit 5
+printf 'GOT:%s\n' "$line"
+echo $$ > "$S2MM_TEST_CHILD_PID_FILE"
+IFS= read -r second || exit 6
+printf 'SECOND:%s\n' "$second"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut master, slave) = open_pty_pair();
+    let script_arg = script.to_string_lossy().into_owned();
+    let mut command = fixture_command(&fixture, &["vfs", "run", "--", &script_arg]);
+    command
+        .env("S2MM_TEST_CHILD_PID_FILE", &pid_file)
+        .stdin(std::process::Stdio::from(slave))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    let tx_err = tx.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            match line {
+                Ok(line) => {
+                    let _ = tx.send(format!("out:{line}"));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            match line {
+                Ok(line) => {
+                    let _ = tx_err.send(format!("err:{line}"));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut seen = String::new();
+    wait_for_pty_output(&rx, &mut seen, "ready", &fixture, &mut child);
+    master.write_all(b"hello\n").unwrap();
+    master.flush().unwrap();
+    wait_for_pty_output(&rx, &mut seen, "GOT:hello", &fixture, &mut child);
+
+    let child_pid = wait_for_child_pid(&pid_file);
+    let _guard = ProcessGroupGuard(child_pid);
+    master.write_all(&[3]).unwrap();
+    master.flush().unwrap();
+    let status = wait_for_cli_exit(&mut child, "interactive vfs run");
+    assert_eq!(
+        status.code(),
+        Some(128 + libc::SIGINT),
+        "Ctrl-C must interrupt the interactive child\noutput: {seen}"
+    );
+    wait_for_process_group_gone(child_pid);
+    for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+        assert!(
+            !fixture.data.join(path).exists(),
+            "Ctrl-C must clean up {path}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(fixture.data.join("vfs/work"))
+            .map(|dir| dir.count())
+            .unwrap_or(0),
+        0,
+        "Ctrl-C must remove the per-run work directory"
+    );
+    drop(_guard);
+    std::fs::remove_dir_all(&fixture.root).unwrap();
 }

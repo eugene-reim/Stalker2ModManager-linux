@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use tauri::{AppHandle, Emitter, Manager, State};
 use util::{now, read_json, write_json};
@@ -875,6 +875,105 @@ fn begin_vfs_run(
     attempt
 }
 
+fn record_tool_vfs_session(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    tool: &Tool,
+) -> Result<()> {
+    if let Err(error) = staging.record_session(
+        staging::state::RunKind::Tool,
+        Some(tool.id.clone()),
+        Some(tool.name.clone()),
+        None,
+    ) {
+        return Err(finish_failed_vfs_run(c, game, staging, error));
+    }
+    Ok(())
+}
+
+fn begin_tool_vfs_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    tool: &Tool,
+) -> Result<()> {
+    vfs::shim::ensure_shim(&c.paths.data)?;
+    begin_vfs_run(c, game, staging)?;
+    record_tool_vfs_session(c, game, staging, tool)
+}
+
+fn spawn_tool_session(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    command: std::process::Command,
+    tool: &Tool,
+) -> Result<Child> {
+    let result = (|| -> Result<Child> {
+        staging
+            .spawn_session(
+                command,
+                staging::state::RunKind::Tool,
+                Some(tool.id.clone()),
+                Some(tool.name.clone()),
+            )
+            .with_context(|| tr!("Could not start the tool.", "Не удалось запустить инструмент."))
+    })();
+    match result {
+        Ok(child) => Ok(child),
+        Err(error) => Err(finish_failed_vfs_run(c, game, staging, error)),
+    }
+}
+
+fn finish_failed_vfs_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let finish = staging.finish_run_locked(&game.root());
+    let clear = clear_deployment(c);
+    let cleanup: Result<()> = match (finish, clear) {
+        (Ok(_), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(finish_error), Err(clear_error)) => Err(finish_error.context(format!(
+            "clear deployment also failed: {clear_error:#}"
+        ))),
+    };
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup_error) => {
+            error.context(format!("VFS cleanup also failed: {cleanup_error:#}"))
+        }
+    }
+}
+
+fn open_tool_watched_lock(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+) -> Result<std::fs::File> {
+    match std::fs::File::open(&staging.paths.lock) {
+        Ok(watched) => Ok(watched),
+        Err(error) => Err(finish_failed_vfs_run(c, game, staging, error.into())),
+    }
+}
+
+fn launch_tool_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    tool: &Tool,
+    command: std::process::Command,
+) -> Result<(std::fs::File, Child)> {
+    begin_tool_vfs_run(c, game, staging, tool)?;
+    let watched = open_tool_watched_lock(c, game, staging)?;
+    let child = spawn_tool_session(c, game, staging, command, tool)?;
+    Ok((watched, child))
+}
+
 #[tauri::command]
 async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<StateView> {
     let app_core = core.inner().clone();
@@ -887,7 +986,15 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .find(|tool| tool.id == id)
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
-        let command = tools::command(&tool, &game)?;
+        let plan = plan::build_with_overwrite(&c.db, &game, &c.mods_dir(), Some(&c.paths.overwrite));
+        let command = tools::command(
+            &tool,
+            &game,
+            &c.db.settings,
+            &c.paths.data,
+            &c.paths.overwrite,
+            &plan,
+        )?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
@@ -899,22 +1006,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             ));
         }
         let result = (|| -> Result<StateView> {
-            apply_staged(c, &staging)?;
-            let watched = std::fs::File::open(&staging.paths.lock)?;
-            let child = match staging.spawn_session(
-                    command,
-                    staging::state::RunKind::Tool,
-                    Some(tool.id.clone()),
-                    Some(tool.name.clone()),
-                ).with_context(|| tr!("Could not start the tool.", "Не удалось запустить инструмент.")) {
-                Ok(child) => child,
-                Err(error) => {
-                    if staging.finish_run_locked(Path::new(&game.path)).is_ok() {
-                        let _ = clear_deployment(c);
-                    }
-                    return Err(error);
-                }
-            };
+            let (watched, child) = launch_tool_run(c, &game, &staging, &tool, command)?;
             drop(operation);
             let state = c.state_view();
             spawn_process_watcher(app.clone(), app_core.clone(), game.root(), staging, watched, child);
@@ -1181,9 +1273,8 @@ fn wait_for_owned_shutdown(staging: &staging::state::Staging) {
     );
 }
 
-#[tauri::command]
-async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
-    with_core(&core, move |c| {
+fn save_tool_paths(c: &Core, tool: &Tool) -> Result<(PathBuf, Option<PathBuf>)> {
+    let Some(game) = c.game().filter(|game| game.valid) else {
         let path = tools::validated_path(&tool.path)?;
         let work_dir = tool
             .work_dir
@@ -1207,6 +1298,17 @@ async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
                 ));
             }
         }
+        return Ok((path, work_dir));
+    };
+    let plan = plan::build_with_overwrite(&c.db, &game, &c.mods_dir(), Some(&c.paths.overwrite));
+    let resolved = tools::resolve_paths(tool, &game, &plan, &c.paths.overwrite)?;
+    Ok((resolved.program, resolved.work_dir))
+}
+
+#[tauri::command]
+async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
+    with_core(&core, move |c| {
+        let (path, work_dir) = save_tool_paths(c, &tool)?;
         let name = if tool.name.trim().is_empty() {
             path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Tool".into())
         } else {
@@ -3326,6 +3428,7 @@ fn cli_usage() {
            s2mm profile show [--json]\n\
            s2mm vfs farm [--json]\n\
            s2mm vfs launch [--dry-run]\n\
+           s2mm vfs run [--dry-run] -- <program> [args...]\n\
            s2mm launch --dry-run\n\
            s2mm vfs session [--json]\n\
            s2mm vfs finish [--json]\n\
@@ -3333,6 +3436,348 @@ fn cli_usage() {
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
     );
+}
+
+const VFS_RUN_USAGE: &str = "usage: s2mm vfs run [--dry-run] -- <program> [args...]";
+
+fn parse_vfs_run(args: &[String]) -> Result<(bool, Vec<String>)> {
+    let mut dry_run = false;
+    let mut index = 2;
+    loop {
+        match args.get(index).map(String::as_str) {
+            Some("--dry-run") if !dry_run => {
+                dry_run = true;
+                index += 1;
+            }
+            Some("--") => {
+                index += 1;
+                break;
+            }
+            _ => bail!("{VFS_RUN_USAGE}"),
+        }
+    }
+    let argv: Vec<String> = args[index..].to_vec();
+    if argv.is_empty() {
+        bail!("{VFS_RUN_USAGE}");
+    }
+    Ok((dry_run, argv))
+}
+
+fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<launcher::LaunchSpec> {
+    let cwd = std::env::current_dir().context("read the current directory")?;
+    let layer = staging::farm::layers_root(&core.paths.data).join("merged");
+    let aliases = core
+        .db
+        .settings
+        .game_profile
+        .as_ref()
+        .map(|profile| vfs::shim::aliases(Path::new(&profile.prefix), &game.root()).join("|"))
+        .unwrap_or_default();
+    let mut env = BTreeMap::new();
+    env.insert(
+        "LD_PRELOAD".into(),
+        vfs::shim::shim_path(&core.paths.data).to_string_lossy().into_owned(),
+    );
+    env.insert("S2MM_VFS_ROOT".into(), game.path.clone());
+    env.insert(
+        "S2MM_VFS_UPPER".into(),
+        core.paths.overwrite.to_string_lossy().into_owned(),
+    );
+    env.insert("S2MM_VFS_LAYER".into(), layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_ALIAS".into(), aliases);
+    Ok(launcher::LaunchSpec { argv, cwd, env })
+}
+
+static VFS_RUN_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+static VFS_RUN_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn forward_vfs_run_signal(signal: libc::c_int) {
+    unsafe {
+        let errno = libc::__errno_location();
+        let saved = *errno;
+        VFS_RUN_SIGNAL.store(signal, Ordering::SeqCst);
+        let pgid = VFS_RUN_CHILD_PGID.load(Ordering::SeqCst);
+        if pgid > 0 {
+            libc::kill(-pgid, signal);
+        }
+        *errno = saved;
+    }
+}
+
+struct VfsRunSignalGuard {
+    old_int: libc::sigaction,
+    old_term: libc::sigaction,
+}
+
+impl VfsRunSignalGuard {
+    fn install() -> Result<Self> {
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        VFS_RUN_SIGNAL.store(0, Ordering::SeqCst);
+        let handler: extern "C" fn(libc::c_int) = forward_vfs_run_signal;
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler as usize;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        action.sa_flags = libc::SA_RESTART;
+        let mut old_int: libc::sigaction = unsafe { std::mem::zeroed() };
+        let mut old_term: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGINT, &action, &mut old_int) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("install SIGINT handler");
+        }
+        if unsafe { libc::sigaction(libc::SIGTERM, &action, &mut old_term) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::sigaction(libc::SIGINT, &old_int, std::ptr::null_mut());
+            }
+            return Err(error).context("install SIGTERM handler");
+        }
+        Ok(Self { old_int, old_term })
+    }
+}
+
+impl Drop for VfsRunSignalGuard {
+    fn drop(&mut self) {
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.old_int, std::ptr::null_mut());
+            libc::sigaction(libc::SIGTERM, &self.old_term, std::ptr::null_mut());
+        }
+    }
+}
+
+struct VfsRunGate {
+    read_fd: libc::c_int,
+    write_fd: libc::c_int,
+}
+
+impl VfsRunGate {
+    fn new() -> Result<Self> {
+        let mut fds = [-1; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("create VFS run gate pipe");
+        }
+        Ok(Self { read_fd: fds[0], write_fd: fds[1] })
+    }
+
+    fn child_read_fd(&self) -> libc::c_int {
+        self.read_fd
+    }
+
+    fn close_read_end(&mut self) {
+        if self.read_fd >= 0 {
+            unsafe {
+                libc::close(self.read_fd);
+            }
+            self.read_fd = -1;
+        }
+    }
+
+    fn release(&mut self) {
+        self.close_read_end();
+        if self.write_fd >= 0 {
+            let fd = self.write_fd;
+            self.write_fd = -1;
+            let go = b"g\n";
+            unsafe {
+                let _ = libc::write(fd, go.as_ptr() as *const libc::c_void, go.len());
+                libc::close(fd);
+            }
+        }
+    }
+}
+
+impl Drop for VfsRunGate {
+    fn drop(&mut self) {
+        self.close_read_end();
+        if self.write_fd >= 0 {
+            unsafe {
+                libc::close(self.write_fd);
+            }
+        }
+    }
+}
+
+fn bind_vfs_run_wrapper_command(
+    spec: &launcher::LaunchSpec,
+    gate: &VfsRunGate,
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let read_fd = gate.child_read_fd();
+    let script = format!("IFS= read -r _ <&{read_fd} || exit 125\nexec \"$@\" {read_fd}<&-");
+    let mut command = util::external_command("/bin/sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .args(&spec.argv)
+        .current_dir(&spec.cwd)
+        .envs(&spec.env)
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .process_group(0);
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(read_fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+struct VfsRunTerminalGuard {
+    fd: libc::c_int,
+    original_pgrp: libc::pid_t,
+}
+
+fn with_sigttou_blocked<T>(f: impl FnOnce() -> T) -> T {
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        libc::sigaddset(&mut blocked, libc::SIGTTOU);
+        libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous);
+        let result = f();
+        libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        result
+    }
+}
+
+impl VfsRunTerminalGuard {
+    fn hand_off(child_pgid: libc::pid_t) -> Result<Option<Self>> {
+        let fd = libc::STDIN_FILENO;
+        unsafe {
+            if libc::isatty(fd) != 1 {
+                return Ok(None);
+            }
+            let terminal_session = libc::tcgetsid(fd);
+            if terminal_session < 0 || terminal_session != libc::getsid(0) {
+                return Ok(None);
+            }
+            let original_pgrp = libc::tcgetpgrp(fd);
+            if original_pgrp < 0 || original_pgrp != libc::getpgrp() {
+                return Ok(None);
+            }
+            let handed = with_sigttou_blocked(|| libc::tcsetpgrp(fd, child_pgid));
+            if handed != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("hand the terminal to the VFS run process");
+            }
+            Ok(Some(Self { fd, original_pgrp }))
+        }
+    }
+}
+
+impl Drop for VfsRunTerminalGuard {
+    fn drop(&mut self) {
+        with_sigttou_blocked(|| unsafe {
+            libc::tcsetpgrp(self.fd, self.original_pgrp);
+        });
+    }
+}
+
+fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec) -> Result<()> {
+    let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+    let operation = staging.lock_operation()?;
+    staging.ensure_run_stopped()?;
+    vfs::shim::ensure_shim(&core.paths.data)?;
+    let signals = VfsRunSignalGuard::install()?;
+    begin_vfs_run(core, game, &staging)?;
+    let watched = match std::fs::File::open(&staging.paths.lock) {
+        Ok(file) => file,
+        Err(error) => return Err(finish_failed_vfs_run(core, game, &staging, error.into())),
+    };
+    let execution = (|| -> Result<ExitStatus> {
+        staging
+            .record_session(
+                staging::state::RunKind::Tool,
+                None,
+                Some("s2mm vfs run".into()),
+                None,
+            )
+            .context("record the VFS run state")?;
+        let mut gate = VfsRunGate::new()?;
+        let mut command = bind_vfs_run_wrapper_command(spec, &gate);
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("Could not start {}", spec.argv[0]))?;
+        gate.close_read_end();
+        let pgid = child.id() as i32;
+        if let Err(error) = staging.record_session(
+            staging::state::RunKind::Tool,
+            None,
+            Some("s2mm vfs run".into()),
+            Some(child.id()),
+        ) {
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+            let _ = child.wait();
+            return Err(error.context("record the VFS run process"));
+        }
+        VFS_RUN_CHILD_PGID.store(pgid, Ordering::SeqCst);
+        let pending = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+        if pending > 0 {
+            unsafe {
+                libc::kill(-pgid, pending);
+            }
+        }
+        let terminal = match VfsRunTerminalGuard::hand_off(pgid) {
+            Ok(guard) => guard,
+            Err(error) => {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+                return Err(error);
+            }
+        };
+        gate.release();
+        let result = match child.wait() {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                Err(error).with_context(|| format!("Could not wait for {}", spec.argv[0]))
+            }
+        };
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        drop(terminal);
+        result
+    })();
+    let cleanup = (|| -> Result<()> {
+        if staging.finish_watched_run_locked(&game.root(), &watched)?.is_some() {
+            clear_deployment(core)?;
+        }
+        Ok(())
+    })();
+    let interrupted_signal = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+    drop(signals);
+    drop(operation);
+    let status = match (execution, cleanup) {
+        (Ok(status), Ok(())) => status,
+        (Err(error), Ok(())) => return Err(error),
+        (Ok(_), Err(error)) => return Err(error),
+        (Err(error), Err(cleanup_error)) => {
+            return Err(error.context(format!("VFS cleanup also failed: {cleanup_error:#}")));
+        }
+    };
+    if !status.success() || interrupted_signal > 0 {
+        use std::os::unix::process::ExitStatusExt;
+        let code = if interrupted_signal > 0 && status.success() {
+            128 + interrupted_signal
+        } else {
+            status
+                .code()
+                .unwrap_or_else(|| status.signal().map(|signal| 128 + signal).unwrap_or(1))
+        };
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 fn json_or<F>(json: bool, value: serde_json::Value, text: F)
@@ -3359,8 +3804,14 @@ pub fn run_cli() -> Result<()> {
     }
 
     let subcommand = args.get(1).map(String::as_str);
+    let vfs_run = if matches!((command, subcommand), ("vfs", Some("run"))) {
+        Some(parse_vfs_run(&args)?)
+    } else {
+        None
+    };
     let launch_dry_run = matches!((command, subcommand), ("launch", Some("--dry-run")))
-        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
+        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"))
+        || vfs_run.as_ref().is_some_and(|(dry_run, _)| *dry_run);
     let mut core = load_headless_core(launch_dry_run)?;
     match command {
         "state" => {
@@ -3817,9 +4268,18 @@ pub fn run_cli() -> Result<()> {
         }
         "vfs" => {
             let game = core.require_game()?;
+            let sub = args.get(1).map(String::as_str).unwrap_or("farm");
+            if let Some((dry_run, argv)) = vfs_run {
+                let spec = cli_vfs_run_spec(&core, &game, argv)?;
+                if dry_run {
+                    println!("{}", serde_json::to_string_pretty(&spec)?);
+                    return Ok(());
+                }
+                run_vfs_command(&mut core, &game, &spec)?;
+                return Ok(());
+            }
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
-            let sub = args.get(1).map(String::as_str).unwrap_or("farm");
             if sub == "launch" {
                 let (spec, _) = game_launch_spec(&core, &game, &plan, true)?;
                 if launch_dry_run {
@@ -3892,7 +4352,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:  {}", report.removed);
                     });
                 }
-                _ => bail!("usage: s2mm vfs farm|launch|session|finish"),
+                _ => bail!("usage: s2mm vfs farm|launch|run|session|finish"),
             }
         }
         _ => cli_usage(),
@@ -4830,5 +5290,565 @@ esac
         let update = db.find_mod("mod1").unwrap().update.as_ref().unwrap();
         assert!(update.available);
         assert_eq!(update.latest_version.as_deref(), Some("3.0.10"));
+    }
+
+    fn vfs_game_snapshot(game: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut entries = walkdir::WalkDir::new(game)
+            .into_iter()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let rel = entry
+                    .path()
+                    .strip_prefix(game)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let content = if entry.file_type().is_file() {
+                    Some(std::fs::read(entry.path()).unwrap())
+                } else {
+                    None
+                };
+                (rel, content)
+            })
+            .collect::<Vec<_>>();
+        entries.sort();
+        entries
+    }
+
+    struct VfsToolFixture {
+        root: PathBuf,
+        core: Core,
+        game: GameInfo,
+        staging: staging::state::Staging,
+        tool: Tool,
+    }
+
+    impl VfsToolFixture {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("s2mm-vfs-tool-{tag}-{}", uuid::Uuid::new_v4()));
+            let data = root.join("data");
+            let game_root = root.join("game");
+            std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks/~mods")).unwrap();
+            std::fs::write(game_root.join("Stalker2/Content/Paks/base.pak"), b"base").unwrap();
+            std::fs::create_dir_all(&data).unwrap();
+            let mut core = core_with_library(&data);
+            core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+            let game = core.require_game().unwrap();
+            let staging = staging::state::Staging::new(&data, &core.paths.overwrite);
+            let tool = Tool {
+                id: "isl".into(),
+                name: "ISL Configurator".into(),
+                path: game_root
+                    .join("Stalker2/Improving Stashes Loot/ISL Configurator.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+                args: "--config".into(),
+                work_dir: None,
+            };
+            Self {
+                root,
+                core,
+                game,
+                staging,
+                tool,
+            }
+        }
+
+        fn snapshot(&self) -> Vec<(String, Option<Vec<u8>>)> {
+            vfs_game_snapshot(&self.root.join("game"))
+        }
+
+        fn assert_no_deployment(&self) {
+            assert!(
+                !self.core.paths.deployment.exists(),
+                "deployment.json must not be written"
+            );
+            assert!(!self.staging.paths.manifest.exists());
+            assert!(!self.staging.paths.baseline.exists());
+            assert!(self.core.deployment.files.is_empty());
+        }
+
+        fn plant_stale_deployment(&mut self) {
+            self.core.deployment = Deployment {
+                game_path: self.game.path.clone(),
+                files: vec![model::DeployedFile {
+                    target: "Stalker2/Content/Paks/base.pak".into(),
+                    source: "stale".into(),
+                    mod_id: "stale".into(),
+                    size: 0,
+                    mtime: 0,
+                    backup: None,
+                }],
+                ..Default::default()
+            };
+            write_json(&self.core.paths.deployment, &self.core.deployment).unwrap();
+        }
+    }
+
+    #[test]
+    fn vfs_tool_run_records_vfs_tool_state_and_finishes_without_deployment() {
+        let mut f = VfsToolFixture::new("finish");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+
+        let state = f
+            .staging
+            .status()
+            .unwrap()
+            .run
+            .expect("VFS tool run must write run state");
+        assert_eq!(state.mode, staging::state::RunMode::Vfs);
+        assert_eq!(state.kind, staging::state::RunKind::Tool);
+        assert_eq!(state.tool_id.as_deref(), Some("isl"));
+        assert_eq!(state.tool_name.as_deref(), Some("ISL Configurator"));
+        assert!(f.core.paths.data.join("vfs/s2mm-vfs.so").is_file());
+        assert!(f.core.paths.data.join("vfs/s2mm-vfs32.so").is_file());
+        let session_path = vfs::session::VfsSession::path(&f.core.paths.data);
+        assert!(session_path.is_file());
+        f.assert_no_deployment();
+        assert_eq!(f.snapshot(), before);
+
+        let watched = std::fs::File::open(&f.staging.paths.lock).unwrap();
+        let outcome = f
+            .staging
+            .finish_watched_run_locked(&f.game.root(), &watched)
+            .unwrap()
+            .expect("watched VFS tool run must finish");
+        assert_eq!(outcome, staging::state::RecoveryOutcome::default());
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+        assert!(!session_path.exists());
+        f.assert_no_deployment();
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_run_recovery_clears_vfs_session_and_keeps_game_unchanged() {
+        let mut f = VfsToolFixture::new("recovery");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        let session_path = vfs::session::VfsSession::path(&f.core.paths.data);
+        assert!(session_path.is_file());
+
+        let outcome = f.staging.recover_pending_with(|| false).unwrap();
+        assert_eq!(outcome, staging::state::RecoveryOutcome::default());
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+        assert!(!session_path.exists());
+        f.assert_no_deployment();
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_run_stop_uses_scope_and_finishes_without_deployment() {
+        if std::env::var_os("S2MM_TEST_VFS_TOOL_STOP").is_none() {
+            let dir = std::env::temp_dir()
+                .join(format!("s2mm-vfs-tool-stop-{}", uuid::Uuid::new_v4()));
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let script = bin.join("systemctl");
+            std::fs::write(
+                &script,
+                r#"#!/bin/sh
+case "$2" in
+  show)
+    if [ -e "$S2MM_TEST_VFS_TOOL_STOP/stopped" ]; then
+      printf 'LoadState=loaded\nActiveState=inactive\n'
+    else
+      printf 'LoadState=loaded\nActiveState=active\n'
+    fi ;;
+  stop)
+    touch "$S2MM_TEST_VFS_TOOL_STOP/stopped"
+    exit 0 ;;
+esac
+"#,
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "library_tests::vfs_tool_run_stop_uses_scope_and_finishes_without_deployment",
+                    "--nocapture",
+                ])
+                .env("S2MM_TEST_VFS_TOOL_STOP", &dir)
+                .env("PATH", path)
+                .status()
+                .unwrap();
+            let stopped = dir.join("stopped").is_file();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(status.success(), "VFS tool Stop subtest failed");
+            assert!(stopped, "Stop must dispatch systemctl stop for the tool scope");
+            return;
+        }
+
+        let mut f = VfsToolFixture::new("stop");
+        let before = f.snapshot();
+        let root = f.root.clone();
+        let paths = f.core.paths.clone();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        let mut state: staging::state::RunState = read_json(&f.staging.paths.run).unwrap();
+        state.process_scope = Some(format!("s2mm-run-{}.scope", uuid::Uuid::new_v4().simple()));
+        write_json(&f.staging.paths.run, &state).unwrap();
+        let watched = std::fs::File::open(&f.staging.paths.lock).unwrap();
+        let app_core = AppCore {
+            paths,
+            core: Arc::new(Mutex::new(f.core)),
+            downloads: Default::default(),
+            staging_watch: Arc::new(AtomicBool::new(true)),
+            staging_process: Default::default(),
+        };
+
+        stop_run_impl(&mut app_core.lock(), &app_core, || {}).unwrap();
+        let stop_marker = PathBuf::from(std::env::var_os("S2MM_TEST_VFS_TOOL_STOP").unwrap())
+            .join("stopped");
+        assert!(stop_marker.is_file());
+        assert!(f.staging.paths.run.exists(), "watcher still owns finish");
+        let outcome = f
+            .staging
+            .finish_watched_run_locked(&f.game.root(), &watched)
+            .unwrap()
+            .expect("watched VFS tool run must finish after Stop");
+        assert_eq!(outcome, staging::state::RecoveryOutcome::default());
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+        assert!(!vfs::session::VfsSession::path(&app_core.paths.data).exists());
+        assert!(!app_core.paths.deployment.exists());
+        assert!(app_core.lock().deployment.files.is_empty());
+        assert!(!f.staging.paths.manifest.exists());
+        assert!(!f.staging.paths.baseline.exists());
+        assert_eq!(vfs_game_snapshot(&root.join("game")), before);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_spawn_failure_ends_run_and_keeps_game_unchanged() {
+        if std::env::var_os("S2MM_TEST_VFS_TOOL_SPAWN_FAIL").is_none() {
+            let dir = std::env::temp_dir()
+                .join(format!("s2mm-vfs-tool-spawn-fail-{}", uuid::Uuid::new_v4()));
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let script = bin.join("systemctl");
+            std::fs::write(
+                &script,
+                r#"#!/bin/sh
+if [ "$2" = "show" ]; then
+  printf 'LoadState=not-found\nActiveState=inactive\n'
+fi
+exit 0
+"#,
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "library_tests::vfs_tool_spawn_failure_ends_run_and_keeps_game_unchanged",
+                    "--nocapture",
+                ])
+                .env("S2MM_TEST_VFS_TOOL_SPAWN_FAIL", "1")
+                .env_remove("S2MM_TEST_BINARY")
+                .env("PATH", path)
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(status.success(), "VFS tool spawn failure subtest failed");
+            return;
+        }
+
+        let mut f = VfsToolFixture::new("spawn-fail");
+        let before = f.snapshot();
+        let error = launch_tool_run(
+            &mut f.core,
+            &f.game,
+            &f.staging,
+            &f.tool,
+            std::process::Command::new("/bin/true"),
+        )
+        .expect_err("spawn must fail without S2MM_TEST_BINARY");
+        assert!(
+            format!("{error:#}").contains("Could not start the tool."),
+            "spawn error: {error:#}"
+        );
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+        assert!(!vfs::session::VfsSession::path(&f.core.paths.data).exists());
+        assert!(!f.staging.paths.manifest.exists());
+        assert!(!f.staging.paths.baseline.exists());
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "run_tool launch helpers must not populate deployment state"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap_or_default();
+        assert!(deployment.files.is_empty());
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_spawn_cleanup_failure_preserves_error_and_clears_deployment() {
+        let mut f = VfsToolFixture::new("spawn-cleanup-fail");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        f.plant_stale_deployment();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = spawn_tool_session(
+            &mut f.core,
+            &f.game,
+            &f.staging,
+            std::process::Command::new("/bin/true"),
+            &f.tool,
+        )
+        .expect_err("missing run state must fail spawn");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Could not start the tool."),
+            "spawn error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("No staging run is active"),
+            "original session error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
+        );
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_record_cleanup_failure_preserves_error_and_clears_deployment() {
+        let mut f = VfsToolFixture::new("record-cleanup-fail");
+        let before = f.snapshot();
+        vfs::shim::ensure_shim(&f.core.paths.data).unwrap();
+        begin_vfs_run(&mut f.core, &f.game, &f.staging).unwrap();
+        f.plant_stale_deployment();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = record_tool_vfs_session(&mut f.core, &f.game, &f.staging, &f.tool)
+            .expect_err("missing run state must fail record");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("No staging run is active"),
+            "original session error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
+        );
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_lock_open_failure_finishes_vfs_run() {
+        let mut f = VfsToolFixture::new("lock-open-fail");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        std::fs::remove_file(&f.staging.paths.lock).unwrap();
+        let error = open_tool_watched_lock(&mut f.core, &f.game, &f.staging)
+            .expect_err("missing lock file must fail");
+        assert!(
+            format!("{error:#}").contains("No such file or directory"),
+            "original open error must be preserved: {error:#}"
+        );
+        assert!(!f.staging.paths.run.exists(), "run state must be cleared");
+        assert!(!f.staging.paths.lock.exists(), "lock must be cleared");
+        assert!(
+            !vfs::session::VfsSession::path(&f.core.paths.data).exists(),
+            "VFS session must be cleared"
+        );
+        assert!(!f.staging.paths.manifest.exists());
+        assert!(!f.staging.paths.baseline.exists());
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_lock_open_failure_preserves_cleanup_error() {
+        let mut f = VfsToolFixture::new("lock-open-cleanup-fail");
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        f.plant_stale_deployment();
+        std::fs::remove_file(&f.staging.paths.lock).unwrap();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = open_tool_watched_lock(&mut f.core, &f.game, &f.staging)
+            .expect_err("missing lock file must fail");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("No such file or directory"),
+            "original open error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
+        );
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_run_signal_forwarding_preserves_errno() {
+        let saved_pgid = VFS_RUN_CHILD_PGID.swap(0, Ordering::SeqCst);
+        let saved_signal = VFS_RUN_SIGNAL.swap(0, Ordering::SeqCst);
+        VFS_RUN_CHILD_PGID.store(i32::MAX, Ordering::SeqCst);
+        let preserved = unsafe {
+            *libc::__errno_location() = 12345;
+            forward_vfs_run_signal(libc::SIGTERM);
+            *libc::__errno_location()
+        };
+        let recorded = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+        VFS_RUN_CHILD_PGID.store(saved_pgid, Ordering::SeqCst);
+        VFS_RUN_SIGNAL.store(saved_signal, Ordering::SeqCst);
+        assert_eq!(
+            preserved, 12345,
+            "signal forwarding must restore the interrupted errno"
+        );
+        assert_eq!(recorded, libc::SIGTERM);
+    }
+
+    #[test]
+    fn save_tool_accepts_game_relative_virtual_paths() {
+        let root = std::env::temp_dir()
+            .join(format!("s2mm-save-tool-virtual-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let game_root = root.join("game");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        let overlay = data.join("overwrite/Stalker2/Tools/Overlay Tool/overlay.exe");
+        std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        std::fs::write(&overlay, b"MZ").unwrap();
+        let mut core = core_with_library(&data);
+        core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+        let tool = Tool {
+            id: "overlay".into(),
+            name: "Overlay".into(),
+            path: "Stalker2/Tools/Overlay Tool/overlay.exe".into(),
+            args: String::new(),
+            work_dir: Some("Stalker2/Tools/Overlay Tool".into()),
+        };
+        let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
+        assert_eq!(program, game_root.join("Stalker2/Tools/Overlay Tool/overlay.exe"));
+        assert_eq!(work_dir, Some(game_root.join("Stalker2/Tools/Overlay Tool")));
+
+        let old_configured = Tool {
+            path: game_root
+                .join("STALKER2/tools/overlay tool/OVERLAY.EXE")
+                .to_string_lossy()
+                .into_owned(),
+            work_dir: None,
+            ..tool
+        };
+        let (program, work_dir) = save_tool_paths(&core, &old_configured).unwrap();
+        assert_eq!(program, game_root.join("Stalker2/Tools/Overlay Tool/overlay.exe"));
+        assert_eq!(work_dir, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn vfs_run_terminal_guard_leaves_background_terminal_group_unchanged() {
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(
+                master >= 0,
+                "posix_openpt failed: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let name = libc::ptsname(master);
+            assert!(!name.is_null());
+            let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+            assert!(
+                slave >= 0,
+                "open pty slave failed: {}",
+                std::io::Error::last_os_error()
+            );
+            let session = libc::fork();
+            assert!(
+                session >= 0,
+                "fork failed: {}",
+                std::io::Error::last_os_error()
+            );
+            if session == 0 {
+                if libc::setsid() < 0
+                    || libc::ioctl(slave, libc::TIOCSCTTY, 0) < 0
+                    || libc::dup2(slave, libc::STDIN_FILENO) < 0
+                {
+                    libc::_exit(10);
+                }
+                let background = libc::fork();
+                if background < 0 {
+                    libc::_exit(11);
+                }
+                if background == 0 {
+                    if libc::setpgid(0, 0) < 0 {
+                        libc::_exit(12);
+                    }
+                    let before = libc::tcgetpgrp(libc::STDIN_FILENO);
+                    if before < 0 {
+                        libc::_exit(13);
+                    }
+                    let guard = VfsRunTerminalGuard::hand_off(libc::getpid());
+                    let after = libc::tcgetpgrp(libc::STDIN_FILENO);
+                    let passed = matches!(&guard, Ok(None)) && after == before;
+                    drop(guard);
+                    libc::_exit(if passed { 0 } else { 1 });
+                }
+                let mut status = 0;
+                if libc::waitpid(background, &mut status, 0) != background {
+                    libc::_exit(14);
+                }
+                libc::_exit(if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    15
+                });
+            }
+            libc::close(slave);
+            let mut status = 0;
+            assert_eq!(libc::waitpid(session, &mut status, 0), session);
+            libc::close(master);
+            assert!(
+                libc::WIFEXITED(status),
+                "terminal test child status: {status}"
+            );
+            assert_eq!(
+                libc::WEXITSTATUS(status),
+                0,
+                "a background S2MM process must leave the terminal foreground group unchanged"
+            );
+        }
     }
 }

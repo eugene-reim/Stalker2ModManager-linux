@@ -12,27 +12,57 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compiled shim, embedded into the S2MM binary at build time.
+/// Compiled 64-bit and 32-bit shims, embedded into the S2MM binary at build time.
 const SHIM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/s2mm-vfs.so"));
+const SHIM32: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/s2mm-vfs32.so"));
 
 pub fn shim_bytes() -> &'static [u8] {
     SHIM
+}
+
+pub fn shim32_bytes() -> &'static [u8] {
+    SHIM32
 }
 
 pub fn shim_path(data: &Path) -> PathBuf {
     data.join("vfs").join("s2mm-vfs.so")
 }
 
-/// Writes the shim next to the S2MM data and returns its absolute path.
+pub fn shim32_path(data: &Path) -> PathBuf {
+    data.join("vfs").join("s2mm-vfs32.so")
+}
+
+/// `LD_PRELOAD` value that lets each Wine process load its ELF class shim.
+///
+/// The loader prints a harmless "wrong ELF class" warning for the other shim;
+/// loader log suppression remains issue #70.
+pub fn shim_preload(data: &Path) -> String {
+    format!(
+        "{}:{}",
+        shim_path(data).display(),
+        shim32_path(data).display()
+    )
+}
+
+fn write_if_stale(path: &Path, bytes: &[u8]) -> Result<()> {
+    let outdated = fs::read(path)
+        .map(|current| current != bytes)
+        .unwrap_or(true);
+    if outdated {
+        fs::write(path, bytes).with_context(|| format!("write VFS shim {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Writes both shims next to the S2MM data and returns the 64-bit path.
 pub fn ensure_shim(data: &Path) -> Result<PathBuf> {
     let path = shim_path(data);
+    let path32 = shim32_path(data);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let outdated = fs::read(&path).map(|current| current != SHIM).unwrap_or(true);
-    if outdated {
-        fs::write(&path, SHIM).with_context(|| format!("write VFS shim {}", path.display()))?;
-    }
+    write_if_stale(&path, SHIM)?;
+    write_if_stale(&path32, SHIM32)?;
     Ok(path)
 }
 
@@ -73,6 +103,44 @@ pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embeds_64_bit_and_32_bit_shims() {
+        assert_eq!(shim_bytes().get(4), Some(&2), "64-bit ELF class");
+        assert_eq!(shim32_bytes().get(4), Some(&1), "32-bit ELF class");
+    }
+
+    #[test]
+    fn shim_paths_are_shared_vfs_files_and_preload_joins_both() {
+        let data = Path::new("/data");
+        assert_eq!(shim_path(data), PathBuf::from("/data/vfs/s2mm-vfs.so"));
+        assert_eq!(shim32_path(data), PathBuf::from("/data/vfs/s2mm-vfs32.so"));
+        assert_eq!(
+            shim_preload(data),
+            "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so"
+        );
+    }
+
+    #[test]
+    fn ensure_shim_writes_both_bitnesses_and_refreshes_stale_files() {
+        let base = std::env::temp_dir().join(format!("s2mm-vfs-shims-{}", uuid::Uuid::new_v4()));
+        let shim64 = shim_path(&base);
+        let shim32 = shim32_path(&base);
+        std::fs::create_dir_all(shim64.parent().unwrap()).unwrap();
+        std::fs::write(&shim64, b"stale 64").unwrap();
+        std::fs::write(&shim32, b"stale 32").unwrap();
+
+        ensure_shim(&base).unwrap();
+        assert_eq!(std::fs::read(&shim64).unwrap(), shim_bytes());
+        assert_eq!(std::fs::read(&shim32).unwrap(), shim32_bytes());
+
+        std::fs::write(&shim32, b"corrupt").unwrap();
+        std::fs::remove_file(&shim64).unwrap();
+        ensure_shim(&base).unwrap();
+        assert_eq!(std::fs::read(&shim64).unwrap(), shim_bytes());
+        assert_eq!(std::fs::read(&shim32).unwrap(), shim32_bytes());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn alias_covers_both_wine_prefix_spellings() {

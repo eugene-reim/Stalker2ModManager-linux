@@ -35,3 +35,9 @@ Delegating to the original launcher would retain the dependency; starting Proton
 #57 integrated the unified launcher. Historical GOG acceptance is recorded in
 #57; canonical verification and review are pending or recorded in that issue.
 Real Steam VFS acceptance remains #69 / Phase 4 (decision-17).
+
+#59 extends the saved-profile launch and VFS environment to external tools
+through the VFS run lifecycle on Steam and GOG/Lutris, and adds
+`s2mm vfs run [--dry-run] -- <program> [args...]` for native commands that need
+no launch profile or umu. The earlier note that external-tool launching is
+separate work is superseded by #59; decision-7 records the amendment.

@@ -740,3 +740,467 @@ int main(int argc, char **argv) {
         .unwrap();
     assert_success(&output);
 }
+
+#[test]
+fn both_shim_bitnesses_load_for_matching_process_classes() {
+    let dir = temp("both-classes");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
+    let shim64 = dir.join("s2mm-vfs.so");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let preload = format!("{}:{}", shim64.display(), shim32.display());
+    let source = dir.join("class_probe.c");
+    fs::write(
+        &source,
+        r#"#include <fcntl.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    char buf[64];
+    if (argc != 2) return 2;
+    int fd = open(argv[1], O_RDONLY);
+    if (fd < 0) return 3;
+    ssize_t n = read(fd, buf, sizeof buf);
+    if (n <= 0) return 4;
+    if (write(1, buf, (size_t)n) != n) return 5;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the VFS class probe");
+
+    for (name, arch_flags) in [("probe64", Vec::<&str>::new()), ("probe32", vec!["-m32"])] {
+        let helper = dir.join(name);
+        let build = Command::new(compiler)
+            .args(&arch_flags)
+            .arg("-o")
+            .arg(&helper)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "compile {name}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&helper)
+            .arg(root.join("dir/mod.txt"))
+            .env("LD_PRELOAD", &preload)
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .output()
+            .unwrap();
+        // The mismatched-class preload only makes ld.so print a harmless
+        // "wrong ELF class" warning to stderr; loader log suppression is #70.
+        assert_success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "mod",
+            "{name} must load its matching shim; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let meta_source = dir.join("meta_probe32.c");
+    fs::write(
+        &meta_source,
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "failed: %s\n", stage);
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char path[4096];
+    struct stat64 st;
+    memset(&st, 0xAA, sizeof st);
+    snprintf(path, sizeof path, "%s/dir/mod.txt", root);
+    if (stat64(path, &st) != 0) return fail("stat64 path");
+    if (st.st_size != 3) return fail("stat64 size");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("stat64 inode layout");
+    if (st.st_blksize < 512) return fail("stat64 blksize layout");
+    memset(&st, 0xAA, sizeof st);
+    if (lstat64(path, &st) != 0) return fail("lstat64 path");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("lstat64 inode layout");
+    memset(&st, 0xAA, sizeof st);
+    snprintf(path, sizeof path, "%s/dir/over.txt", root);
+    if (fstatat64(AT_FDCWD, path, &st, 0) != 0) return fail("fstatat64 path");
+    if (st.st_size != 4) return fail("fstatat64 size");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("fstatat64 inode layout");
+    if (st.st_blksize < 512) return fail("fstatat64 blksize layout");
+
+    snprintf(path, sizeof path, "%s/dir", root);
+    DIR *d = opendir(path);
+    if (!d) return fail("opendir");
+    int seen_mod = 0, seen_real = 0, seen_over = 0;
+    struct dirent64 *entry;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "mod.txt")) seen_mod = 1;
+        if (!strcmp(entry->d_name, "real.txt")) seen_real = 1;
+        if (!strcmp(entry->d_name, "over.txt")) seen_over = 1;
+    }
+    closedir(d);
+    if (!seen_mod || !seen_real || !seen_over) return fail("readdir64 merged entries");
+
+    snprintf(path, sizeof path, "%s/dir/over.txt", root);
+    if (truncate64(path, (off64_t)4294967298LL) != 0) return fail("truncate64 grow");
+    memset(&st, 0xAA, sizeof st);
+    if (stat64(path, &st) != 0) return fail("stat64 after truncate");
+    if (st.st_size != (off64_t)4294967298LL) return fail("truncate64 kept 64-bit length");
+    if (truncate64(path, 2) != 0) return fail("truncate64 shrink");
+    memset(&st, 0xAA, sizeof st);
+    if (stat64(path, &st) != 0) return fail("stat64 after shrink");
+    if (st.st_size != 2) return fail("truncate64 shrink size");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let meta = dir.join("meta_probe32");
+    let build = Command::new(compiler)
+        .arg("-m32")
+        .arg("-o")
+        .arg(&meta)
+        .arg(&meta_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile meta_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = Command::new(&meta)
+        .arg(&root)
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit metadata probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("dir/over.txt")).unwrap(),
+        "ov"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dir/real.txt")).unwrap(),
+        "real"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn readdir64_preserves_high_inodes_on_32_bit_shim() {
+    let dir = temp("high-inode-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the 32-bit inode probe");
+    let fake_source = dir.join("fake_stat32.c");
+    fs::write(
+        &fake_source,
+        r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+typedef int (*lstat64_fn)(const char *, struct stat64 *);
+
+int lstat64(const char *path, struct stat64 *st) {
+    static lstat64_fn real;
+    if (!real) real = (lstat64_fn)dlsym(RTLD_NEXT, "lstat64");
+    int rc = real(path, st);
+    if (rc != 0) return rc;
+    const char *target = getenv("S2MM_TEST_HIGH_INO_PATH");
+    if (target && strcmp(path, target) == 0) st->st_ino = (ino64_t)0x123456789ULL;
+    return rc;
+}
+"#,
+    )
+    .unwrap();
+    let fake = dir.join("fake_stat32.so");
+    let build = Command::new(compiler)
+        .args(["-m32", "-shared", "-fPIC", "-o"])
+        .arg(&fake)
+        .arg(&fake_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile fake_stat32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let probe_source = dir.join("ino_probe32.c");
+    fs::write(
+        &probe_source,
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    DIR *d = opendir(argv[1]);
+    if (!d) return 3;
+    struct dirent64 *entry;
+    int found = 0;
+    int rc = 0;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "over.txt")) {
+            found = 1;
+            if (entry->d_ino != (ino64_t)0x123456789ULL) {
+                fprintf(stderr, "d_ino=%llu expected=%llu\n",
+                        (unsigned long long)entry->d_ino,
+                        (unsigned long long)0x123456789ULL);
+                rc = 4;
+                break;
+            }
+        }
+    }
+    closedir(d);
+    if (rc != 0) return rc;
+    if (!found) return 5;
+
+    DIR *legacy = opendir(argv[1]);
+    if (!legacy) return 6;
+    struct dirent *old;
+    int saw_legacy_over = 0;
+    errno = 0;
+    while ((old = readdir(legacy))) {
+        if (!strcmp(old->d_name, "over.txt")) saw_legacy_over = 1;
+    }
+    int legacy_errno = errno;
+    closedir(legacy);
+    if (saw_legacy_over) {
+        fprintf(stderr, "legacy readdir returned over.txt with a truncated inode\n");
+        return 7;
+    }
+    if (legacy_errno != EOVERFLOW) {
+        fprintf(stderr, "legacy readdir errno=%d expected EOVERFLOW\n", legacy_errno);
+        return 8;
+    }
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let probe = dir.join("ino_probe32");
+    let build = Command::new(compiler)
+        .args(["-m32", "-o"])
+        .arg(&probe)
+        .arg(&probe_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile ino_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let preload = format!("{}:{}", shim32.display(), fake.display());
+    let output = Command::new(&probe)
+        .arg(root.join("dir"))
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_TEST_HIGH_INO_PATH", upper.join("dir/over.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit readdir64 inode probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn internal_scans_and_whiteouts_survive_legacy_readdir_eoverflow_on_32_bit_shim() {
+    let dir = temp("legacy-eoverflow-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&root.join("dir/deleted.txt"), "deleted");
+    write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
+    write(&upper.join(".s2mm-whiteout/dir/mod.txt"), "wo");
+    write(&upper.join(".s2mm-whiteout/dir/deleted.txt"), "wo");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the legacy readdir probe");
+    let fake_source = dir.join("fake_legacy_readdir32.c");
+    fs::write(
+        &fake_source,
+        r##"#define _GNU_SOURCE
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+typedef struct dirent *(*readdir_fn)(DIR *);
+
+static int is_target_dir(DIR *dir) {
+    char link[64];
+    char path[4096];
+    int fd = dirfd(dir);
+    if (fd < 0) return 0;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = syscall(SYS_readlink, link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    size_t len = strlen(path);
+    if (len >= 4 && strcmp(path + len - 4, "/dir") == 0) return 1;
+    const char *suffix = "/.s2mm-whiteout";
+    size_t slen = strlen(suffix);
+    if (len >= slen && strcmp(path + len - slen, suffix) == 0) return 1;
+    return 0;
+}
+
+struct dirent *readdir(DIR *dir) {
+    static readdir_fn real;
+    if (!real) real = (readdir_fn)dlsym(RTLD_NEXT, "readdir");
+    if (getenv("S2MM_TEST_LEGACY_EOVERFLOW") && is_target_dir(dir)) {
+        errno = EOVERFLOW;
+        return NULL;
+    }
+    return real(dir);
+}
+"##,
+    )
+    .unwrap();
+    let fake = dir.join("fake_legacy_readdir32.so");
+    let build = Command::new(compiler)
+        .args(["-m32", "-shared", "-fPIC", "-o"])
+        .arg(&fake)
+        .arg(&fake_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile fake_legacy_readdir32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let probe_source = dir.join("legacy_eoverflow_probe32.c");
+    fs::write(
+        &probe_source,
+        r##"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char dir[4096], mod[4096];
+    snprintf(dir, sizeof dir, "%s/dir", argv[1]);
+    snprintf(mod, sizeof mod, "%s/dir/mod.txt", argv[1]);
+    errno = 0;
+    int fd = open(mod, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "whiteouted mod.txt is still readable\n");
+        return 3;
+    }
+    if (errno != ENOENT) {
+        fprintf(stderr, "open errno=%d expected ENOENT\n", errno);
+        return 4;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return 5;
+    struct dirent64 *entry;
+    int seen_real = 0, seen_over = 0, seen_mod = 0, seen_deleted = 0;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "real.txt")) seen_real = 1;
+        if (!strcmp(entry->d_name, "over.txt")) seen_over = 1;
+        if (!strcmp(entry->d_name, "mod.txt")) seen_mod = 1;
+        if (!strcmp(entry->d_name, "deleted.txt")) seen_deleted = 1;
+    }
+    closedir(d);
+    if (!seen_real || !seen_over) {
+        fprintf(stderr, "merged entries missing: real=%d over=%d\n", seen_real, seen_over);
+        return 6;
+    }
+    if (seen_mod || seen_deleted) {
+        fprintf(stderr, "whiteouted entries visible: mod=%d deleted=%d\n", seen_mod, seen_deleted);
+        return 7;
+    }
+    return 0;
+}
+"##,
+    )
+    .unwrap();
+    let probe = dir.join("legacy_eoverflow_probe32");
+    let build = Command::new(compiler)
+        .args(["-m32", "-o"])
+        .arg(&probe)
+        .arg(&probe_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile legacy_eoverflow_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let preload = format!("{}:{}", shim32.display(), fake.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_TEST_LEGACY_EOVERFLOW", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit internal scan probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

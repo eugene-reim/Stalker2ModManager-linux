@@ -140,13 +140,13 @@ I may not be able to investigate or reply. If you want to take the project in yo
 You need Rust, Node.js 20.11 or newer, and the [Tauri Linux prerequisites](https://tauri.app/start/prerequisites/). On Fedora:
 
 ```sh
-sudo dnf install gcc gcc-c++ make pkgconf-pkg-config webkit2gtk4.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo
+sudo dnf install gcc gcc-c++ glibc-devel.i686 make pkgconf-pkg-config webkit2gtk4.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo
 ```
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+sudo apt-get install gcc-multilib libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
 ```sh
