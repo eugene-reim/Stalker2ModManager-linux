@@ -142,6 +142,7 @@ pub fn stage(mods_root: &Path, src: &Path, meta: InstallMeta, existing: Option<&
         nexus,
         picture_url: meta.picture_url.or(existing.and_then(|e| e.picture_url.clone())),
         layout,
+        root_layout: false,
         selection,
         excluded_files: existing.map(|e| e.excluded_files.clone()).unwrap_or_default(),
         dll_targets: existing.map(|e| e.dll_targets.clone()).unwrap_or_default(),

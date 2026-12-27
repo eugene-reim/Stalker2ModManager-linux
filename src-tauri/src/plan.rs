@@ -2,7 +2,7 @@
 //! and finds conflicts between mods (same target file or same asset inside paks).
 
 use crate::game::GameInfo;
-use crate::layout::{resolve, resolve_selected, Classifier, TargetKind};
+use crate::layout::{resolve, resolve_selected, Classifier, ResolvedFile, TargetKind};
 use crate::model::{Db, ModEntry};
 use crate::pak;
 use crate::util::{file_meta, slugify};
@@ -95,6 +95,26 @@ fn injection_for(entry: &ModEntry, logical: &str) -> Option<String> {
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(logical))
         .and_then(|(_, name)| injection_name(name))
+}
+
+fn apply_injection(entry: &ModEntry, game: &GameInfo, logical: &str, target: String, kind: TargetKind) -> String {
+    match (kind, injection_for(entry, logical)) {
+        (TargetKind::Binary, Some(name)) => {
+            let prefix = format!("{}/", game.binaries_dir);
+            match target.strip_prefix(&prefix) {
+                Some(rest)
+                    if !rest.is_empty()
+                        && !rest.contains('/')
+                        && !rest.contains('\\')
+                        && rest.to_lowercase().ends_with(".dll") =>
+                {
+                    format!("{prefix}{name}")
+                }
+                _ => target,
+            }
+        }
+        _ => target,
+    }
 }
 
 /// Validates a game-relative path chosen for an unclassified file.
@@ -204,6 +224,86 @@ pub fn pak_target(game: &GameInfo, prio: usize, mod_name: &str, file: &str, add_
     format!("{}/{:03}_{}_{}{}.{}", game.mods_dir, prio, slugify(mod_name, 20), stem, suffix, ext)
 }
 
+/// Infers a target kind from a game-relative target path.
+fn target_kind(target: &str) -> TargetKind {
+    let lower = target.to_lowercase();
+    let ext = crate::util::ext_lower(target);
+    if lower.starts_with("stalker2/mods/") {
+        TargetKind::ZoneKit
+    } else if lower.starts_with("stalker2/binaries/win64/") {
+        if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary }
+    } else if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
+        TargetKind::Pak
+    } else if ext == "asi" {
+        TargetKind::Asi
+    } else if ext == "dll" {
+        TargetKind::Binary
+    } else {
+        TargetKind::GameFile
+    }
+}
+
+struct RootLayoutFile {
+    src: PathBuf,
+    logical: String,
+    mapped: bool,
+}
+
+fn resolve_root_layout_files(
+    files_dir: &Path,
+    entry: &ModEntry,
+    include_excluded: bool,
+) -> Vec<RootLayoutFile> {
+    let mut files = Vec::new();
+    for item in walkdir::WalkDir::new(files_dir).into_iter().flatten() {
+        if !item.file_type().is_file() {
+            continue;
+        }
+        let root_rel = crate::util::rel_path(files_dir, item.path());
+        if root_rel.is_empty() {
+            continue;
+        }
+        let (logical, mapped) = match crate::roots::root_path_to_virtual(&root_rel) {
+            Ok(logical) => (logical, true),
+            Err(_) => (root_rel, false),
+        };
+        if !include_excluded
+            && entry
+                .excluded_files
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(&logical))
+        {
+            continue;
+        }
+        files.push(RootLayoutFile {
+            src: item.path().to_path_buf(),
+            logical,
+            mapped,
+        });
+    }
+    files.sort_by(|a, b| a.logical.to_lowercase().cmp(&b.logical.to_lowercase()));
+    files
+}
+
+/// Resolves selected files for a mod regardless of its layout. Root-layout entries
+/// use the shared root table; logical-layout entries keep the existing Classifier layout.
+pub fn resolve_mod_files(files_dir: &Path, entry: &ModEntry, include_excluded: bool) -> Vec<ResolvedFile> {
+    if entry.root_layout {
+        resolve_root_layout_files(files_dir, entry, include_excluded)
+            .into_iter()
+            .filter(|file| file.mapped)
+            .map(|file| ResolvedFile {
+                src: file.src,
+                logical: file.logical,
+            })
+            .collect()
+    } else if include_excluded {
+        resolve_selected(files_dir, entry)
+    } else {
+        resolve(files_dir, entry)
+    }
+}
+
 /// Plans one mod as if it were enabled (used for details view too).
 pub fn plan_mod(db: &Db, game: &GameInfo, mods_root: &Path, mod_id: &str, prio: usize) -> (Vec<PlannedFile>, ModPlanInfo) {
     let (files, _, info) = plan_mod_full(db, game, mods_root, mod_id, prio, false);
@@ -236,14 +336,19 @@ pub fn plan_mod_full(
     let mut out = Vec::new();
     let mut out_dirs = Vec::new();
     let Some(entry) = db.find_mod(mod_id) else { return (out, out_dirs, info) };
-    let files = if include_excluded {
-        resolve_selected(&mod_files_dir(mods_root, mod_id), entry)
-    } else {
-        resolve(&mod_files_dir(mods_root, mod_id), entry)
+    let files_dir = mod_files_dir(mods_root, mod_id);
+    let root_resolved = entry.root_layout.then(|| resolve_root_layout_files(&files_dir, entry, include_excluded));
+    let files: Vec<ResolvedFile> = match &root_resolved {
+        Some(root_files) => root_files
+            .iter()
+            .map(|file| ResolvedFile { src: file.src.clone(), logical: file.logical.clone() })
+            .collect(),
+        None if include_excluded => resolve_selected(&files_dir, entry),
+        None => resolve(&files_dir, entry),
     };
     let preserve = db.settings.preserve_structure;
     let classifier = Classifier::new_with_layout(game, &files, &entry.name, &entry.layout.root, preserve);
-    for f in files {
+    for (index, f) in files.into_iter().enumerate() {
         // Generated patches deploy at the target of the mod they patch, regardless of
         // their own archive layout. This makes the VFS layer choose exactly one file.
         if let Some(target) = entry
@@ -252,21 +357,32 @@ pub fn plan_mod_full(
             .find(|(logical, _)| logical.eq_ignore_ascii_case(&f.logical))
             .map(|(_, target)| target.clone())
         {
-            let lower = target.to_lowercase();
-            let ext = crate::util::ext_lower(&target);
-            let kind = if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
-                TargetKind::Pak
-            } else if ext == "asi" {
-                TargetKind::Asi
-            } else if lower.starts_with("stalker2/mods/") {
-                TargetKind::ZoneKit
-            } else {
-                TargetKind::GameFile
-            };
+            let kind = target_kind(&target);
             let (size, mtime) = file_meta(&f.src);
             info.kinds.insert(kind);
             info.files += 1;
             out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            continue;
+        }
+        if entry.root_layout {
+            let mapped = root_resolved.as_ref().is_some_and(|files| files[index].mapped);
+            if mapped {
+                let target = f.logical.clone();
+                let kind = target_kind(&target);
+                let target = apply_injection(entry, game, &f.logical, target, kind);
+                let (size, mtime) = file_meta(&f.src);
+                info.kinds.insert(kind);
+                info.files += 1;
+                out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            } else if let Some(target) = resolve_forced_file_target(entry, &f.logical) {
+                let (size, mtime) = file_meta(&f.src);
+                info.kinds.insert(TargetKind::GameFile);
+                info.files += 1;
+                info.forced.push(f.logical.clone());
+                out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind: TargetKind::GameFile, size, mtime });
+            } else {
+                info.unmapped.push(f.logical);
+            }
             continue;
         }
         match classifier.classify(&f.logical) {
@@ -283,23 +399,7 @@ pub fn plan_mod_full(
                 };
                 // A user-chosen injection name only applies to root DLLs next to
                 // the executable; nested binaries keep their original path.
-                let target = match (kind, injection_for(entry, &f.logical)) {
-                    (TargetKind::Binary, Some(name)) => {
-                        let prefix = format!("{}/", game.binaries_dir);
-                        match target.strip_prefix(&prefix) {
-                            Some(rest)
-                                if !rest.is_empty()
-                                    && !rest.contains('/')
-                                    && !rest.contains('\\')
-                                    && rest.to_lowercase().ends_with(".dll") =>
-                            {
-                                format!("{prefix}{name}")
-                            }
-                            _ => target,
-                        }
-                    }
-                    _ => target,
-                };
+                let target = apply_injection(entry, game, &f.logical, target, kind);
                 let (size, mtime) = file_meta(&f.src);
                 info.kinds.insert(kind);
                 info.files += 1;
@@ -353,27 +453,17 @@ pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
 }
 
 fn overwrite_kind(target: &str) -> TargetKind {
-    let lower = target.to_lowercase();
-    let ext = crate::util::ext_lower(target);
-    if lower.starts_with("stalker2/mods/") && !matches!(ext.as_str(), "asi" | "dll") {
-        TargetKind::ZoneKit
-    } else if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
-        TargetKind::Pak
-    } else if ext == "asi" {
-        TargetKind::Asi
-    } else if ext == "dll" {
-        TargetKind::Binary
-    } else {
-        TargetKind::GameFile
-    }
+    target_kind(target)
 }
 
 fn overwrite_ignored(path: &Path) -> bool {
     // VFS bookkeeping (whiteouts) lives inside Overwrite but is not a mod file.
-    if path
-        .components()
-        .any(|part| part.as_os_str().to_string_lossy().starts_with(".s2mm-"))
-    {
+    if path.components().any(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(".s2mm-")
+    }) {
         return true;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -426,14 +516,25 @@ pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrit
 
     if let Some(root) = overwrite.filter(|root| root.is_dir()) {
         plan.per_mod.entry(OVERWRITE_MOD_ID.into()).or_default();
+        // Dry-run planning is read-only: keep an unmigrated legacy Overwrite
+        // visible until the next real command migrates it.
+        let root_keyed = crate::roots::overwrite_is_root_keyed(root);
         for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
             if !entry.file_type().is_file() || overwrite_ignored(entry.path()) {
                 continue;
             }
-            let target = crate::util::rel_path(root, entry.path());
-            if target.is_empty() {
+            let storage_rel = crate::util::rel_path(root, entry.path()).replace('\\', "/");
+            if storage_rel.is_empty() {
                 continue;
             }
+            let target = if root_keyed {
+                let Ok(target) = crate::roots::overwrite_virtual(&storage_rel) else {
+                    continue;
+                };
+                target
+            } else {
+                storage_rel
+            };
             let kind = overwrite_kind(&target);
             let (size, mtime) = file_meta(entry.path());
             let file = PlannedFile {
@@ -665,7 +766,7 @@ mod tests {
         db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
 
         let overwrite = root.join("overwrite");
-        let overwrite_file = overwrite.join("Stalker2/Content/Paks/~mods/a.pak");
+        let overwrite_file = overwrite.join("~mods/a.pak");
         std::fs::create_dir_all(overwrite_file.parent().unwrap()).unwrap();
         std::fs::write(&overwrite_file, b"overwrite").unwrap();
         let game = GameInfo { path: root.join("game").to_string_lossy().into_owned(), ..game() };
@@ -677,6 +778,7 @@ mod tests {
         let winner = plan.files.iter().find(|f| f.target == "Stalker2/Content/Paks/~mods/a.pak").unwrap();
         assert_eq!(winner.mod_id, OVERWRITE_MOD_ID);
         assert_eq!(winner.src, overwrite_file);
+        assert_eq!(winner.logical, "Stalker2/Content/Paks/~mods/a.pak");
         assert!(plan.per_mod.contains_key(OVERWRITE_MOD_ID));
         assert_eq!(plan.per_mod.get(OVERWRITE_MOD_ID).unwrap().files, 1);
         assert_eq!(plan.per_mod.get("m").unwrap().covered, 1);
@@ -685,6 +787,297 @@ mod tests {
         }));
 
         assert!(!game.abs("Stalker2/Content/Paks/~mods/a.pak").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_maps_all_three_roots_and_hides_internal_files() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-overwrite-plan-roots-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let overwrite = root.join("overwrite");
+        for rel in [
+            "~mods/Wrapper/Mod_P.pak",
+            "Win64/ue4ss/Mods/X/Scripts/main.lua",
+            "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+            ".s2mm-layout",
+            ".s2mm-whiteout/Stalker2/Content/GameLite/GameData.cfg",
+            "UnknownRoot/stray.txt",
+        ] {
+            let path = overwrite.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"data").unwrap();
+        }
+        let game = game();
+        let plan =
+            build_with_overwrite(&Db::default(), &game, &root.join("mods"), Some(&overwrite));
+        let targets: BTreeMap<&str, &PlannedFile> =
+            plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
+        assert_eq!(
+            plan.files.len(),
+            3,
+            "{:?}",
+            plan.files.iter().map(|f| &f.target).collect::<Vec<_>>()
+        );
+        for target in [
+            "Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak",
+            "Stalker2/Binaries/Win64/ue4ss/Mods/X/Scripts/main.lua",
+            "Stalker2/Content/GameLite/GameData.cfg",
+        ] {
+            let file = targets[target];
+            assert_eq!(file.mod_id, OVERWRITE_MOD_ID);
+            assert_eq!(file.logical, target);
+            assert_eq!(
+                file.src,
+                overwrite.join(crate::roots::overwrite_rel(target).unwrap())
+            );
+        }
+        assert_eq!(
+            targets["Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak"].kind,
+            TargetKind::Pak
+        );
+        assert_eq!(
+            targets["Stalker2/Binaries/Win64/ue4ss/Mods/X/Scripts/main.lua"].kind,
+            TargetKind::Binary
+        );
+        assert_eq!(
+            targets["Stalker2/Content/GameLite/GameData.cfg"].kind,
+            TargetKind::GameFile
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn plan_maps_unmigrated_legacy_overwrite_read_only() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-overwrite-plan-legacy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let overwrite = root.join("overwrite");
+        for (rel, bytes) in [
+            (
+                "Stalker2/Content/Paks/~mods/a.pak",
+                b"pak".as_slice(),
+            ),
+            ("Stalker2/Binaries/Win64/dwmapi.dll", b"dll".as_slice()),
+            ("Custom/Readme.txt", b"readme".as_slice()),
+            (".S2MM-internal", b"secret".as_slice()),
+            ("Custom/.S2MM-nested", b"secret".as_slice()),
+        ] {
+            let path = overwrite.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let plan = build_with_overwrite(&Db::default(), &game(), &root.join("mods"), Some(&overwrite));
+        let targets: BTreeMap<&str, &PlannedFile> =
+            plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
+        assert_eq!(
+            plan.files.len(),
+            3,
+            "{:?}",
+            plan.files.iter().map(|f| &f.target).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            targets["Stalker2/Content/Paks/~mods/a.pak"].kind,
+            TargetKind::Pak
+        );
+        assert_eq!(
+            targets["Stalker2/Binaries/Win64/dwmapi.dll"].kind,
+            TargetKind::Binary
+        );
+        assert_eq!(
+            targets["Custom/Readme.txt"].kind,
+            TargetKind::GameFile
+        );
+        assert!(overwrite.join("Stalker2/Content/Paks/~mods/a.pak").is_file());
+        assert!(overwrite.join("Stalker2/Binaries/Win64/dwmapi.dll").is_file());
+        assert!(overwrite.join("Custom/Readme.txt").is_file());
+        assert!(overwrite.join(".S2MM-internal").is_file());
+        assert!(overwrite.join("Custom/.S2MM-nested").is_file());
+        assert!(!overwrite.join(".s2mm-layout").exists());
+        assert!(!overwrite.join("~mods").exists());
+        assert!(!overwrite.join("Win64").exists());
+        assert!(!overwrite.join("GameRoot").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn root_layout_mods_map_files_directly_across_all_three_roots() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-root-layout-plan-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let files = mods.join("m").join("files");
+        for rel in [
+            "~mods/Wrapper/Mod_P.pak",
+            "Win64/dwmapi.dll",
+            "Win64/plugin.ini",
+            "Win64/plugin.asi",
+            "Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
+            "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+            "GameRoot/Stalker2/Mods/plugin_mod.asi",
+            "GameRoot/Stalker2/Mods/plugin_mod.dll",
+            "UnknownRoot/ignored.txt",
+        ] {
+            let path = files.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"data").unwrap();
+        }
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "name": "Rooted",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "rootLayout": true,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap();
+        let mut db = Db::default();
+        db.mods.push(entry);
+        db.profile_mut().mods.push(ProfileMod {
+            id: "m".into(),
+            enabled: true,
+        });
+
+        let (planned, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        let by_target: BTreeMap<&str, &PlannedFile> =
+            planned.iter().map(|f| (f.target.as_str(), f)).collect();
+        assert_eq!(
+            planned.len(),
+            8,
+            "{:?}",
+            planned.iter().map(|f| &f.target).collect::<Vec<_>>()
+        );
+
+        let pak = by_target["Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak"];
+        assert_eq!(pak.kind, TargetKind::Pak);
+        assert_eq!(pak.logical, pak.target);
+
+        let dll = by_target["Stalker2/Binaries/Win64/dwmapi.dll"];
+        assert_eq!(dll.kind, TargetKind::Binary);
+        assert_eq!(dll.logical, dll.target);
+
+        let lua = by_target["Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua"];
+        assert_eq!(lua.kind, TargetKind::Binary);
+        assert_eq!(lua.logical, lua.target);
+
+        let ini = by_target["Stalker2/Binaries/Win64/plugin.ini"];
+        assert_eq!(ini.kind, TargetKind::Binary);
+        let asi = by_target["Stalker2/Binaries/Win64/plugin.asi"];
+        assert_eq!(asi.kind, TargetKind::Asi);
+
+        let mod_asi = by_target["Stalker2/Mods/plugin_mod.asi"];
+        assert_eq!(mod_asi.kind, TargetKind::ZoneKit);
+        assert_eq!(mod_asi.logical, mod_asi.target);
+        let mod_dll = by_target["Stalker2/Mods/plugin_mod.dll"];
+        assert_eq!(mod_dll.kind, TargetKind::ZoneKit);
+        assert_eq!(mod_dll.logical, mod_dll.target);
+
+        // Root-layout kinds must match the logical-layout Classifier.
+        let classifier_paths = [
+            "Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
+            "Stalker2/Binaries/Win64/plugin.ini",
+            "Stalker2/Binaries/Win64/plugin.asi",
+            "Stalker2/Mods/plugin_mod.asi",
+            "Stalker2/Mods/plugin_mod.dll",
+        ];
+        let classifier_files: Vec<ResolvedFile> = classifier_paths
+            .iter()
+            .map(|logical| ResolvedFile {
+                src: PathBuf::new(),
+                logical: (*logical).to_string(),
+            })
+            .collect();
+        let test_game = game();
+        let classifier = Classifier::new_with_layout(&test_game, &classifier_files, "Rooted", "", true);
+        for (logical, planned_kind) in [
+            (classifier_paths[0], lua.kind),
+            (classifier_paths[1], ini.kind),
+            (classifier_paths[2], asi.kind),
+            (classifier_paths[3], mod_asi.kind),
+            (classifier_paths[4], mod_dll.kind),
+        ] {
+            let (_, kind) = classifier.classify(logical).expect(logical);
+            assert_eq!(kind, planned_kind, "classifier kind for {logical}");
+        }
+
+        let game_file = by_target["Stalker2/Content/GameLite/GameData.cfg"];
+        assert_eq!(game_file.kind, TargetKind::GameFile);
+        assert_eq!(game_file.logical, game_file.target);
+
+        assert_eq!(info.unmapped, vec!["UnknownRoot/ignored.txt".to_string()]);
+        assert!(info.forced.is_empty());
+
+        // Unmapped invalid-root files remain forceable and use the displayed path.
+        db.find_mod_mut("m").unwrap().forced_files.insert(
+            "UnknownRoot/ignored.txt".into(),
+            "Stalker2/Custom/Forced.txt".into(),
+        );
+        let (forced, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(forced
+            .iter()
+            .any(|f| f.target == "Stalker2/Custom/Forced.txt"));
+        assert_eq!(info.forced, vec!["UnknownRoot/ignored.txt".to_string()]);
+        assert!(info.unmapped.is_empty());
+        db.find_mod_mut("m").unwrap().forced_files.clear();
+
+        db.find_mod_mut("m")
+            .unwrap()
+            .excluded_files
+            .insert("UnknownRoot/ignored.txt".into());
+        let (_, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(
+            info.unmapped.is_empty(),
+            "excluded unmapped path must not be reported"
+        );
+        db.find_mod_mut("m").unwrap().excluded_files.clear();
+
+        // User-confirmed DLL injection names still apply to root DLLs.
+        db.find_mod_mut("m")
+            .unwrap()
+            .dll_targets
+            .insert("Stalker2/Binaries/Win64/dwmapi.dll".into(), "version.dll".into());
+        let (renamed, _) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(renamed
+            .iter()
+            .any(|f| f.target == "Stalker2/Binaries/Win64/version.dll"));
+        assert!(!renamed
+            .iter()
+            .any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
+        db.find_mod_mut("m").unwrap().dll_targets.clear();
+
+        // Exclusions use the displayed game-relative logical path.
+        db.find_mod_mut("m")
+            .unwrap()
+            .excluded_files
+            .insert("Stalker2/Content/GameLite/GameData.cfg".into());
+        let (filtered, _) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(filtered
+            .iter()
+            .all(|f| f.target != "Stalker2/Content/GameLite/GameData.cfg"));
+        let (with_excluded, _) = plan_mod_with(&db, &game(), &mods, "m", 1, true);
+        assert!(with_excluded
+            .iter()
+            .any(|f| f.target == "Stalker2/Content/GameLite/GameData.cfg"));
+
+        // Fixed targets still take precedence over the root mapping.
+        db.find_mod_mut("m").unwrap().excluded_files.clear();
+        db.find_mod_mut("m").unwrap().fixed_targets.insert(
+            "Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak".into(),
+            "Stalker2/Custom/Moved.pak".into(),
+        );
+        let (fixed, _) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(fixed
+            .iter()
+            .any(|f| f.target == "Stalker2/Custom/Moved.pak"));
+        assert!(!fixed
+            .iter()
+            .any(|f| f.target == "Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

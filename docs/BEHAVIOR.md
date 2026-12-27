@@ -18,9 +18,24 @@ S2MM data directory:
   vfs/layers/merged/      # hard-linked merged mod layer
   vfs/work/<run>/         # per-run work directory
   vfs/session.json        # active VFS session
+  overwrite/.s2mm-layout  # Overwrite layout marker (`v2`)
+  overwrite/~mods/<rel>   # Overwrite files for Stalker2/Content/Paks/~mods
+  overwrite/Win64/<rel>   # Overwrite files for Stalker2/Binaries/Win64
+  overwrite/GameRoot/<rel> # Overwrite files for all other game-relative paths
+  overwrite/.s2mm-whiteout/<game-rel> # delete markers keyed by full game-relative path
   mods/<id>/files/        # extracted mod library
+  mods/<id>/files/<root>/<rel> # root-layout mod (`rootLayout: true`)
   mangohud.conf           # generated MangoHud overlay config (when enabled)
 ```
+
+Overwrite physical storage is root-keyed (`~mods`, `Win64`, `GameRoot`); plan
+targets, Overwrite listings and `overwrite` CLI paths remain full
+game-relative paths. Two mod-file UI labels (mod config file lists and
+keybinding file labels) are relative to the mod's `files/` directory and
+therefore root-prefixed for root-layout mods (for example
+`Win64/UE4SS-settings.ini`); the physical path remains the request value. Old
+logical-layout mods (`rootLayout: false`, the default) keep their existing
+`files/` layout.
 
 Lutris game configs live under `~/.local/share/lutris/games/*.yml`.
 Do not hardcode the user's game path; use detection/settings.
@@ -93,14 +108,58 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   written to `<data>/vfs/` on demand. `LD_PRELOAD` lists both shim paths so
   each Wine process loads the matching ELF class; the loader may print a
   harmless wrong-ELF-class warning for the other shim, and suppressing that log
-  remains issue #70. Layers,
+  remains issue #70. Both shims map virtual upper paths to root-keyed Overwrite
+  storage using `S2MM_VFS_UPPER_ROOTS` (`virtual-prefix=root-folder` entries
+  joined by `|`, default
+  `Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot`);
+  the merged layer and real game folder stay full virtual paths and whiteout
+  keys stay game-relative. A missing or empty value uses the default mapping;
+  malformed or reserved values disable the shim. Layers,
   work directories and the session file live under `<data>/vfs/`; the backend
-  modules are `src-tauri/src/vfs/{mod,shim,exec,session}.rs` and
-  `src-tauri/src/staging/farm.rs`. Aliases cover
+  modules are `src-tauri/src/vfs/{mod,shim,exec,session}.rs`,
+  `src-tauri/src/roots.rs` and `src-tauri/src/vfs/shim.c`; the shared root
+  helpers and migration live in `src-tauri/src/roots.rs`. The session fields
+  are `game`, `upper` (absolute Overwrite root path), `work` and `layers`
+  (absolute host paths), `startedAt`, `origins` (lowercase game-relative
+  target -> `{modId, source}` object, with `source` the absolute winning mod
+  file path) and `upperBefore` (lowercase game-relative targets present in
+  Overwrite before the run).
+  Aliases cover
   Wine and Steam compatdata prefixes (`dosdevices/c:` and `z:`); drive symlinks
   created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call
   time. `open`/`openat`, stdio entry points (`fopen`, `fopen64`, `freopen`,
   `creat`) and the directory, stat, unlink, rename and link calls are hooked.
+- Shared root mapping: `~mods` -> `Stalker2/Content/Paks/~mods`, `Win64` ->
+  `Stalker2/Binaries/Win64`, and `GameRoot` -> game root (empty virtual prefix
+  and fallback for all other game-relative paths). Matching is case-insensitive
+  on prefixes while preserving relative casing; absolute paths, `..`, drive
+  colons, reserved `.s2mm-*` components and unknown root folders are rejected.
+  Overwrite stores files as `<overwrite>/<root>/<rel>`: `~mods/<rel>`,
+  `Win64/<rel>` and `GameRoot/<game-relative path>`. Physical root folders and
+  `.s2mm-*` metadata are hidden from Overwrite listings, plan and CLI listings;
+  plan targets and `overwrite` CLI paths remain game-relative. Mod config and
+  keybinding file labels are relative to the mod's `files/` directory and
+  root-prefixed for root-layout mods; the physical relative path stays the
+  request value.
+- Overwrite layout migration: startup (GUI setup) and non-dry CLI commands run
+  a one-time migration under the operation lock before using Overwrite. Old
+  flat entries move from `Stalker2/Content/Paks/~mods/<rel>` to `~mods/<rel>`,
+  from `Stalker2/Binaries/Win64/<rel>` to `Win64/<rel>`, and all other old
+  entries to `GameRoot/<old rel>`; `.s2mm-whiteout` and reserved `.s2mm-*`
+  entries are preserved. `<overwrite>/.s2mm-layout` holds `v2`; root-keyed
+  folders without a marker get the marker, a current marker makes migration a
+  no-op, and collisions, existing non-empty targets or non-directory ancestors
+  fail with a localized error without changing files (the GUI reports the
+  migration failure and closes; dry-run launch/run commands read an unmigrated
+  Overwrite read-only without migrating). No backup migration/restoration or
+  automatic game-folder migration is added.
+- Root-layout mods store files as `mods/<id>/files/<root>/<rel>` with
+  `ModEntry.root_layout` (`rootLayout` in JSON, default `false`). Create-mod
+  from Overwrite moves files into their root folders, sets root layout and
+  preserves wrapper folders and file names; sync into a root-layout mod writes
+  `<root>/<rel>`. Existing logical-layout mods keep the classifier and their
+  current `files/` layout; exclusions, forced files/dirs, fixed targets, plan
+  mapping and keybind scanning work for both.
 - VFS write routing is MO2/USVFS-compatible: an existing Overwrite file is
   updated in place; an existing active mod-layer file is written in place to the
   winning mod source in the mod library (including mod configs), including
@@ -109,9 +168,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   clears its whiteout); a base-game-only file is copied up to Overwrite so the
   original stays intact; new files, including logs, crash dumps and
   `vkd3d-proton.cache.write`, land in Overwrite; deleting a mod-layer file
-  creates a whiteout under `<overwrite>/.s2mm-whiteout` (hidden from the plan)
-  that stays until recreated, and recreating a deleted base-only or new path
-  creates a new Overwrite object and clears its whiteout. A delete-only whiteout
+  creates a whiteout under `<overwrite>/.s2mm-whiteout` keyed by the full
+  game-relative path (hidden from the plan) that stays until recreated, and
+  recreating a deleted base-only or new path creates a new Overwrite object and
+  clears its whiteout. A delete-only whiteout
   keeps hiding the file while its source stays untouched. A failed read-write
   (`r+`) open preserves the whiteout, leaves the mod source untouched and
   creates no Overwrite parents.
@@ -146,7 +206,8 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
   native command against the current farm and Overwrite with `LD_PRELOAD` set
   to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
-  `S2MM_VFS_LAYER` and `S2MM_VFS_ALIAS` in the environment; stdio stays
+  `S2MM_VFS_LAYER`, `S2MM_VFS_UPPER_ROOTS` and `S2MM_VFS_ALIAS` in the
+  environment; stdio stays
   visible, the command's exit status is propagated, and the VFS staging
   lock/session is cleaned up on success and error. On an interactive terminal,
   Ctrl-Z/SIGTSTP stops the child, restores the terminal foreground group to
@@ -188,10 +249,22 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - After a successful finish, the VFS session file and per-run work directory
   are cleared; no legacy tracking state is kept and the next Run starts fresh.
 - Overwrite (`<data>/overwrite`) is the highest-priority pseudo-mod
-  (`__overwrite__`) and participates in every Run. Writes reach Overwrite (or
+  (`__overwrite__`) and participates in every Run. Physical storage is
+  root-keyed (`~mods/`, `Win64/`, `GameRoot/`) with the `.s2mm-layout` marker;
+  the Overwrite page and plan show logical game-relative paths, while mod
+  config and keybinding labels stay relative to `files/` and root-prefixed for
+  root-layout mods. Writes reach Overwrite (or
   the winning mod source for active mod files) while the game runs and stay
   there after finish. The real game folder is never modified by S2MM;
   manual/baseline game files are preserved, never deleted by S2MM.
+- The `overwrite` CLI uses logical game-relative paths (`s2mm overwrite list`,
+  `s2mm overwrite import <game-relative path...>`, `s2mm overwrite sync
+  <mod-id> [--path <game-relative path>]`, `s2mm overwrite create-mod <name>`,
+  `s2mm overwrite clear`). Import moves a game-folder file into matching root
+  storage; sync moves Overwrite files into the target mod (`<root>/<rel>` for a
+  root-layout mod, classifier layout for an old logical-layout mod); create-mod
+  creates a root-layout mod and clears Overwrite; clear removes data and
+  whiteouts while preserving the layout marker.
 - UE4SS is a VFS target for Lua mods, but must be installed manually.
 - After changing exclusions or DLL target names the change takes effect on the
   next Run.
@@ -207,18 +280,19 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   and `.cmd` use the profile's Proton/umu runtime, and `.sh` runs natively on
   Linux. Program and working directory paths may be absolute or relative to
   the game folder; virtual-only paths resolve through the active plan and
-  Overwrite. Absolute program and working-directory paths physically inside
-  the S2MM mod library map to their winning active VFS plan target; disabled,
-  excluded, unmapped or whiteouted library paths return a localized error and
-  never launch the physical library file.
+  Overwrite root mapping, and whiteout checks use the full game-relative path.
+  Absolute program and working-directory paths physically inside the S2MM mod
+  library map to their winning active VFS plan target; disabled, excluded,
+  unmapped or whiteouted library paths return a localized error and never
+  launch the physical library file.
   A virtual working directory inside the game folder without a physical
   counterpart falls back to the nearest existing physical ancestor; a host path
   outside the game folder and mod library is used as-is when it exists, and a
   missing one is an error. Arguments are parsed into argv without a shell.
-  Tool runs use the full VFS lifecycle, their writes land in Overwrite or the
-  winning mod source, and the real game folder stays unchanged. `.sh` tools
-  preload both shim classes (`s2mm-vfs.so` and `s2mm-vfs32.so`); `s2mm vfs run`
-  preloads only the 64-bit host shim.
+  Tool runs use the full VFS lifecycle, their writes land in Overwrite root
+  storage or the winning mod source, and the real game folder stays unchanged.
+  `.sh` tools preload both shim classes (`s2mm-vfs.so` and `s2mm-vfs32.so`);
+  `s2mm vfs run` preloads only the 64-bit host shim.
 - Unclassified files can be force-installed through `ModEntry.forced_files`
   (logical path -> target). An empty value means “derive the target”: from the
   closest selected ancestor folder, otherwise `Stalker2/<logical>`.

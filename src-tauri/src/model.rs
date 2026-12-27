@@ -322,6 +322,10 @@ pub struct ModEntry {
     pub nexus: Option<NexusRef>,
     pub picture_url: Option<String>,
     pub layout: ModLayout,
+    /// Files are stored under `files/<root>/<rel>` and mapped with the shared
+    /// root table instead of the logical-layout classifier.
+    #[serde(default)]
+    pub root_layout: bool,
     /// group id -> selected option ids
     #[serde(default)]
     pub selection: BTreeMap<String, Vec<String>>,
@@ -530,6 +534,34 @@ mod tests {
         assert_eq!(db.profiles[0].name, "Default");
         assert!(db.profiles[0].mods.is_empty());
         assert_eq!(db.active_profile, "default");
+    }
+
+    #[test]
+    fn root_layout_flag_defaults_false_and_roundtrips() {
+        let base = serde_json::json!({
+            "id": "m",
+            "name": "M",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        });
+        let legacy: ModEntry = serde_json::from_value(base).unwrap();
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap().get("rootLayout"),
+            Some(&serde_json::json!(false)),
+            "existing logical-layout entries must default rootLayout to false"
+        );
+
+        let rooted: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "r",
+            "name": "R",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "rootLayout": true,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&rooted).unwrap()["rootLayout"], true);
     }
 
     #[test]

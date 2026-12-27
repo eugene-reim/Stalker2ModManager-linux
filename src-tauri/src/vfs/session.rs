@@ -76,11 +76,19 @@ pub fn upper_files(upper: &Path) -> std::collections::BTreeSet<String> {
     let mut files = std::collections::BTreeSet::new();
     if upper.is_dir() {
         for entry in walkdir::WalkDir::new(upper).into_iter().flatten() {
-            if entry.file_type().is_file() {
-                let rel = crate::util::rel_path(upper, entry.path()).replace('\\', "/");
-                if !rel.is_empty() {
-                    files.insert(rel.to_lowercase());
-                }
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = crate::util::rel_path(upper, entry.path()).replace('\\', "/");
+            if rel.is_empty()
+                || rel
+                    .split('/')
+                    .any(|part| part.to_ascii_lowercase().starts_with(".s2mm-"))
+            {
+                continue;
+            }
+            if let Ok(virtual_rel) = crate::roots::overwrite_virtual(&rel) {
+                files.insert(virtual_rel.to_lowercase());
             }
         }
     }
@@ -204,7 +212,10 @@ mod tests {
         let upper = root.join("overwrite");
         let source = root.join("mods/m/files/Stalker2/Config/engine.ini");
         let work = crate::staging::farm::make_work(&data, "session").unwrap();
-        write(&upper.join("Stalker2/Config/engine.ini"), "runtime");
+        write(
+            &upper.join("GameRoot/Stalker2/Config/engine.ini"),
+            "runtime",
+        );
         write(&source, "original");
 
         let session = VfsSession {
@@ -228,11 +239,56 @@ mod tests {
         finish(&data, &upper).unwrap();
         assert_eq!(fs::read_to_string(&source).unwrap(), "original");
         assert_eq!(
-            fs::read_to_string(upper.join("Stalker2/Config/engine.ini")).unwrap(),
+            fs::read_to_string(upper.join("GameRoot/Stalker2/Config/engine.ini")).unwrap(),
             "runtime"
         );
         assert!(!work.exists());
         assert!(VfsSession::load(&data).unwrap().is_none());
+    }
+
+    #[test]
+    fn upper_files_returns_virtual_keys_and_skips_internal_metadata() {
+        let upper = temp("upper-files");
+        write(&upper.join("~mods/Foo.pak"), "pak");
+        write(&upper.join("Win64/ue4ss/Mods/X/Scripts/main.lua"), "lua");
+        write(&upper.join("GameRoot/Stalker2/Config/engine.ini"), "cfg");
+        write(&upper.join(".s2mm-layout"), "v2\n");
+        write(&upper.join(".s2mm-whiteout/Stalker2/Config/engine.ini"), "");
+        write(&upper.join("UnknownRoot/stray.txt"), "stray");
+        assert_eq!(
+            upper_files(&upper),
+            [
+                "stalker2/binaries/win64/ue4ss/mods/x/scripts/main.lua".to_string(),
+                "stalker2/config/engine.ini".to_string(),
+                "stalker2/content/paks/~mods/foo.pak".to_string(),
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[test]
+    fn finish_prunes_empty_dirs_and_preserves_layout_marker() {
+        let root = temp("finish-prune");
+        let data = root.join("data");
+        let upper = root.join("overwrite");
+        let work = crate::staging::farm::make_work(&data, "prune").unwrap();
+        write(&upper.join(".s2mm-layout"), "v2\n");
+        fs::create_dir_all(upper.join("Win64/ue4ss/Mods/Empty")).unwrap();
+        let session = VfsSession {
+            game: root.join("game").to_string_lossy().into_owned(),
+            upper: upper.to_string_lossy().into_owned(),
+            work: work.to_string_lossy().into_owned(),
+            layers: vec![],
+            started_at: 1,
+            origins: Default::default(),
+            upper_before: Default::default(),
+        };
+        session.save(&data).unwrap();
+        finish(&data, &upper).unwrap();
+        assert!(upper.join(".s2mm-layout").is_file());
+        assert!(!upper.join("Win64/ue4ss/Mods/Empty").exists());
+        assert!(!work.exists());
     }
 
     #[test]
