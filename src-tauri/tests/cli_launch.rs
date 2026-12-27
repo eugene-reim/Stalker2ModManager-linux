@@ -979,13 +979,21 @@ printf 'SECOND:%s\n' "$second"
 
 struct PtyCleanupGuard {
     root: PathBuf,
+    data: PathBuf,
+    events: PathBuf,
+    pid_file: PathBuf,
+    supervisor: Option<u32>,
     pids: Vec<u32>,
 }
 
 impl PtyCleanupGuard {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: PathBuf, data: PathBuf, events: PathBuf, pid_file: PathBuf) -> Self {
         Self {
             root,
+            data,
+            events,
+            pid_file,
+            supervisor: None,
             pids: Vec::new(),
         }
     }
@@ -995,13 +1003,65 @@ impl PtyCleanupGuard {
             self.pids.push(pid);
         }
     }
+
+    fn watch_supervisor(&mut self, pid: u32) {
+        self.watch(pid);
+        self.supervisor = Some(pid);
+    }
+
+    fn collect_process_groups(&self) -> Vec<u32> {
+        let mut pids = self.pids.clone();
+        if let Ok(text) = std::fs::read_to_string(&self.pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                pids.push(pid);
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(&self.events) {
+            for line in text.lines() {
+                let rest = line
+                    .strip_prefix("spawned pid=")
+                    .or_else(|| line.strip_prefix("started pid="));
+                if let Some(rest) = rest {
+                    if let Ok(pid) = rest.trim().parse::<u32>() {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(self.data.join("staging/run.json")) {
+            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(pid) = state["pid"].as_u64() {
+                    pids.push(pid as u32);
+                }
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
 }
 
 impl Drop for PtyCleanupGuard {
     fn drop(&mut self) {
-        for pid in &self.pids {
-            unsafe {
-                libc::kill(-(*pid as i32), libc::SIGKILL);
+        for pid in self.collect_process_groups() {
+            if pid > 0 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
+        if let Some(pid) = self.supervisor {
+            let mut status: libc::c_int = 0;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let waited = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
+                if waited == pid as i32 || waited == -1 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
         let _ = std::fs::remove_dir_all(&self.root);
@@ -1149,6 +1209,12 @@ fn vfs_run_pty_supervisor_helper() {
     }
     use std::os::unix::process::CommandExt;
 
+    if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        panic!(
+            "mark control fd close-on-exec failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
     for signal in [libc::SIGTSTP, libc::SIGCONT, libc::SIGCHLD] {
         reset_signal_default(signal);
     }
@@ -1170,6 +1236,7 @@ fn vfs_run_pty_supervisor_helper() {
         .process_group(0);
     let child = command.spawn().expect("spawn s2mm in PTY supervisor");
     let pid = child.id() as libc::pid_t;
+    append_pty_event(&events_path, &format!("spawned pid={pid}"));
     let mut status: libc::c_int = 0;
     loop {
         let waited = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
@@ -1208,10 +1275,7 @@ fn vfs_run_pty_supervisor_helper() {
                 continue;
             }
             let fg = unsafe { libc::tcgetpgrp(0) };
-            append_pty_event(
-                &events_path,
-                &format!("exited code=-1 signal=0 fg={fg}"),
-            );
+            append_pty_event(&events_path, &format!("exited code=-1 signal=0 fg={fg}"));
             panic!("waitpid failed: {error}");
         }
         if libc::WIFSTOPPED(status) {
@@ -1345,8 +1409,13 @@ printf 'SECOND:%s\n' "$second"
         libc::close(control_read);
     }
     let supervisor_pid = supervisor.id();
-    let mut cleanup = PtyCleanupGuard::new(fixture.root.clone());
-    cleanup.watch(supervisor_pid);
+    let mut cleanup = PtyCleanupGuard::new(
+        fixture.root.clone(),
+        fixture.data.clone(),
+        events_path.clone(),
+        pid_file.clone(),
+    );
+    cleanup.watch_supervisor(supervisor_pid);
 
     wait_for_file_contains(&log_path, "ready", "interactive script ready");
     master.write_all(b"hello\n").unwrap();
