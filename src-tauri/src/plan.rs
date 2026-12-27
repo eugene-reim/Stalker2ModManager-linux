@@ -514,6 +514,9 @@ pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrit
 
     if let Some(root) = overwrite.filter(|root| root.is_dir()) {
         plan.per_mod.entry(OVERWRITE_MOD_ID.into()).or_default();
+        // Dry-run planning is read-only: keep an unmigrated legacy Overwrite
+        // visible until the next real command migrates it.
+        let root_keyed = crate::roots::overwrite_is_root_keyed(root);
         for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
             if !entry.file_type().is_file() || overwrite_ignored(entry.path()) {
                 continue;
@@ -522,8 +525,13 @@ pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrit
             if storage_rel.is_empty() {
                 continue;
             }
-            let Ok(target) = crate::roots::overwrite_virtual(&storage_rel) else {
-                continue;
+            let target = if root_keyed {
+                let Ok(target) = crate::roots::overwrite_virtual(&storage_rel) else {
+                    continue;
+                };
+                target
+            } else {
+                storage_rel
             };
             let kind = overwrite_kind(&target);
             let (size, mtime) = file_meta(entry.path());
@@ -836,6 +844,57 @@ mod tests {
             targets["Stalker2/Content/GameLite/GameData.cfg"].kind,
             TargetKind::GameFile
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn plan_maps_unmigrated_legacy_overwrite_read_only() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-overwrite-plan-legacy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let overwrite = root.join("overwrite");
+        for (rel, bytes) in [
+            (
+                "Stalker2/Content/Paks/~mods/a.pak",
+                b"pak".as_slice(),
+            ),
+            ("Stalker2/Binaries/Win64/dwmapi.dll", b"dll".as_slice()),
+            ("Custom/Readme.txt", b"readme".as_slice()),
+        ] {
+            let path = overwrite.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let plan = build_with_overwrite(&Db::default(), &game(), &root.join("mods"), Some(&overwrite));
+        let targets: BTreeMap<&str, &PlannedFile> =
+            plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
+        assert_eq!(
+            plan.files.len(),
+            3,
+            "{:?}",
+            plan.files.iter().map(|f| &f.target).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            targets["Stalker2/Content/Paks/~mods/a.pak"].kind,
+            TargetKind::Pak
+        );
+        assert_eq!(
+            targets["Stalker2/Binaries/Win64/dwmapi.dll"].kind,
+            TargetKind::Binary
+        );
+        assert_eq!(
+            targets["Custom/Readme.txt"].kind,
+            TargetKind::GameFile
+        );
+        assert!(overwrite.join("Stalker2/Content/Paks/~mods/a.pak").is_file());
+        assert!(overwrite.join("Stalker2/Binaries/Win64/dwmapi.dll").is_file());
+        assert!(overwrite.join("Custom/Readme.txt").is_file());
+        assert!(!overwrite.join(".s2mm-layout").exists());
+        assert!(!overwrite.join("~mods").exists());
+        assert!(!overwrite.join("Win64").exists());
+        assert!(!overwrite.join("GameRoot").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

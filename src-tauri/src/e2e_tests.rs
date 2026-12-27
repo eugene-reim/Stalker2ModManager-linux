@@ -630,6 +630,32 @@ fn overwrite_files_and_clear_use_root_layout_and_keep_internal_metadata() {
 }
 
 #[test]
+fn overwrite_files_skips_root_named_top_level_files() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-root-files-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    let data = tmp.join("data");
+    let overwrite = data.join("overwrite");
+    std::fs::create_dir_all(&overwrite).unwrap();
+    for name in ["~mods", "Win64", "GameRoot"] {
+        std::fs::write(overwrite.join(name), b"not a folder").unwrap();
+    }
+    let mut core = core_for(&data, &game_root);
+    assert!(
+        core.overwrite_files().is_empty(),
+        "root folder names must not surface as blank or directory file entries"
+    );
+    let error = crate::overwrite_create_mod_impl(&mut core, "Broken").unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("Overwrite is empty"), "{text}");
+    assert!(!text.contains("Unsupported Overwrite path:"), "{text}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
 fn overwrite_import_accepts_logical_paths_and_writes_root_storage() {
     let tmp = std::env::temp_dir().join(format!(
         "s2mm-overwrite-import-{}",

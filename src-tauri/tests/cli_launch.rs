@@ -634,6 +634,34 @@ fn add_fixture_mod(fixture: &LaunchFixture) {
 }
 
 #[test]
+fn launch_dry_run_reads_unmigrated_legacy_overwrite_without_mutating_it() {
+    let fixture = launch_fixture("gog");
+    let overwrite = fixture.data.join("overwrite");
+    let legacy_dll = overwrite.join("Stalker2/Binaries/Win64/dwmapi.dll");
+    std::fs::create_dir_all(legacy_dll.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_dll, b"MZ").unwrap();
+    let (success, stdout, stderr) = launch_dry_run(&fixture);
+    assert!(
+        success,
+        "vfs launch --dry-run failed: {stderr}"
+    );
+    let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let overrides = spec["env"]["WINEDLLOVERRIDES"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        overrides.split(';').any(|entry| entry.contains("dwmapi") && entry.contains("n,b")),
+        "legacy Overwrite DLL must reach dry-run WINEDLLOVERRIDES: {overrides}"
+    );
+    assert_eq!(std::fs::read(&legacy_dll).unwrap(), b"MZ");
+    assert!(!overwrite.join("Win64/dwmapi.dll").exists());
+    assert!(!overwrite.join("GameRoot").exists());
+    assert!(!overwrite.join(".s2mm-layout").exists());
+    assert!(!fixture.data.join("staging").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
 fn overwrite_cli_migrates_old_layout_and_reports_logical_paths() {
     let fixture = launch_fixture("gog");
     let overwrite = fixture.data.join("overwrite");
@@ -697,7 +725,7 @@ fn overwrite_cli_migration_collision_fails_without_changes() {
     assert!(!output.status.success(), "collision must refuse migration");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("migration refused"),
+        stderr.contains("migration collision"),
         "collision error must be clear: {stderr}"
     );
     assert_eq!(std::fs::read(&old).unwrap(), b"old");

@@ -40,6 +40,7 @@ use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use util::{now, read_json, write_json};
 
 type Res<T> = std::result::Result<T, String>;
@@ -185,15 +186,17 @@ impl Core {
                 // Keep recognized root entries visible even when a deeper
                 // component is invalid, so create-mod/sync can report it.
                 let (root, rest) = rel.split_once('/').unwrap_or((rel.as_str(), ""));
+                if rest.is_empty() {
+                    return None;
+                }
                 crate::roots::ROOT_TABLE.iter().find_map(|(name, prefix)| {
                     if !name.eq_ignore_ascii_case(root) {
                         return None;
                     }
-                    Some(match (prefix.is_empty(), rest.is_empty()) {
-                        (true, true) => String::new(),
-                        (true, false) => rest.to_string(),
-                        (false, true) => (*prefix).to_string(),
-                        (false, false) => format!("{prefix}/{rest}"),
+                    Some(if prefix.is_empty() {
+                        rest.to_string()
+                    } else {
+                        format!("{prefix}/{rest}")
                     })
                 })
             })
@@ -4093,6 +4096,48 @@ pub fn run_cli() -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+enum StartupFailure {
+    OperationBusy(anyhow::Error),
+    Migration(anyhow::Error),
+}
+
+fn prepare_startup_migration(
+    staging: &staging::state::Staging,
+    overwrite: &Path,
+) -> std::result::Result<Option<anyhow::Error>, StartupFailure> {
+    let _operation = staging
+        .lock_operation()
+        .map_err(StartupFailure::OperationBusy)?;
+    let recovery_error = staging.recover_pending_locked().err();
+    roots::migrate_overwrite(overwrite).map_err(StartupFailure::Migration)?;
+    Ok(recovery_error)
+}
+
+fn startup_failure_message(failure: &StartupFailure) -> (String, String) {
+    match failure {
+        StartupFailure::OperationBusy(error) => (
+            tr!("S2MM is busy", "S2MM занят"),
+            tr!(
+                "Another S2MM operation is in progress. Close it and start S2MM again.\n\n{details}",
+                "Другая операция S2MM ещё выполняется. Завершите её и снова запустите S2MM.\n\n{details}",
+                details = format!("{error:#}")
+            ),
+        ),
+        StartupFailure::Migration(error) => (
+            tr!(
+                "Overwrite layout migration failed",
+                "Ошибка переноса раскладки Overwrite"
+            ),
+            tr!(
+                "S2MM could not migrate the Overwrite folder and will close to protect your files.\n\n{details}",
+                "S2MM не удалось перенести папку Overwrite, поэтому приложение будет закрыто для защиты файлов.\n\n{details}",
+                details = format!("{error:#}")
+            ),
+        ),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if vfs::exec::is_exec_invocation() {
@@ -4124,24 +4169,34 @@ pub fn run() {
             // A leftover VFS run or stale lock is recovered before the UI offers
             // another launch.
             let staging = staging::state::Staging::new(&paths.data, &paths.overwrite);
-            let (recovery_error, migration_result) = match staging.lock_operation() {
-                Ok(_operation) => {
-                    let recovery_error = staging.recover_pending_locked().err();
-                    (
-                        recovery_error,
-                        roots::migrate_overwrite(&paths.overwrite),
-                    )
+            match prepare_startup_migration(&staging, &paths.overwrite) {
+                Ok(recovery_error) => {
+                    if let Some(e) = recovery_error {
+                        recovery_warnings.push(tr!(
+                            "VFS recovery failed: {e:#}",
+                            "Не удалось восстановить VFS: {e:#}",
+                            e = e
+                        ));
+                    }
                 }
-                Err(e) => (None, Err(e)),
-            };
-            if let Some(e) = recovery_error {
-                recovery_warnings.push(tr!(
-                    "VFS recovery failed: {e:#}",
-                    "Не удалось восстановить VFS: {e:#}",
-                    e = e
-                ));
+                Err(failure) => {
+                    let (title, message) = startup_failure_message(&failure);
+                    eprintln!("{title}: {message}");
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(message)
+                        .title(title)
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                        .buttons(tauri_plugin_dialog::MessageDialogButtons::Ok)
+                        .show(move |_| {
+                            handle.exit(1);
+                        });
+                    return Ok(());
+                }
             }
-            migration_result?;
             match nxm_startup_action(nexus::ENABLED, db.settings.nxm_handler) {
                 NxmStartup::Register => {
                     // Refresh the desktop entry too: the AppImage path can change
@@ -4310,6 +4365,61 @@ mod library_tests {
             nexus_user: None,
             recovery_warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn startup_migration_classifies_lock_contention_and_presents_localized_error() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-startup-migration-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        std::fs::create_dir_all(&overwrite).unwrap();
+        let staging = staging::state::Staging::new(&data, &overwrite);
+
+        let held = staging.lock_operation().unwrap();
+        let failure = prepare_startup_migration(&staging, &overwrite).unwrap_err();
+        assert!(
+            matches!(failure, StartupFailure::OperationBusy(_)),
+            "{failure:?}"
+        );
+        let (title, message) = startup_failure_message(&failure);
+        assert!(title.contains("busy"), "{title}");
+        assert!(
+            message.contains("Another S2MM operation"),
+            "{message}"
+        );
+        drop(held);
+
+        for (rel, bytes) in [
+            ("~mods/New.pak", b"new".as_slice()),
+            (
+                "Stalker2/Content/Paks/~mods/Old.pak",
+                b"old".as_slice(),
+            ),
+        ] {
+            let path = overwrite.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let failure = prepare_startup_migration(&staging, &overwrite).unwrap_err();
+        assert!(
+            matches!(failure, StartupFailure::Migration(_)),
+            "{failure:?}"
+        );
+        let (title, message) = startup_failure_message(&failure);
+        assert!(
+            title.contains("Overwrite layout migration failed"),
+            "{title}"
+        );
+        assert!(
+            message.contains("collision") && message.contains("Stalker2"),
+            "{message}"
+        );
+        assert!(!overwrite.join(".s2mm-layout").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

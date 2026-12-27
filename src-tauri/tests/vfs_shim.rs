@@ -4895,3 +4895,96 @@ echo new-cfg > "$R/Stalker2/Config/new.ini"
         "base-pak"
     );
 }
+
+#[test]
+fn case_variant_internal_names_are_hidden_from_merged_listing() {
+    let dir = temp("case-internal");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&upper.join("GameRoot/dir/visible.txt"), "visible");
+    write(&upper.join("GameRoot/dir/.S2MM-internal"), "secret");
+    shim(&dir);
+
+    let script = r#"
+set -eu
+R="$1"
+U="$2"
+[ "$(ls -A "$R/dir" | LC_ALL=C sort | tr '\n' ' ')" = "real.txt visible.txt " ]
+[ ! -e "$R/dir/.S2MM-internal" ]
+! cat "$R/dir/.S2MM-internal" >/dev/null 2>&1
+! cat "$U/GameRoot/dir/.S2MM-internal" >/dev/null 2>&1
+"#;
+    let output = run_sh(script, &dir, &root, &upper, &layer, &[]);
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/dir/.S2MM-internal")).unwrap(),
+        "secret"
+    );
+}
+
+fn assert_malformed_upper_roots_disables_shim(label: &str, roots: &str) {
+    let dir = temp(&format!("bad-roots-{label}"));
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "base");
+    write(&upper.join("GameRoot/dir/real.txt"), "upper");
+    shim(&dir);
+    let script = r#"
+set -eu
+R="$1"
+[ "$(cat "$R/dir/real.txt")" = base ]
+"#;
+    let output = run_sh(
+        script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_UPPER_ROOTS", roots)],
+    );
+    assert_success(&output);
+}
+
+#[test]
+fn malformed_or_reserved_upper_roots_env_disables_shim() {
+    let too_long_phys = format!(
+        "Stalker2/Content/Paks/~mods={}|=GameRoot",
+        "a".repeat(200)
+    );
+    let too_long_value = format!("Stalker2/Content/Paks/~mods={}", "a".repeat(18000));
+    let too_many = format!(
+        "{}|=GameRoot",
+        (0..8)
+            .map(|i| format!("Stalker2/A{i}=R{i}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    for (label, roots) in [
+        ("missing-equals", "Stalker2/Content/Paks/~mods"),
+        (
+            "reserved-physical",
+            "Stalker2/Content/Paks/~mods=.s2mm-root|=GameRoot",
+        ),
+        (
+            "reserved-physical-case",
+            "Stalker2/Content/Paks/~mods=.S2MM-root|=GameRoot",
+        ),
+        (
+            "reserved-virtual",
+            "Stalker2/.s2mm-root=~mods|=GameRoot",
+        ),
+        (
+            "nested-physical",
+            "Stalker2/Content/Paks/~mods=a/b|=GameRoot",
+        ),
+        ("duplicate-fallback", "|=GameRoot|=Other"),
+        ("too-long-physical", too_long_phys.as_str()),
+        ("too-long-value", too_long_value.as_str()),
+        ("too-many-rules", too_many.as_str()),
+    ] {
+        assert_malformed_upper_roots_disables_shim(label, roots);
+    }
+}

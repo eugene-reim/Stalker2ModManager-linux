@@ -1425,7 +1425,7 @@ static void names_scan_dir(struct names *ns, const char *path, const char *rel, 
     struct scan_entry e;
     while (scan_next(d, &e)) {
         if (!strcmp(e.name, ".") || !strcmp(e.name, "..")) continue;
-        if (!strncmp(e.name, ".s2mm-", 6)) continue;
+        if (!strncasecmp(e.name, ".s2mm-", 6)) continue;
         char child[PMAX];
         if (rel && *rel)
             snprintf(child, sizeof child, "%s/%s", rel, e.name);
