@@ -14,8 +14,11 @@ description: Use when debugging S2MM VFS behavior, Steam/GOG DLC ownership, UE4S
   root table `~mods` -> `Stalker2/Content/Paks/~mods`, `Win64` ->
   `Stalker2/Binaries/Win64`, `GameRoot` -> game root (fallback for all other
   paths), and are stored at `<overwrite>/<root>/<rel>`. The merged layer and
-  real game folder stay full virtual paths; UI, plan and CLI display logical
-  game-relative paths.
+  real game folder stay full virtual paths; plan targets, Overwrite listings
+  and `overwrite` CLI paths are logical game-relative paths. Mod config-file
+  and keybinding file labels are relative to the mod's `files/` directory and
+  root-prefixed (`Win64/...`) for root-layout mods; the physical path remains
+  the request value.
 - Reads come from the winning layer. Writes follow MO2 routing: an existing
   active mod-layer file is written in place to the winning mod source, a
   base-game-only file is copied up to Overwrite, and new files (including
@@ -39,10 +42,11 @@ Key code:
 - `src-tauri/src/staging/farm.rs` - merged farm, layers and work directories.
 - `<data>/vfs/s2mm-vfs.so` - extracted 64-bit shim.
 - `<data>/vfs/s2mm-vfs32.so` - extracted 32-bit shim.
-- `<data>/vfs/session.json` - `game`, `upper` (Overwrite root path), `work`,
-  `layers`, `startedAt`, `origins` (lowercase game-relative target -> mod
-  source) and `upperBefore` (lowercase game-relative targets already in
-  Overwrite before the run).
+- `<data>/vfs/session.json` - `game`, `upper` (absolute Overwrite root path),
+  `work` and `layers` (absolute host paths), `startedAt`, `origins`
+  (lowercase game-relative target -> `{modId, source}` object, with `source`
+  the absolute mod file path) and `upperBefore` (lowercase game-relative
+  targets already in Overwrite before the run).
 - `<data>/vfs/layers/merged` - farm.
 - `<data>/vfs/work` - per-run work directories.
 - `<data>/overwrite` - Overwrite root. Files live under `~mods/`, `Win64/` and
@@ -50,7 +54,8 @@ Key code:
   `.s2mm-whiteout/<full game-relative path>`.
 - `mods/<id>/files/<root>/<rel>` - root-layout mod (`rootLayout: true`); old
   logical-layout mods (`rootLayout: false`, the default) keep their existing
-  `files/` classifier layout.
+  `files/` classifier layout. Mod config and keybinding file labels are
+  relative to `files/` and therefore root-prefixed for root-layout mods.
 
 ## First commands
 
@@ -84,7 +89,10 @@ ls <data>/vfs/layers/merged/Stalker2/Content/Paks/~mods
 - Physical storage: `<data>/overwrite/<root>/<rel>` for `~mods`, `Win64` and
   `GameRoot`; `.s2mm-layout` holds `v2`; whiteouts are
   `<data>/overwrite/.s2mm-whiteout/<full game-relative path>`. Physical root
-  folders and `.s2mm-*` metadata are hidden from listings and plan.
+  folders and `.s2mm-*` metadata are hidden from Overwrite listings and plan;
+  plan targets and `overwrite` CLI paths stay logical game-relative, while mod
+  config/keybinding labels stay relative to `files/` and root-prefixed for
+  root-layout mods.
 - Old flat Overwrite data (`<data>/overwrite/Stalker2/...`) is migrated once at
   startup and on non-dry CLI commands under the operation lock:
   `Stalker2/Content/Paks/~mods/<rel>` -> `~mods/<rel>`,

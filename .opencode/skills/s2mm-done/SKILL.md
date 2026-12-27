@@ -86,8 +86,9 @@ launches the packaged binary.
   `rootLayout: true`); old logical-layout mods and Overwrite migration
   (`.s2mm-layout` marker `v2`, collision refusal, no game-folder migration)
   behave as expected. Whiteout keys stay game-relative under
-  `<overwrite>/.s2mm-whiteout/<full game-relative path>`, and UI/CLI/plan
-  display logical paths.
+  `<overwrite>/.s2mm-whiteout/<full game-relative path>`; plan targets and
+  Overwrite CLI paths stay logical game-relative, while mod config/keybinding
+  labels remain relative to `files/` and root-prefixed for root-layout mods.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.
 - Whiteouts and Overwrite writes behave as expected; both 64-bit and 32-bit
   shims map upper paths through `S2MM_VFS_UPPER_ROOTS`.

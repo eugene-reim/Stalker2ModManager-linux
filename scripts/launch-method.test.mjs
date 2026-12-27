@@ -345,6 +345,8 @@ test("docs and skills describe the shared root layout, migration and logical pat
   assert.match(decision7, /\.s2mm-whiteout/);
   assert.match(decision7, /root-layout/i);
   assert.match(decision7, /migrat/i);
+  assert.match(decision7, /relative to the mod's `files\/` directory/);
+  assert.match(decision7, /root-prefixed for root-layout mods/);
 
   const behavior = read("docs/BEHAVIOR.md");
   assert.match(behavior, /S2MM_VFS_UPPER_ROOTS/);
@@ -356,6 +358,9 @@ test("docs and skills describe the shared root layout, migration and logical pat
   assert.match(behavior, /s2mm overwrite create-mod/);
   assert.match(behavior, /rootLayout/);
   assert.match(behavior, /migrat/i);
+  assert.match(behavior, /\{modId, source\}/);
+  assert.match(behavior, /root-prefixed for root-layout mods/);
+  assert.doesNotMatch(behavior, /UI, plan and CLI paths remain/);
   assert.doesNotMatch(behavior, /<data>\/overwrite\/Stalker2\//);
   assert.doesNotMatch(behavior, /vfsStaging/);
 
@@ -367,13 +372,20 @@ test("docs and skills describe the shared root layout, migration and logical pat
   assert.match(debug, /rootLayout/);
   assert.match(debug, /migrat/i);
   assert.match(debug, /origins/);
+  assert.match(debug, /\{modId, source\}/);
+  assert.match(debug, /absolute Overwrite root path/);
   assert.match(debug, /upperBefore/);
+  assert.match(debug, /root-prefixed/);
 
   const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
   assert.match(game, /\.s2mm-layout/);
   assert.match(game, /Win64\/UE4SS\.log/);
   assert.match(game, /Win64\/vkd3d-proton\.cache\.write/);
   assert.match(game, /root-keyed/);
+  assert.match(game, /absolute Overwrite root path/);
+  assert.match(game, /\{modId, source\}/);
+  assert.match(game, /upperBefore/);
+  assert.doesNotMatch(game, /VFS session fields use logical/);
   assert.doesNotMatch(game, /<data>\/overwrite\/Stalker2\//);
 
   const done = read(".opencode/skills/s2mm-done/SKILL.md");
@@ -381,9 +393,14 @@ test("docs and skills describe the shared root layout, migration and logical pat
   assert.match(done, /\.s2mm-layout/);
   assert.match(done, /root-layout/i);
   assert.match(done, /overwrite\/<root>\/<rel>/);
+  assert.match(done, /root-prefixed/);
+  assert.doesNotMatch(done, /UI\/CLI\/plan\s+display logical paths/);
 
-  assert.match(read("README.md"), /root folders \(`~mods`, `Win64`, `GameRoot`\)/);
+  const readme = read("README.md");
+  assert.match(readme, /root folders \(`~mods`, `Win64`, `GameRoot`\)/);
+  assert.match(readme, /root-prefixed/);
   const changelog = read("CHANGELOG.md");
   assert.match(changelog, /#115/);
   assert.match(changelog, /S2MM_VFS_UPPER_ROOTS/);
+  assert.match(changelog, /root-prefixed/);
 });

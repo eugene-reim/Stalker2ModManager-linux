@@ -87,8 +87,10 @@ All notable changes to the Linux build of S2MM.
 ### Changed
 
 - Overwrite and root-layout mods now store files under shared root folders
-  (`~mods`, `Win64`, `GameRoot`) while the UI, plan and CLI keep displaying
-  game-relative paths (#115). Overwrite files live at
+  (`~mods`, `Win64`, `GameRoot`) while plan targets and Overwrite CLI paths
+  keep displaying game-relative paths (#115); mod config and keybinding labels
+  stay relative to `files/` and are root-prefixed for root-layout mods.
+  Overwrite files live at
   `<data>/overwrite/<root>/<rel>` with a `.s2mm-layout` (`v2`) marker;
   whiteouts stay under `<data>/overwrite/.s2mm-whiteout/<game-relative path>`.
   Existing Overwrite data is migrated once at startup and on non-dry CLI

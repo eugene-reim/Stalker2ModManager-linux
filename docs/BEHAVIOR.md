@@ -28,9 +28,14 @@ S2MM data directory:
   mangohud.conf           # generated MangoHud overlay config (when enabled)
 ```
 
-Overwrite physical storage is root-keyed (`~mods`, `Win64`, `GameRoot`); UI,
-plan and CLI paths remain full game-relative paths. Old logical-layout mods
-(`rootLayout: false`, the default) keep their existing `files/` layout.
+Overwrite physical storage is root-keyed (`~mods`, `Win64`, `GameRoot`); plan
+targets, Overwrite listings and `overwrite` CLI paths remain full
+game-relative paths. Two mod-file UI labels (mod config file lists and
+keybinding file labels) are relative to the mod's `files/` directory and
+therefore root-prefixed for root-layout mods (for example
+`Win64/UE4SS-settings.ini`); the physical path remains the request value. Old
+logical-layout mods (`rootLayout: false`, the default) keep their existing
+`files/` layout.
 
 Lutris game configs live under `~/.local/share/lutris/games/*.yml`.
 Do not hardcode the user's game path; use detection/settings.
@@ -114,9 +119,11 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   modules are `src-tauri/src/vfs/{mod,shim,exec,session}.rs`,
   `src-tauri/src/roots.rs` and `src-tauri/src/vfs/shim.c`; the shared root
   helpers and migration live in `src-tauri/src/roots.rs`. The session fields
-  are `game`, `upper` (Overwrite root path), `work`, `layers`, `startedAt`,
-  `origins` (lowercase game-relative target -> mod source) and `upperBefore`
-  (lowercase game-relative targets present in Overwrite before the run).
+  are `game`, `upper` (absolute Overwrite root path), `work` and `layers`
+  (absolute host paths), `startedAt`, `origins` (lowercase game-relative
+  target -> `{modId, source}` object, with `source` the absolute winning mod
+  file path) and `upperBefore` (lowercase game-relative targets present in
+  Overwrite before the run).
   Aliases cover
   Wine and Steam compatdata prefixes (`dosdevices/c:` and `z:`); drive symlinks
   created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call
@@ -129,8 +136,11 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   colons, reserved `.s2mm-*` components and unknown root folders are rejected.
   Overwrite stores files as `<overwrite>/<root>/<rel>`: `~mods/<rel>`,
   `Win64/<rel>` and `GameRoot/<game-relative path>`. Physical root folders and
-  `.s2mm-*` metadata are hidden from UI, plan and CLI listings; UI, plan and CLI
-  paths remain game-relative.
+  `.s2mm-*` metadata are hidden from Overwrite listings, plan and CLI listings;
+  plan targets and `overwrite` CLI paths remain game-relative. Mod config and
+  keybinding file labels are relative to the mod's `files/` directory and
+  root-prefixed for root-layout mods; the physical relative path stays the
+  request value.
 - Overwrite layout migration: startup (GUI setup) and non-dry CLI commands run
   a one-time migration under the operation lock before using Overwrite. Old
   flat entries move from `Stalker2/Content/Paks/~mods/<rel>` to `~mods/<rel>`,
@@ -241,7 +251,9 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - Overwrite (`<data>/overwrite`) is the highest-priority pseudo-mod
   (`__overwrite__`) and participates in every Run. Physical storage is
   root-keyed (`~mods/`, `Win64/`, `GameRoot/`) with the `.s2mm-layout` marker;
-  the UI and plan show logical game-relative paths. Writes reach Overwrite (or
+  the Overwrite page and plan show logical game-relative paths, while mod
+  config and keybinding labels stay relative to `files/` and root-prefixed for
+  root-layout mods. Writes reach Overwrite (or
   the winning mod source for active mod files) while the game runs and stay
   there after finish. The real game folder is never modified by S2MM;
   manual/baseline game files are preserved, never deleted by S2MM.
