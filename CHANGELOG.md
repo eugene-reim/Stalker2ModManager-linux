@@ -43,6 +43,11 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- VFS replacement writes update active mod-layer files in place: temp+rename,
+  rename-over and delete+recreate of a winning mod-layer file update the mod
+  source and clear its whiteout instead of leaving a new Overwrite shadow; new
+  and backup files still go to Overwrite and the real game folder stays
+  untouched.
 - Overlay runs keep GOG DLC ownership: the real executable directory is never
   mounted over or replaced, so the game stays on `C:`, the main menu reports
   “DLC КУПЛЕНО” and DLC saves load with mods active. The executable directory

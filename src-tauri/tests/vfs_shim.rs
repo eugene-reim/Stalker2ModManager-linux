@@ -26,6 +26,24 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+fn sha256(path: &Path) -> String {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("run sha256sum");
+    assert!(
+        output.status.success(),
+        "sha256sum {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()
+        .expect("sha256sum hash")
+        .to_string()
+}
+
 fn tree(root: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -119,6 +137,87 @@ fn compile_c_probe_arch(dir: &Path, name: &str, source: &str, extra_args: &[&str
 
 fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
     compile_c_probe_arch(dir, name, source, &[])
+}
+
+// Test-only LD_PRELOAD library that fails every truncation entry point with
+// EIO. Define both legacy and 64-bit symbol names because the symbol selected
+// depends on the libc headers and target architecture. Preload the shim before
+// this library: direct calls such as ftruncate resolve through global scope,
+// while the shim's dlsym(RTLD_NEXT, "truncate") only searches libraries after it.
+fn truncate_fault_lib(dir: &Path, name: &str) -> PathBuf {
+    compile_c_probe_arch(
+        dir,
+        name,
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+int ftruncate(int fd, off_t length) {
+    (void)fd;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int ftruncate64(int fd, off64_t length) {
+    (void)fd;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int truncate(const char *path, off_t length) {
+    (void)path;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int truncate64(const char *path, off64_t length) {
+    (void)path;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+"#,
+        &["-shared", "-fPIC"],
+    )
+}
+
+// Test-only LD_PRELOAD library that fails unlink for paths containing
+// S2MM_UNLINK_FAULT_MATCH with EIO and delegates all other unlinks to libc.
+// Preload the shim before this library so the shim's dlsym(RTLD_NEXT, "unlink")
+// resolves to the fault interposer.
+fn unlink_fault_lib(dir: &Path, name: &str) -> PathBuf {
+    compile_c_probe_arch(
+        dir,
+        name,
+        r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef int (*unlink_fn)(const char *);
+
+int unlink(const char *path) {
+    const char *match = getenv("S2MM_UNLINK_FAULT_MATCH");
+    if (match && path && strstr(path, match)) {
+        errno = EIO;
+        return -1;
+    }
+    unlink_fn real = (unlink_fn)dlsym(RTLD_NEXT, "unlink");
+    if (!real) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return real(path);
+}
+"#,
+        &["-shared", "-fPIC", "-ldl"],
+    )
 }
 
 #[test]
@@ -244,7 +343,7 @@ echo mod-dir-changed > mod-dir.txt
 [ "$(cat mod-dir.txt)" = mod-dir-changed ]
 cd "$R"
 
-# Delete-then-recreate an active mod file: whiteout, then a new Overwrite object.
+# Delete-then-recreate an active mod file: whiteout, then update the layer file in place.
 rm "$R/mod-only.txt"
 if cat "$R/mod-only.txt" >/dev/null 2>&1; then exit 1; fi
 echo recreated > "$R/mod-only.txt"
@@ -305,7 +404,7 @@ echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
     );
     assert_eq!(
         fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
-        "mod-only"
+        "recreated\n"
     );
     assert!(!upper.join("real.txt").exists());
     assert!(!upper.join("rename-target.txt").exists());
@@ -323,10 +422,7 @@ echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
         fs::read_to_string(upper.join("over.txt")).unwrap(),
         "second\n"
     );
-    assert_eq!(
-        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
-        "recreated\n"
-    );
+    assert!(!upper.join("mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
     assert_eq!(
         fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
@@ -494,6 +590,1523 @@ fn built_layer_writes_modify_winning_source_in_place() {
 }
 
 #[test]
+fn isl_temp_write_rename_updates_active_layer_pak_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("isl-rename");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let pak_rel = "Stalker2/Content/Paks/Medicine.pak";
+    let mod_src = dir.join("mods/medicine/files").join(pak_rel);
+    let old: String = "old-pak-content\n".repeat(256);
+    assert_eq!(old.len(), 4096);
+    write(&mod_src, &old);
+    let layer_pak = layer.join(pak_rel);
+    fs::create_dir_all(layer_pak.parent().unwrap()).unwrap();
+    fs::hard_link(&mod_src, &layer_pak).unwrap();
+    let old_ino = fs::metadata(&mod_src).unwrap().ino();
+    let old_sha = sha256(&mod_src);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "isl_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int write_all(const char *path, const void *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    const char *p = (const char *)data;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int read_all(const char *path, char *buf, size_t cap, ssize_t *out) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, cap);
+    close(fd);
+    if (n < 0) return -1;
+    *out = n;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    enum { NEW_LEN = 8191 };
+    static char newdata[NEW_LEN];
+    static char buf[16384];
+    for (size_t i = 0; i < (size_t)NEW_LEN; i++) newdata[i] = (char)('a' + (int)(i % 26));
+    char pak[4096], tmp[4096], bak[4096];
+    snprintf(pak, sizeof pak, "%s/Stalker2/Content/Paks/Medicine.pak", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", pak);
+    snprintf(bak, sizeof bak, "%s.bak", pak);
+    ssize_t n = 0;
+    if (read_all(pak, buf, sizeof buf, &n) != 0 || n <= 0) return 10;
+    if (write_all(bak, "backup-old-pak", 14) != 0) return 11;
+    if (write_all(tmp, newdata, (size_t)NEW_LEN) != 0) return 12;
+    if (unlink(pak) != 0) return 13;
+    errno = 0;
+    if (open(pak, O_RDONLY) >= 0) return 14;
+    if (errno != ENOENT) return 15;
+    if (rename(tmp, pak) != 0) return 16;
+    if (read_all(pak, buf, sizeof buf, &n) != 0) return 17;
+    if ((size_t)n != (size_t)NEW_LEN || memcmp(buf, newdata, (size_t)NEW_LEN) != 0) return 18;
+    if (read_all(bak, buf, sizeof buf, &n) != 0) return 19;
+    if (n != 14 || memcmp(buf, "backup-old-pak", 14) != 0) return 20;
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let new_bytes: Vec<u8> = (0..8191).map(|i| b'a' + (i % 26) as u8).collect();
+    let expected = dir.join("expected-new-pak");
+    fs::write(&expected, &new_bytes).unwrap();
+    let new_sha = sha256(&expected);
+    assert_ne!(new_sha, old_sha);
+
+    assert_eq!(fs::metadata(&mod_src).unwrap().ino(), old_ino);
+    assert_eq!(fs::metadata(&layer_pak).unwrap().ino(), old_ino);
+    assert_eq!(fs::read(&mod_src).unwrap(), new_bytes);
+    assert_eq!(fs::read(&layer_pak).unwrap(), new_bytes);
+    assert_eq!(fs::metadata(&mod_src).unwrap().len(), 8191);
+    assert_eq!(sha256(&mod_src), new_sha);
+    assert_eq!(sha256(&layer_pak), new_sha);
+
+    assert!(!upper.join(pak_rel).exists(), "pak landed in Overwrite");
+    assert!(
+        !upper
+            .join("Stalker2/Content/Paks/Medicine.pak.tmp")
+            .exists(),
+        "temp file stayed in Overwrite"
+    );
+    assert!(
+        !layer
+            .join("Stalker2/Content/Paks/Medicine.pak.tmp")
+            .exists(),
+        "temp file stayed in layer"
+    );
+    assert!(
+        !upper.join(".s2mm-whiteout").join(pak_rel).exists(),
+        "whiteout marker survived rename recreate"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Content/Paks/Medicine.pak.bak")).unwrap(),
+        "backup-old-pak"
+    );
+    assert!(!root.join(pak_rel).exists(), "real pak was created");
+    assert!(!root.join("Stalker2").exists(), "real folder was modified");
+}
+
+#[test]
+fn recreate_and_rename_matrix_updates_layer_and_preserves_routing() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("recreate-matrix");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    write(&root.join("base/rename-base.txt"), "base-orig");
+
+    let entries = [
+        ("temp-rename.txt", "old-temp"),
+        ("whiteout-rename.txt", "old-whiteout"),
+        ("layer-src.txt", "layer-source"),
+        ("layer-from.txt", "layer-from-content"),
+        ("layer-to.txt", "layer-dest-old"),
+        ("open-recreate.txt", "old-open-long-content"),
+        ("failed-rplus.txt", "failed-source"),
+        ("delete-only.txt", "delete-source"),
+    ];
+    for (rel, content) in entries {
+        let src = mods.join(rel);
+        write(&src, content);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+    }
+    let inode = |rel: &str| fs::metadata(mods.join(rel)).unwrap().ino();
+    let before = [
+        inode("temp-rename.txt"),
+        inode("whiteout-rename.txt"),
+        inode("layer-src.txt"),
+        inode("layer-from.txt"),
+        inode("layer-to.txt"),
+        inode("open-recreate.txt"),
+        inode("failed-rplus.txt"),
+        inode("delete-only.txt"),
+    ];
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "recreate_matrix_probe",
+        r#"#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "recreate_matrix_probe: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int check_read(const char *path, const char *expected, size_t len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[256];
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n < 0 || (size_t)n != len) return -1;
+    return memcmp(buf, expected, len) == 0 ? 0 : -1;
+}
+
+static int check_enoent(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+static int dir_contains(const char *dir, const char *name) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, name)) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096], tmp[4096], src[4096], dst[4096];
+
+    snprintf(p, sizeof p, "%s/temp-rename.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (write_all(tmp, "temp-renamed", 12) != 0) return fail("create temp-rename tmp");
+    if (rename(tmp, p) != 0) return fail("rename temp-rename");
+    if (check_read(p, "temp-renamed", 12) != 0) return fail("read temp-rename");
+
+    snprintf(p, sizeof p, "%s/whiteout-rename.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (unlink(p) != 0) return fail("unlink whiteout-rename");
+    if (!check_enoent(p)) return fail("whiteout-rename still visible");
+    if (write_all(tmp, "whiteout-renamed", 16) != 0) return fail("create whiteout-rename tmp");
+    if (rename(tmp, p) != 0) return fail("rename whiteout-rename");
+    if (check_read(p, "whiteout-renamed", 16) != 0) return fail("read whiteout-rename");
+
+    snprintf(p, sizeof p, "%s/base/rename-base.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (write_all(tmp, "base-renamed", 12) != 0) return fail("create base tmp");
+    if (rename(tmp, p) != 0) return fail("rename base");
+    if (check_read(p, "base-renamed", 12) != 0) return fail("read base");
+
+    snprintf(src, sizeof src, "%s/layer-src.txt", root);
+    snprintf(dst, sizeof dst, "%s/layer-src.bak", root);
+    if (rename(src, dst) != 0) return fail("rename layer-src to backup");
+    if (check_read(dst, "layer-source", 12) != 0) return fail("read layer-src backup");
+    if (!check_enoent(src)) return fail("layer-src source still visible");
+
+    snprintf(src, sizeof src, "%s/layer-from.txt", root);
+    snprintf(dst, sizeof dst, "%s/layer-to.txt", root);
+    if (rename(src, dst) != 0) return fail("rename layer-from to layer-to");
+    if (check_read(dst, "layer-from-content", 18) != 0) return fail("read layer-to");
+    if (!check_enoent(src)) return fail("layer-from source still visible");
+
+    snprintf(p, sizeof p, "%s/open-recreate.txt", root);
+    if (unlink(p) != 0) return fail("unlink open-recreate");
+    if (!check_enoent(p)) return fail("open-recreate still visible");
+    {
+        int fd = open(p, O_WRONLY | O_CREAT, 0644);
+        if (fd < 0) return fail("open O_CREAT open-recreate");
+        if (write(fd, "short", 5) != 5) {
+            close(fd);
+            return fail("write open-recreate");
+        }
+        if (close(fd) != 0) return fail("close open-recreate");
+    }
+    if (check_read(p, "short", 5) != 0) return fail("read open-recreate");
+
+    snprintf(p, sizeof p, "%s/failed-rplus.txt", root);
+    if (unlink(p) != 0) return fail("unlink failed-rplus");
+    errno = 0;
+    {
+        int fd = open(p, O_RDWR);
+        if (fd >= 0) {
+            close(fd);
+            return fail("rplus unexpectedly opened");
+        }
+        if (errno != ENOENT) return fail("rplus errno not ENOENT");
+    }
+    if (!check_enoent(p)) return fail("failed-rplus not hidden");
+
+    snprintf(p, sizeof p, "%s/delete-only.txt", root);
+    if (unlink(p) != 0) return fail("unlink delete-only");
+    if (!check_enoent(p)) return fail("delete-only still readable");
+    {
+        int seen = dir_contains(root, "delete-only.txt");
+        if (seen < 0) return fail("opendir root");
+        if (seen) return fail("delete-only visible in readdir");
+    }
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let src_inode = |rel: &str| fs::metadata(mods.join(rel)).unwrap().ino();
+    let layer_inode = |rel: &str| fs::metadata(layer.join(rel)).unwrap().ino();
+
+    assert_eq!(tree(&root), before_root, "matrix probe changed root");
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "matrix probe changed layer entries"
+    );
+
+    assert_eq!(
+        fs::read_to_string(mods.join("temp-rename.txt")).unwrap(),
+        "temp-renamed"
+    );
+    assert_eq!(src_inode("temp-rename.txt"), before[0]);
+    assert_eq!(layer_inode("temp-rename.txt"), before[0]);
+    assert_eq!(
+        fs::read_to_string(layer.join("temp-rename.txt")).unwrap(),
+        "temp-renamed"
+    );
+    assert!(!upper.join("temp-rename.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("whiteout-rename.txt")).unwrap(),
+        "whiteout-renamed"
+    );
+    assert_eq!(src_inode("whiteout-rename.txt"), before[1]);
+    assert_eq!(layer_inode("whiteout-rename.txt"), before[1]);
+    assert!(!upper.join("whiteout-rename.txt").exists());
+    assert!(!upper.join(".s2mm-whiteout/whiteout-rename.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(root.join("base/rename-base.txt")).unwrap(),
+        "base-orig"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("base/rename-base.txt")).unwrap(),
+        "base-renamed"
+    );
+    assert!(!upper.join("base/rename-base.txt.tmp").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-src.txt")).unwrap(),
+        "layer-source"
+    );
+    assert_eq!(src_inode("layer-src.txt"), before[2]);
+    assert_eq!(layer_inode("layer-src.txt"), before[2]);
+    assert_eq!(
+        fs::read_to_string(upper.join("layer-src.bak")).unwrap(),
+        "layer-source"
+    );
+    assert!(!layer.join("layer-src.bak").exists());
+    assert!(upper.join(".s2mm-whiteout/layer-src.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-from.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert_eq!(src_inode("layer-from.txt"), before[3]);
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-to.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert_eq!(src_inode("layer-to.txt"), before[4]);
+    assert_eq!(layer_inode("layer-to.txt"), before[4]);
+    assert_eq!(
+        fs::read_to_string(layer.join("layer-to.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert!(!upper.join("layer-to.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/layer-from.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("open-recreate.txt")).unwrap(),
+        "short"
+    );
+    assert_eq!(src_inode("open-recreate.txt"), before[5]);
+    assert_eq!(layer_inode("open-recreate.txt"), before[5]);
+    assert_eq!(
+        fs::metadata(mods.join("open-recreate.txt")).unwrap().len(),
+        5
+    );
+    assert!(!upper.join("open-recreate.txt").exists());
+    assert!(!upper.join(".s2mm-whiteout/open-recreate.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("failed-rplus.txt")).unwrap(),
+        "failed-source"
+    );
+    assert_eq!(src_inode("failed-rplus.txt"), before[6]);
+    assert_eq!(layer_inode("failed-rplus.txt"), before[6]);
+    assert!(!upper.join("failed-rplus.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/failed-rplus.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("delete-only.txt")).unwrap(),
+        "delete-source"
+    );
+    assert_eq!(src_inode("delete-only.txt"), before[7]);
+    assert_eq!(layer_inode("delete-only.txt"), before[7]);
+    assert!(!upper.join("delete-only.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/delete-only.txt").is_file());
+}
+
+#[test]
+fn exclusive_recreate_and_readonly_create_update_whiteouted_layer_source() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("recreate-edge");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    write(&root.join("base.txt"), "base-orig");
+
+    let cases = [
+        ("open-excl.txt", "old-open-excl", "open-excl-new"),
+        ("openat-excl.txt", "old-openat-excl", "openat-excl-new"),
+        (
+            "openat-rel-excl.txt",
+            "old-openat-rel-excl",
+            "openat-rel-excl-new",
+        ),
+        ("fopen-wx.txt", "old-fopen-wx", "fopen-wx-new"),
+        ("freopen-wx.txt", "old-freopen-wx", "freopen-wx-new"),
+        ("open-ro.txt", "old-open-ro", ""),
+        ("openat-ro.txt", "old-openat-ro", ""),
+        ("openat-rel-ro.txt", "old-openat-rel-ro", ""),
+    ];
+    let mut before = Vec::new();
+    for (rel, old, _) in cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "recreate_edge_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "recreate_edge_probe: %s\n", stage);
+    return 1;
+}
+
+static int hide(const char *path) {
+    if (unlink(path) != 0) return -1;
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return -1;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+static int write_fd(int fd, const char *data) {
+    size_t len = strlen(data);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int write_stream(FILE *file, const char *data) {
+    if (fputs(data, file) < 0) return -1;
+    if (fflush(file) != 0) return -1;
+    return ferror(file) ? -1 : 0;
+}
+
+static int expect_empty(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[8];
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    return n == 0 ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/open-excl.txt", root);
+    if (hide(p) != 0) return fail("hide open-excl");
+    int fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return fail("open O_EXCL recreate");
+    if (write_fd(fd, "open-excl-new") != 0) return fail("write open-excl");
+    if (close(fd) != 0) return fail("close open-excl");
+
+    snprintf(p, sizeof p, "%s/openat-excl.txt", root);
+    if (hide(p) != 0) return fail("hide openat-excl");
+    fd = openat(AT_FDCWD, p, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return fail("openat abs O_EXCL recreate");
+    if (write_fd(fd, "openat-excl-new") != 0) return fail("write openat-excl");
+    if (close(fd) != 0) return fail("close openat-excl");
+
+    snprintf(p, sizeof p, "%s/openat-rel-excl.txt", root);
+    if (hide(p) != 0) return fail("hide openat-rel-excl");
+    int dfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open root dirfd openat-rel-excl");
+    fd = openat(dfd, "openat-rel-excl.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        close(dfd);
+        return fail("openat rel O_EXCL recreate");
+    }
+    if (write_fd(fd, "openat-rel-excl-new") != 0) {
+        close(fd);
+        close(dfd);
+        return fail("write openat-rel-excl");
+    }
+    if (close(fd) != 0) {
+        close(dfd);
+        return fail("close openat-rel-excl");
+    }
+    close(dfd);
+
+    snprintf(p, sizeof p, "%s/fopen-wx.txt", root);
+    if (hide(p) != 0) return fail("hide fopen-wx");
+    FILE *file = fopen(p, "wx");
+    if (!file) return fail("fopen wx recreate");
+    if (write_stream(file, "fopen-wx-new") != 0) {
+        fclose(file);
+        return fail("write fopen-wx");
+    }
+    if (fclose(file) != 0) return fail("close fopen-wx");
+
+    snprintf(p, sizeof p, "%s/freopen-wx.txt", root);
+    if (hide(p) != 0) return fail("hide freopen-wx");
+    FILE *stream = fopen("/dev/null", "r");
+    if (!stream) return fail("open /dev/null for freopen");
+    file = freopen(p, "wx", stream);
+    if (!file) return fail("freopen wx recreate");
+    if (write_stream(file, "freopen-wx-new") != 0) {
+        fclose(file);
+        return fail("write freopen-wx");
+    }
+    if (fclose(file) != 0) return fail("close freopen-wx");
+
+    snprintf(p, sizeof p, "%s/open-ro.txt", root);
+    if (hide(p) != 0) return fail("hide open-ro");
+    fd = open(p, O_RDONLY | O_CREAT, 0644);
+    if (fd < 0) return fail("open O_RDONLY|O_CREAT recreate");
+    if (close(fd) != 0) return fail("close open-ro");
+    if (expect_empty(p) != 0) return fail("open-ro recreate did not truncate");
+
+    snprintf(p, sizeof p, "%s/openat-ro.txt", root);
+    if (hide(p) != 0) return fail("hide openat-ro");
+    fd = openat(AT_FDCWD, p, O_RDONLY | O_CREAT, 0644);
+    if (fd < 0) return fail("openat abs O_RDONLY|O_CREAT recreate");
+    if (close(fd) != 0) return fail("close openat-ro");
+    if (expect_empty(p) != 0) return fail("openat-ro recreate did not truncate");
+
+    snprintf(p, sizeof p, "%s/openat-rel-ro.txt", root);
+    if (hide(p) != 0) return fail("hide openat-rel-ro");
+    dfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open root dirfd openat-rel-ro");
+    fd = openat(dfd, "openat-rel-ro.txt", O_RDONLY | O_CREAT, 0644);
+    if (fd < 0) {
+        close(dfd);
+        return fail("openat rel O_RDONLY|O_CREAT recreate");
+    }
+    if (close(fd) != 0) {
+        close(dfd);
+        return fail("close openat-rel-ro");
+    }
+    close(dfd);
+    if (expect_empty(p) != 0) return fail("openat-rel-ro recreate did not truncate");
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    for (i, (rel, _, new)) in cases.iter().enumerate() {
+        assert_eq!(
+            fs::read_to_string(mods.join(rel)).unwrap(),
+            *new,
+            "mod source mismatch for {rel}"
+        );
+        assert_eq!(
+            fs::read_to_string(layer.join(rel)).unwrap(),
+            *new,
+            "layer link mismatch for {rel}"
+        );
+        assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
+        assert_eq!(
+            fs::metadata(layer.join(rel)).unwrap().ino(),
+            before[i],
+            "layer entry inode changed for {rel}"
+        );
+        assert!(
+            !upper.join(rel).exists(),
+            "recreate created an Overwrite shadow for {rel}"
+        );
+        assert!(
+            !upper.join(".s2mm-whiteout").join(rel).exists(),
+            "whiteout survived recreate for {rel}"
+        );
+    }
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+    assert_eq!(
+        fs::read_to_string(root.join("base.txt")).unwrap(),
+        "base-orig"
+    );
+}
+
+#[test]
+fn stdio_recreate_and_renameat_update_layer_source() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("stdio-renameat");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+
+    let stdio_cases = [
+        ("fopen-w.txt", "old-fopen-w", "fopen-w-new"),
+        ("freopen-w.txt", "old-freopen-w", "freopen-w-new"),
+        ("fopen-a.txt", "old-fopen-a", "fopen-a-new"),
+        ("freopen-a.txt", "old-freopen-a", "freopen-a-new"),
+        ("fopen-wx.txt", "old-fopen-wx", "fopen-wx-new"),
+        ("freopen-wx.txt", "old-freopen-wx", "freopen-wx-new"),
+    ];
+    let rename_cases = [
+        ("renameat-src.txt", "renameat-source"),
+        ("renameat-dest.txt", "renameat-dest-old"),
+        ("renameat2-dest.txt", "renameat2-dest-old"),
+    ];
+    let mut before = Vec::new();
+    for (rel, old, _) in stdio_cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let mut rename_before = Vec::new();
+    for (rel, old) in rename_cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        rename_before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "stdio_renameat_probe",
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "stdio_renameat_probe: %s\n", stage);
+    return 1;
+}
+
+static int hide(const char *path) {
+    if (unlink(path) != 0) return -1;
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return -1;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+static int write_fd(int fd, const char *data) {
+    size_t len = strlen(data);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int write_stream(FILE *file, const char *data) {
+    if (fputs(data, file) < 0) return -1;
+    if (fflush(file) != 0) return -1;
+    return ferror(file) ? -1 : 0;
+}
+
+static int stdio_recreate(const char *path, const char *mode, int use_freopen,
+                          const char *data) {
+    FILE *file;
+    if (use_freopen) {
+        FILE *stream = fopen("/dev/null", "r");
+        if (!stream) return -1;
+        file = freopen(path, mode, stream);
+    } else {
+        file = fopen(path, mode);
+    }
+    if (!file) return -1;
+    if (write_stream(file, data) != 0) {
+        fclose(file);
+        return -1;
+    }
+    return fclose(file) == 0 ? 0 : -1;
+}
+
+static int create_temp(const char *path, const char *data) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    if (write_fd(fd, data) != 0) {
+        close(fd);
+        return -1;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int hidden_from(const int dfd, const char *name) {
+    errno = 0;
+    int fd = openat(dfd, name, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/fopen-w.txt", root);
+    if (hide(p) != 0) return fail("hide fopen-w");
+    if (stdio_recreate(p, "w", 0, "fopen-w-new") != 0) return fail("fopen w recreate");
+
+    snprintf(p, sizeof p, "%s/freopen-w.txt", root);
+    if (hide(p) != 0) return fail("hide freopen-w");
+    if (stdio_recreate(p, "w", 1, "freopen-w-new") != 0) return fail("freopen w recreate");
+
+    snprintf(p, sizeof p, "%s/fopen-a.txt", root);
+    if (hide(p) != 0) return fail("hide fopen-a");
+    if (stdio_recreate(p, "a", 0, "fopen-a-new") != 0) return fail("fopen a recreate");
+
+    snprintf(p, sizeof p, "%s/freopen-a.txt", root);
+    if (hide(p) != 0) return fail("hide freopen-a");
+    if (stdio_recreate(p, "a", 1, "freopen-a-new") != 0) return fail("freopen a recreate");
+
+    snprintf(p, sizeof p, "%s/fopen-wx.txt", root);
+    if (hide(p) != 0) return fail("hide fopen-wx");
+    if (stdio_recreate(p, "wx", 0, "fopen-wx-new") != 0) return fail("fopen wx recreate");
+
+    snprintf(p, sizeof p, "%s/freopen-wx.txt", root);
+    if (hide(p) != 0) return fail("hide freopen-wx");
+    if (stdio_recreate(p, "wx", 1, "freopen-wx-new") != 0) return fail("freopen wx recreate");
+
+    int dfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open root dirfd");
+
+    snprintf(p, sizeof p, "%s/renameat.tmp", root);
+    if (create_temp(p, "renameat-replaced") != 0) return fail("create renameat temp");
+    if (renameat(dfd, "renameat.tmp", dfd, "renameat-dest.txt") != 0) {
+        close(dfd);
+        return fail("renameat replace active layer dest");
+    }
+    if (!hidden_from(dfd, "renameat.tmp")) {
+        close(dfd);
+        return fail("renameat temp still visible");
+    }
+
+    snprintf(p, sizeof p, "%s/renameat2.tmp", root);
+    if (create_temp(p, "renameat2-replaced") != 0) return fail("create renameat2 temp");
+    snprintf(p, sizeof p, "%s/renameat2-dest.txt", root);
+    if (hide(p) != 0) {
+        close(dfd);
+        return fail("hide renameat2 dest");
+    }
+    if (renameat2(dfd, "renameat2.tmp", dfd, "renameat2-dest.txt", 0) != 0) {
+        close(dfd);
+        return fail("renameat2 replace whiteouted active layer dest");
+    }
+    if (!hidden_from(dfd, "renameat2.tmp")) {
+        close(dfd);
+        return fail("renameat2 temp still visible");
+    }
+
+    if (renameat(dfd, "renameat-src.txt", dfd, "renameat-src.bak") != 0) {
+        close(dfd);
+        return fail("renameat layer source to backup");
+    }
+    if (!hidden_from(dfd, "renameat-src.txt")) {
+        close(dfd);
+        return fail("renameat source still visible");
+    }
+    close(dfd);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    for (i, (rel, _, new)) in stdio_cases.iter().enumerate() {
+        assert_eq!(
+            fs::read_to_string(mods.join(rel)).unwrap(),
+            *new,
+            "mod source mismatch for {rel}"
+        );
+        assert_eq!(
+            fs::read_to_string(layer.join(rel)).unwrap(),
+            *new,
+            "layer link mismatch for {rel}"
+        );
+        assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
+        assert_eq!(
+            fs::metadata(layer.join(rel)).unwrap().ino(),
+            before[i],
+            "layer entry inode changed for {rel}"
+        );
+        assert!(!upper.join(rel).exists(), "Overwrite shadow for {rel}");
+        assert!(
+            !upper.join(".s2mm-whiteout").join(rel).exists(),
+            "whiteout survived stdio recreate for {rel}"
+        );
+    }
+
+    assert_eq!(
+        fs::read_to_string(mods.join("renameat-dest.txt")).unwrap(),
+        "renameat-replaced"
+    );
+    assert_eq!(
+        fs::metadata(mods.join("renameat-dest.txt")).unwrap().ino(),
+        rename_before[1]
+    );
+    assert_eq!(
+        fs::metadata(layer.join("renameat-dest.txt")).unwrap().ino(),
+        rename_before[1]
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("renameat-dest.txt")).unwrap(),
+        "renameat-replaced"
+    );
+    assert!(!upper.join("renameat-dest.txt").exists());
+    assert!(!upper.join("renameat.tmp").exists());
+    assert!(!upper.join(".s2mm-whiteout/renameat-dest.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("renameat2-dest.txt")).unwrap(),
+        "renameat2-replaced"
+    );
+    assert_eq!(
+        fs::metadata(mods.join("renameat2-dest.txt")).unwrap().ino(),
+        rename_before[2]
+    );
+    assert_eq!(
+        fs::metadata(layer.join("renameat2-dest.txt"))
+            .unwrap()
+            .ino(),
+        rename_before[2]
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("renameat2-dest.txt")).unwrap(),
+        "renameat2-replaced"
+    );
+    assert!(!upper.join("renameat2-dest.txt").exists());
+    assert!(!upper.join("renameat2.tmp").exists());
+    assert!(!upper.join(".s2mm-whiteout/renameat2-dest.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("renameat-src.txt")).unwrap(),
+        "renameat-source"
+    );
+    assert_eq!(
+        fs::metadata(mods.join("renameat-src.txt")).unwrap().ino(),
+        rename_before[0]
+    );
+    assert_eq!(
+        fs::metadata(layer.join("renameat-src.txt")).unwrap().ino(),
+        rename_before[0]
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("renameat-src.bak")).unwrap(),
+        "renameat-source"
+    );
+    assert!(!layer.join("renameat-src.bak").exists());
+    assert!(upper.join(".s2mm-whiteout/renameat-src.txt").is_file());
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn failed_stdio_recreate_truncate_keeps_whiteout() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("truncate-fail");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    let cases = [
+        ("fopen-fail.txt", "fopen-fail-old"),
+        ("freopen-fail.txt", "freopen-fail-old"),
+    ];
+    let mut before = Vec::new();
+    for (rel, old) in cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+    let fault = truncate_fault_lib(&dir, "ftruncate_fail");
+    let probe = compile_c_probe(
+        &dir,
+        "truncate_fail_probe",
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "truncate_fail_probe: %s\n", stage);
+    return 1;
+}
+
+static int still_hidden(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/fopen-fail.txt", root);
+    if (unlink(p) != 0) return fail("hide fopen-fail");
+    errno = 0;
+    FILE *file = fopen(p, "a");
+    if (file) {
+        fclose(file);
+        return fail("fopen append unexpectedly succeeded");
+    }
+    if (errno != EIO) return fail("fopen append errno");
+    if (!still_hidden(p)) return fail("fopen-fail no longer whiteouted");
+
+    snprintf(p, sizeof p, "%s/freopen-fail.txt", root);
+    if (unlink(p) != 0) return fail("hide freopen-fail");
+    FILE *stream = fopen("/dev/null", "r");
+    if (!stream) return fail("open /dev/null for freopen-fail");
+    errno = 0;
+    file = freopen(p, "a", stream);
+    if (file) {
+        fclose(file);
+        return fail("freopen append unexpectedly succeeded");
+    }
+    if (errno != EIO) return fail("freopen append errno");
+    if (!still_hidden(p)) return fail("freopen-fail no longer whiteouted");
+    return 0;
+}
+"#,
+    );
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    for (i, (rel, old)) in cases.iter().enumerate() {
+        assert_eq!(fs::read_to_string(mods.join(rel)).unwrap(), *old);
+        assert_eq!(fs::read_to_string(layer.join(rel)).unwrap(), *old);
+        assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
+        assert_eq!(fs::metadata(layer.join(rel)).unwrap().ino(), before[i]);
+        assert!(!upper.join(rel).exists());
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "failed recreate truncate cleared the whiteout for {rel}"
+        );
+    }
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn failed_readonly_recreate_truncate_keeps_whiteout_and_closes_fd() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("truncate-ro-fail");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    let cases = [
+        ("open-ro-fail.txt", "open-ro-fail-old"),
+        ("openat-ro-fail.txt", "openat-ro-fail-old"),
+        ("openat-rel-ro-fail.txt", "openat-rel-ro-fail-old"),
+    ];
+    let mut before = Vec::new();
+    for (rel, old) in cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+    let fault = truncate_fault_lib(&dir, "truncate_ro_fail");
+    let probe = compile_c_probe(
+        &dir,
+        "truncate_ro_fail_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "truncate_ro_fail_probe: %s\n", stage);
+    return 1;
+}
+
+static int hide(const char *path) {
+    if (unlink(path) != 0) return -1;
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return -1;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+static int still_hidden(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+static int open_fd_count(void) {
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir) return -1;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+static int expect_failure(const char *stage, int fd, int err, int before_fds) {
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "truncate_ro_fail_probe: %s unexpectedly succeeded\n", stage);
+        return 1;
+    }
+    if (err != EIO) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s errno=%d\n", stage, err);
+        return 1;
+    }
+    int after_fds = open_fd_count();
+    if (after_fds < 0) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s count fds after\n", stage);
+        return 1;
+    }
+    if (after_fds != before_fds) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s leaked fd (%d -> %d)\n",
+                stage, before_fds, after_fds);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/open-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide open-ro-fail");
+    int before_fds = open_fd_count();
+    if (before_fds < 0) return fail("count fds open");
+    errno = 0;
+    int fd = open(p, O_RDONLY | O_CREAT, 0644);
+    int err = errno;
+    if (expect_failure("open RO recreate", fd, err, before_fds) != 0) return 1;
+    if (!still_hidden(p)) return fail("open cleared whiteout");
+
+    snprintf(p, sizeof p, "%s/openat-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide openat-ro-fail");
+    before_fds = open_fd_count();
+    if (before_fds < 0) return fail("count fds openat");
+    errno = 0;
+    fd = openat(AT_FDCWD, p, O_RDONLY | O_CREAT, 0644);
+    err = errno;
+    if (expect_failure("openat abs RO recreate", fd, err, before_fds) != 0) return 1;
+    if (!still_hidden(p)) return fail("openat abs cleared whiteout");
+
+    snprintf(p, sizeof p, "%s/openat-rel-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide openat-rel-ro-fail");
+    int dfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open root dirfd openat-rel-ro-fail");
+    before_fds = open_fd_count();
+    if (before_fds < 0) {
+        close(dfd);
+        return fail("count fds openat rel");
+    }
+    errno = 0;
+    fd = openat(dfd, "openat-rel-ro-fail.txt", O_RDONLY | O_CREAT, 0644);
+    err = errno;
+    if (expect_failure("openat rel RO recreate", fd, err, before_fds) != 0) {
+        close(dfd);
+        return 1;
+    }
+    if (!still_hidden(p)) {
+        close(dfd);
+        return fail("openat rel cleared whiteout");
+    }
+    close(dfd);
+    return 0;
+}
+"#,
+    );
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    for (i, (rel, old)) in cases.iter().enumerate() {
+        assert_eq!(
+            fs::read_to_string(mods.join(rel)).unwrap(),
+            *old,
+            "mod source changed by failed read-only recreate for {rel}"
+        );
+        assert_eq!(
+            fs::read_to_string(layer.join(rel)).unwrap(),
+            *old,
+            "layer link changed by failed read-only recreate for {rel}"
+        );
+        assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
+        assert_eq!(
+            fs::metadata(layer.join(rel)).unwrap().ino(),
+            before[i],
+            "layer entry inode changed for {rel}"
+        );
+        assert_eq!(
+            fs::metadata(mods.join(rel)).unwrap().len(),
+            old.len() as u64
+        );
+        assert!(!upper.join(rel).exists());
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "failed read-only recreate truncate cleared the whiteout for {rel}"
+        );
+    }
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn failed_rename_unlink_keeps_destination_whiteout() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("rename-unlink-fail");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    let dst_rel = "rename-unlink-dst.txt";
+    let src_rel = "rename-unlink-fail.tmp";
+    let dst_src = mods.join(dst_rel);
+    write(&dst_src, "dst-old");
+    let dst_layer = layer.join(dst_rel);
+    fs::create_dir_all(dst_layer.parent().unwrap()).unwrap();
+    fs::hard_link(&dst_src, &dst_layer).unwrap();
+    let dst_ino = fs::metadata(&dst_src).unwrap().ino();
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+    let fault = unlink_fault_lib(&dir, "rename_unlink_fail");
+    let probe = compile_c_probe(
+        &dir,
+        "rename_unlink_fail_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "rename_unlink_fail_probe: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int check_read(const char *path, const char *expected, size_t len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[256];
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n < 0 || (size_t)n != len) return -1;
+    return memcmp(buf, expected, len) == 0 ? 0 : -1;
+}
+
+static int check_enoent(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char dst[4096], tmp[4096];
+
+    snprintf(dst, sizeof dst, "%s/rename-unlink-dst.txt", root);
+    if (unlink(dst) != 0) return fail("unlink destination");
+    if (!check_enoent(dst)) return fail("destination still visible before rename");
+
+    snprintf(tmp, sizeof tmp, "%s/rename-unlink-fail.tmp", root);
+    if (write_all(tmp, "rename-new", 10) != 0) return fail("create rename temp");
+    errno = 0;
+    if (rename(tmp, dst) == 0) return fail("rename unexpectedly succeeded");
+    if (errno != EIO) {
+        fprintf(stderr, "rename_unlink_fail_probe: rename errno=%d\n", errno);
+        return 1;
+    }
+    if (!check_enoent(dst)) return fail("failed rename cleared destination whiteout");
+    if (check_read(tmp, "rename-new", 10) != 0) return fail("temp source lost after failed rename");
+    return 0;
+}
+"#,
+    );
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_UNLINK_FAULT_MATCH", src_rel)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert!(
+        upper.join(".s2mm-whiteout").join(dst_rel).is_file(),
+        "failed rename unlink cleared the destination whiteout"
+    );
+    assert_eq!(
+        fs::read_to_string(&dst_layer).unwrap(),
+        "rename-new",
+        "layer destination should have been updated in place before unlink failure"
+    );
+    assert_eq!(
+        fs::read_to_string(&dst_src).unwrap(),
+        "rename-new",
+        "mod source should have been updated in place before unlink failure"
+    );
+    assert_eq!(fs::metadata(&dst_src).unwrap().ino(), dst_ino);
+    assert_eq!(fs::metadata(&dst_layer).unwrap().ino(), dst_ino);
+    assert_eq!(
+        fs::read_to_string(upper.join(src_rel)).unwrap(),
+        "rename-new",
+        "failed rename should leave the Overwrite temp source behind"
+    );
+    assert!(
+        !upper.join(".s2mm-whiteout").join(src_rel).exists(),
+        "failed rename should not whiteout the surviving temp source"
+    );
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn thirty_two_bit_isl_rename_and_truncate_update_layer_source_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("write-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let mods = dir.join("mods/m32/files");
+    let pak_rel = "Stalker2/Content/Paks/Medicine32.pak";
+    let pak_src = mods.join(pak_rel);
+    write(&pak_src, &"old-32\n".repeat(1024));
+    let pak_layer = layer.join(pak_rel);
+    fs::create_dir_all(pak_layer.parent().unwrap()).unwrap();
+    fs::hard_link(&pak_src, &pak_layer).unwrap();
+    let trunc_rel = "direct-trunc.txt";
+    let trunc_src = mods.join(trunc_rel);
+    write(&trunc_src, "0123456789abcdef");
+    let trunc_layer = layer.join(trunc_rel);
+    fs::hard_link(&trunc_src, &trunc_layer).unwrap();
+    let pak_ino = fs::metadata(&pak_src).unwrap().ino();
+    let trunc_ino = fs::metadata(&trunc_src).unwrap().ino();
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+
+    let probe = compile_c_probe_arch(
+        &dir,
+        "write_probe32",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "write_probe32: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    enum { NEW_LEN = 3333 };
+    char newdata[NEW_LEN];
+    static char buf[8192];
+    for (size_t i = 0; i < (size_t)NEW_LEN; i++) newdata[i] = (char)('A' + (int)(i % 26));
+    char pak[4096], tmp[4096], trunc[4096];
+    snprintf(pak, sizeof pak, "%s/Stalker2/Content/Paks/Medicine32.pak", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", pak);
+    snprintf(trunc, sizeof trunc, "%s/direct-trunc.txt", root);
+    if (write_all(tmp, newdata, (size_t)NEW_LEN) != 0) return fail("write tmp");
+    if (unlink(pak) != 0) return fail("unlink pak");
+    errno = 0;
+    {
+        int pfd = open(pak, O_RDONLY);
+        if (pfd >= 0) {
+            close(pfd);
+            return fail("whiteout did not hide pak");
+        }
+    }
+    if (rename(tmp, pak) != 0) return fail("rename tmp over pak");
+    int fd = open(pak, O_RDONLY);
+    if (fd < 0) return fail("open pak after rename");
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n != (ssize_t)NEW_LEN || memcmp(buf, newdata, (size_t)NEW_LEN) != 0)
+        return fail("pak content");
+    fd = open(trunc, O_WRONLY | O_TRUNC);
+    if (fd < 0) return fail("open trunc");
+    if (write(fd, "small", 5) != 5) {
+        close(fd);
+        return fail("write trunc");
+    }
+    if (close(fd) != 0) return fail("close trunc");
+    fd = open(trunc, O_RDONLY);
+    if (fd < 0) return fail("reopen trunc");
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n != 5 || memcmp(buf, "small", 5) != 0) return fail("trunc content");
+    return 0;
+}
+"#,
+        &["-m32"],
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", &shim32)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let new_bytes: Vec<u8> = (0..3333).map(|i| b'A' + (i % 26) as u8).collect();
+    assert_eq!(fs::read(&pak_src).unwrap(), new_bytes);
+    assert_eq!(fs::read(&pak_layer).unwrap(), new_bytes);
+    assert_eq!(fs::metadata(&pak_src).unwrap().ino(), pak_ino);
+    assert_eq!(fs::metadata(&pak_layer).unwrap().ino(), pak_ino);
+    assert_eq!(fs::metadata(&pak_src).unwrap().len(), 3333);
+    assert!(!upper.join(pak_rel).exists());
+    assert!(!upper
+        .join("Stalker2/Content/Paks/Medicine32.pak.tmp")
+        .exists());
+    assert!(!upper.join(".s2mm-whiteout").join(pak_rel).exists());
+    assert_eq!(fs::read_to_string(&trunc_src).unwrap(), "small");
+    assert_eq!(fs::read_to_string(&trunc_layer).unwrap(), "small");
+    assert_eq!(fs::metadata(&trunc_src).unwrap().ino(), trunc_ino);
+    assert_eq!(fs::metadata(&trunc_layer).unwrap().ino(), trunc_ino);
+    assert!(!upper.join(trunc_rel).exists());
+    assert!(!root.join("Stalker2").exists());
+    assert!(!root.join(trunc_rel).exists());
+}
+
+#[test]
 fn failed_read_write_fopen_and_freopen_keep_whiteout() {
     let dir = temp("rplus");
     let root = dir.join("root");
@@ -617,9 +2230,10 @@ int main(int argc, char **argv) {
     );
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
         "recreated"
     );
+    assert!(!upper.join("mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
 }
 

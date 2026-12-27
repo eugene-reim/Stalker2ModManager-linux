@@ -841,12 +841,12 @@ static int mkdirs_for(const char *path) {
     return 0;
 }
 
-static int copy_file(const char *src, const char *dst) {
+static int copy_file_ex(const char *src, const char *dst, int make_parents) {
     struct stat64 st;
     if (r_stat64(src, &st) != 0) return -1;
     int in = r_open(src, O_RDONLY | O_CLOEXEC);
     if (in < 0) return -1;
-    mkdirs_for(dst);
+    if (make_parents) mkdirs_for(dst);
     int out = r_open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 07777);
     if (out < 0) {
         close(in);
@@ -875,6 +875,10 @@ static int copy_file(const char *src, const char *dst) {
         r_utimensat(AT_FDCWD, dst, ts, 0);
     }
     return rc;
+}
+
+static int copy_file(const char *src, const char *dst) {
+    return copy_file_ex(src, dst, 1);
 }
 
 static int mkdir_one(const char *rel) {
@@ -913,21 +917,25 @@ static int resolve_write(const char *rel, char *out, int create) {
         snprintf(out, PMAX, "%s", up);
         return 0;
     }
-    if (!gone && lstat_or_zero(lay, &st)) {
-        if (S_ISREG(st.st_mode)) {
+    if (lstat_or_zero(lay, &st)) {
+        if (S_ISREG(st.st_mode) && (!gone || create)) {
             // Existing active mod file: write the winning mod source in place.
             // The merged layer hard-links the mod source, so no Overwrite copy
-            // is created and every layer sees the same inode.
+            // is created and every layer sees the same inode. Recreating a
+            // whiteouted active mod path via create/rename also updates the
+            // winning source instead of leaving a new Overwrite shadow.
             snprintf(out, PMAX, "%s", lay);
             return 0;
         }
-        if (S_ISDIR(st.st_mode)) {
-            mkdir_one(rel);
-        } else {
-            copy_file(lay, up);
+        if (!gone) {
+            if (S_ISDIR(st.st_mode)) {
+                mkdir_one(rel);
+            } else {
+                copy_file(lay, up);
+            }
+            snprintf(out, PMAX, "%s", up);
+            return 0;
         }
-        snprintf(out, PMAX, "%s", up);
-        return 0;
     }
     if (!gone && lstat_or_zero(base, &st)) {
         if (S_ISDIR(st.st_mode)) {
@@ -948,12 +956,80 @@ static int resolve_write(const char *rel, char *out, int create) {
 }
 
 // Clears a whiteout only after the caller successfully created/modified the
-// corresponding Overwrite path, so a failed open never resurrects a deletion.
-static void clear_upper_whiteout(const char *resolved) {
-    size_t n = strlen(g_upper);
-    if (strncmp(resolved, g_upper, n) != 0 || resolved[n] != '/') return;
+// corresponding Overwrite or mod-layer path, so a failed open never
+// resurrects a deletion.
+static void clear_resolved_whiteout(const char *resolved) {
+    const char *roots[2] = {g_upper, g_layer};
+    for (int i = 0; i < 2; i++) {
+        size_t n = strlen(roots[i]);
+        if (strncmp(resolved, roots[i], n) != 0 || resolved[n] != '/') continue;
+        const char *rel = resolved + n + 1;
+        if (*rel) drop_whiteout(rel);
+        return;
+    }
+}
+
+// True when a create-style write targets an existing active mod-layer file
+// whose old name is hidden by a whiteout. The caller is logically creating a
+// fresh file, so the source inode is truncated/updated in place.
+static int layer_recreate(const char *resolved, int create) {
+    if (!create) return 0;
+    size_t n = strlen(g_layer);
+    if (strncmp(resolved, g_layer, n) != 0 || resolved[n] != '/') return 0;
     const char *rel = resolved + n + 1;
-    if (*rel) drop_whiteout(rel);
+    return *rel && whiteouted(rel);
+}
+
+// Clear exclusive-create enforcement for a virtual create that maps onto an
+// existing whiteouted layer inode, otherwise the kernel sees the physical
+// source and fails with EEXIST. Writable recreates truncate at open time.
+static int recreate_open_flags(int flags, int recreate) {
+    if (!recreate) return flags;
+    flags &= ~O_EXCL;
+    if ((flags & O_ACCMODE) != O_RDONLY) flags |= O_TRUNC;
+    return flags;
+}
+
+// A recreate opened read-only does not truncate at open time; truncate the
+// existing source explicitly. On failure close the fd and preserve errno so
+// the caller does not clear the whiteout.
+static int truncate_recreated_readonly(int fd, const char *resolved, int flags) {
+    if ((flags & O_ACCMODE) != O_RDONLY) return 0;
+    if (r_truncate(resolved, 0) == 0) return 0;
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
+}
+
+static void strip_stdio_exclusive(const char *mode, char *out, size_t cap) {
+    size_t j = 0;
+    if (!mode) mode = "";
+    for (size_t i = 0; mode[i] && j + 1 < cap; i++) {
+        if (mode[i] == 'x') continue;
+        out[j++] = mode[i];
+    }
+    out[j] = 0;
+}
+
+// stdio append-style recreate opens without O_TRUNC; truncate explicitly and
+// fail the open/reopen without clearing the whiteout if truncation fails.
+static int truncate_stdio_recreate(FILE *file, const char *mode) {
+    if (!file || !mode || mode[0] == 'w') return 0;
+    int fd = fileno(file);
+    if (fd < 0) {
+        int saved = errno ? errno : EBADF;
+        fclose(file);
+        errno = saved;
+        return -1;
+    }
+    if (ftruncate(fd, 0) != 0) {
+        int saved = errno ? errno : EIO;
+        fclose(file);
+        errno = saved;
+        return -1;
+    }
+    return 0;
 }
 
 static int exists_any(const char *rel) {
@@ -1207,9 +1283,13 @@ int open(const char *path, int flags, ...) {
     if (create && (flags & O_EXCL) && reject_existing_exclusive(path)) return -1;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return -1;
+    int recreate = write && layer_recreate(resolved, create);
+    flags = recreate_open_flags(flags, recreate);
     vlog("open %s -> %s (%d)\n", path, resolved, flags);
     int fd = r_open(resolved, flags, mode);
-    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+        return -1;
+    if (fd >= 0 && write) clear_resolved_whiteout(resolved);
     return fd;
 }
 
@@ -1241,9 +1321,17 @@ FILE *fopen(const char *path, const char *mode) {
     if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
-    vlog("fopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    FILE *file = r_fopen(resolved, mode);
-    if (file && write) clear_upper_whiteout(resolved);
+    int recreate = write && layer_recreate(resolved, create);
+    char modebuf[32];
+    const char *use_mode = mode;
+    if (recreate) {
+        strip_stdio_exclusive(mode, modebuf, sizeof modebuf);
+        use_mode = modebuf;
+    }
+    vlog("fopen %s -> %s (%s)\n", path, resolved, use_mode ? use_mode : "");
+    FILE *file = r_fopen(resolved, use_mode);
+    if (file && recreate && truncate_stdio_recreate(file, use_mode) != 0) return NULL;
+    if (file && write) clear_resolved_whiteout(resolved);
     return file;
 }
 
@@ -1257,9 +1345,17 @@ FILE *freopen(const char *path, const char *mode, FILE *stream) {
     if (create && mode && strchr(mode, 'x') && reject_existing_exclusive(path)) return NULL;
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
-    vlog("freopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    FILE *file = r_freopen(resolved, mode, stream);
-    if (file && write) clear_upper_whiteout(resolved);
+    int recreate = write && layer_recreate(resolved, create);
+    char modebuf[32];
+    const char *use_mode = mode;
+    if (recreate) {
+        strip_stdio_exclusive(mode, modebuf, sizeof modebuf);
+        use_mode = modebuf;
+    }
+    vlog("freopen %s -> %s (%s)\n", path, resolved, use_mode ? use_mode : "");
+    FILE *file = r_freopen(resolved, use_mode, stream);
+    if (file && recreate && truncate_stdio_recreate(file, use_mode) != 0) return NULL;
+    if (file && write) clear_resolved_whiteout(resolved);
     return file;
 }
 
@@ -1291,9 +1387,13 @@ int openat(int dirfd, const char *path, int flags, ...) {
         if (exclusive && reject_existing_exclusive(path)) return -1;
         char resolved[PMAX];
         if (resolve_call_path(path, resolved, write, create) != 0) return -1;
+        int recreate = write && layer_recreate(resolved, create);
+        flags = recreate_open_flags(flags, recreate);
         vlog("openat %s -> %s (%d)\n", path, resolved, flags);
         int fd = r_openat(AT_FDCWD, resolved, flags, mode);
-        if (fd >= 0 && write) clear_upper_whiteout(resolved);
+        if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+            return -1;
+        if (fd >= 0 && write) clear_resolved_whiteout(resolved);
         return fd;
     }
     char abs[PMAX];
@@ -1317,9 +1417,13 @@ int openat(int dirfd, const char *path, int flags, ...) {
     int rrc = write ? resolve_write(relbuf, resolved, create)
                     : resolve_read(relbuf, resolved);
     if (rrc != 0) return -1;
+    int recreate = write && layer_recreate(resolved, create);
+    flags = recreate_open_flags(flags, recreate);
     vlog("openat %s -> %s (%d)\n", path, resolved, flags);
     int fd = r_openat(AT_FDCWD, resolved, flags, mode);
-    if (fd >= 0 && write) clear_upper_whiteout(resolved);
+    if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+        return -1;
+    if (fd >= 0 && write) clear_resolved_whiteout(resolved);
     return fd;
 }
 
@@ -1614,7 +1718,7 @@ static int mkdir_rel(const char *rel, mode_t mode) {
     join_path(up, g_upper, rel);
     mkdirs_for(up);
     int rc = r_mkdir(up, mode);
-    if (rc == 0) clear_upper_whiteout(up);
+    if (rc == 0) clear_resolved_whiteout(up);
     return rc;
 }
 
@@ -1749,14 +1853,21 @@ static int rename_internal(const char *src, const char *dst) {
         int rc;
         if (path_under(up_dst, g_layer)) {
             // Destination is an active mod file: replace its contents in place
-            // so the winning mod source inode is updated.
-            rc = copy_file(up_src, up_dst);
+            // so the winning mod source inode is updated. The temp Overwrite
+            // source is removed after the copy instead of replacing the layer
+            // directory entry with an orphan hardlink. The layer destination
+            // already exists, so do not create parent directories there.
+            rc = copy_file_ex(up_src, up_dst, 0);
             if (rc == 0 && r_unlink(up_src) != 0) rc = -1;
-        } else {
-            rc = r_rename(up_src, up_dst);
+            if (rc == 0) {
+                clear_resolved_whiteout(up_dst);
+                if (exists_any(src)) add_whiteout(src);
+            }
+            return rc;
         }
+        rc = r_rename(up_src, up_dst);
         if (rc == 0) {
-            clear_upper_whiteout(up_dst);
+            clear_resolved_whiteout(up_dst);
             if (exists_any(src)) add_whiteout(src);
         }
         return rc;
@@ -1782,14 +1893,15 @@ static int rename_internal(const char *src, const char *dst) {
             }
             r_closedir(d);
         }
-        clear_upper_whiteout(up_dst);
+        clear_resolved_whiteout(up_dst);
         add_whiteout(src);
         return 0;
     }
     if (same_file(resolved, up_dst)) return 0;
-    mkdirs_for(up_dst);
-    if (copy_file(resolved, up_dst) != 0) return -1;
-    clear_upper_whiteout(up_dst);
+    // Layer destinations already exist in the merged farm; only create
+    // parents for Overwrite destinations.
+    if (copy_file_ex(resolved, up_dst, !path_under(up_dst, g_layer)) != 0) return -1;
+    clear_resolved_whiteout(up_dst);
     add_whiteout(src);
     return 0;
 }
@@ -1864,7 +1976,7 @@ static int link_rel(const char *a, const char *b) {
     join_path(dst_up, g_upper, b);
     mkdirs_for(dst_up);
     int rc = r_link(src_path, dst_up);
-    if (rc == 0) clear_upper_whiteout(dst_up);
+    if (rc == 0) clear_resolved_whiteout(dst_up);
     return rc;
 }
 
@@ -1923,7 +2035,7 @@ static int symlink_rel(const char *target, const char *rel) {
     join_path(up, g_upper, rel);
     mkdirs_for(up);
     int rc = r_symlink(target, up);
-    if (rc == 0) clear_upper_whiteout(up);
+    if (rc == 0) clear_resolved_whiteout(up);
     return rc;
 }
 

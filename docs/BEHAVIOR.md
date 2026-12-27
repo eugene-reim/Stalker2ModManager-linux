@@ -101,13 +101,18 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `creat`) and the directory, stat, unlink, rename and link calls are hooked.
 - VFS write routing is MO2/USVFS-compatible: an existing Overwrite file is
   updated in place; an existing active mod-layer file is written in place to the
-  winning mod source in the mod library (including mod configs); a base-game-only
-  file is copied up to Overwrite so the original stays intact; new files,
-  including logs, crash dumps and `vkd3d-proton.cache.write`, land in Overwrite;
-  deleting a mod-layer file creates a whiteout under
-  `<overwrite>/.s2mm-whiteout` (hidden from the plan) and re-creating that path
-  writes a new Overwrite object and clears the whiteout. A failed read-write
-  (`r+`) open preserves the whiteout and creates no Overwrite parents.
+  winning mod source in the mod library (including mod configs), including
+  replacement via temp+rename, rename-over or delete+recreate (recreating a
+  whiteouted active mod-layer path updates the winning source in place and
+  clears its whiteout); a base-game-only file is copied up to Overwrite so the
+  original stays intact; new files, including logs, crash dumps and
+  `vkd3d-proton.cache.write`, land in Overwrite; deleting a mod-layer file
+  creates a whiteout under `<overwrite>/.s2mm-whiteout` (hidden from the plan)
+  that stays until recreated, and recreating a deleted base-only or new path
+  creates a new Overwrite object and clears its whiteout. A delete-only whiteout
+  keeps hiding the file while its source stays untouched. A failed read-write
+  (`r+`) open preserves the whiteout, leaves the mod source untouched and
+  creates no Overwrite parents.
   `S2MM_VFS_PASSTHROUGH` is removed; a stale legacy value has no effect. The
   merged layer is built with hard links to the winning mod source: if
   hard-linking fails, layer build fails with an explicit error instead of
