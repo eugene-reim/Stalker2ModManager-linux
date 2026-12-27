@@ -960,9 +960,9 @@ static void vdir_remove(DIR *dir) {
 }
 
 static void vdir_child_name(struct vdir *v, struct dirent *de, const char *name,
-                            unsigned char type, unsigned long ino) {
+                            unsigned char type, ino64_t ino) {
     memset(de, 0, sizeof *de);
-    de->d_ino = ino;
+    de->d_ino = (unsigned long)ino;
     de->d_off = (off_t)v->index;
     de->d_reclen = sizeof *de;
     de->d_type = type;
@@ -970,22 +970,22 @@ static void vdir_child_name(struct vdir *v, struct dirent *de, const char *name,
 }
 
 static void vdir_child_name64(struct vdir *v, struct dirent64 *de, const char *name,
-                              unsigned char type, unsigned long ino) {
+                              unsigned char type, ino64_t ino) {
     memset(de, 0, sizeof *de);
-    de->d_ino = (ino64_t)ino;
+    de->d_ino = ino;
     de->d_off = (__off64_t)v->index;
     de->d_reclen = (unsigned short)sizeof *de;
     de->d_type = type;
     snprintf(de->d_name, sizeof de->d_name, "%s", name);
 }
 
-static unsigned long vdir_entry_ino(const struct vdir *v, const struct ventry *e) {
+static ino64_t vdir_entry_ino(const struct vdir *v, const struct ventry *e) {
     if (e->name[0] == '.') return 0;
     char full[PMAX];
     join_path(full, g_upper, v->rel);
     struct stat64 st;
     snprintf(full + strlen(full), PMAX - strlen(full), "/%s", e->name);
-    if (r_lstat64(full, &st) == 0) return (unsigned long)st.st_ino;
+    if (r_lstat64(full, &st) == 0) return st.st_ino;
     return 0;
 }
 
@@ -1293,7 +1293,7 @@ struct dirent *readdir(DIR *dir) {
     if (!v->built) vdir_build(v);
     if (v->index >= v->count) return NULL;
     struct ventry *e = &v->entries[v->index];
-    unsigned long ino = vdir_entry_ino(v, e);
+    ino64_t ino = vdir_entry_ino(v, e);
     v->index++;
     vdir_child_name(v, &v->de, e->name, e->type, ino);
     return &v->de;
@@ -1309,7 +1309,7 @@ struct dirent64 *readdir64(DIR *dir) {
     if (!v->built) vdir_build(v);
     if (v->index >= v->count) return NULL;
     struct ventry *e = &v->entries[v->index];
-    unsigned long ino = vdir_entry_ino(v, e);
+    ino64_t ino = vdir_entry_ino(v, e);
     v->index++;
     vdir_child_name64(v, &v->de64, e->name, e->type, ino);
     return &v->de64;

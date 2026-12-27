@@ -972,3 +972,119 @@ int main(int argc, char **argv) {
         "real"
     );
 }
+
+#[test]
+fn readdir64_preserves_high_inodes_on_32_bit_shim() {
+    let dir = temp("high-inode-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the 32-bit inode probe");
+    let fake_source = dir.join("fake_stat32.c");
+    fs::write(
+        &fake_source,
+        r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+typedef int (*lstat64_fn)(const char *, struct stat64 *);
+
+int lstat64(const char *path, struct stat64 *st) {
+    static lstat64_fn real;
+    if (!real) real = (lstat64_fn)dlsym(RTLD_NEXT, "lstat64");
+    int rc = real(path, st);
+    if (rc != 0) return rc;
+    const char *target = getenv("S2MM_TEST_HIGH_INO_PATH");
+    if (target && strcmp(path, target) == 0) st->st_ino = (ino64_t)0x123456789ULL;
+    return rc;
+}
+"#,
+    )
+    .unwrap();
+    let fake = dir.join("fake_stat32.so");
+    let build = Command::new(compiler)
+        .args(["-m32", "-shared", "-fPIC", "-o"])
+        .arg(&fake)
+        .arg(&fake_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile fake_stat32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let probe_source = dir.join("ino_probe32.c");
+    fs::write(
+        &probe_source,
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    DIR *d = opendir(argv[1]);
+    if (!d) return 3;
+    struct dirent64 *entry;
+    int found = 0;
+    int rc = 0;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "over.txt")) {
+            found = 1;
+            if (entry->d_ino != (ino64_t)0x123456789ULL) {
+                fprintf(stderr, "d_ino=%llu expected=%llu\n",
+                        (unsigned long long)entry->d_ino,
+                        (unsigned long long)0x123456789ULL);
+                rc = 4;
+                break;
+            }
+        }
+    }
+    closedir(d);
+    if (rc != 0) return rc;
+    return found ? 0 : 5;
+}
+"#,
+    )
+    .unwrap();
+    let probe = dir.join("ino_probe32");
+    let build = Command::new(compiler)
+        .args(["-m32", "-o"])
+        .arg(&probe)
+        .arg(&probe_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile ino_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let preload = format!("{}:{}", shim32.display(), fake.display());
+    let output = Command::new(&probe)
+        .arg(root.join("dir"))
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_TEST_HIGH_INO_PATH", upper.join("dir/over.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit readdir64 inode probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

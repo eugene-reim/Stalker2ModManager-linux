@@ -2,9 +2,11 @@
 
 use crate::game::{self, GameInfo};
 use crate::model::{GameProfile, Settings, Tool};
+use crate::plan::Plan;
+use crate::staging::farm::sanitize_target;
 use crate::{launcher, tr};
-use anyhow::{bail, Result};
-use std::path::{Path, PathBuf};
+use anyhow::{anyhow, bail, Result};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub(crate) fn extension(path: &Path) -> String {
@@ -102,51 +104,286 @@ pub(crate) fn windows_path(prefix: &Path, path: &Path) -> String {
     }
 }
 
+fn is_supported(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "exe" | "bat" | "cmd" | "sh")
+}
+
+fn normalize_absolute(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn game_relative_absolute(path: &Path, game: &GameInfo) -> Option<String> {
+    let root = normalize_absolute(&game.root());
+    let path = normalize_absolute(path);
+    let relative = path.strip_prefix(&root).ok()?;
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let relative = parts.join("/");
+    (!relative.is_empty()).then_some(relative)
+}
+
+fn relative_game_path(value: &str) -> Result<String> {
+    sanitize_target(&value.replace('\\', "/")).ok_or_else(|| {
+        anyhow!(tr!(
+            "The path must stay inside the game folder: {}",
+            "Путь должен оставаться внутри папки игры: {}",
+            value
+        ))
+    })
+}
+
+fn find_existing_rel(base: &Path, rel: &str) -> Option<String> {
+    let mut current = base.to_path_buf();
+    let mut actual = Vec::new();
+    for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
+        let direct = current.join(segment);
+        let name = if direct.exists() {
+            segment.to_string()
+        } else {
+            let mut matched = None;
+            for entry in std::fs::read_dir(&current).ok()?.flatten() {
+                let file_name = entry.file_name();
+                let text = file_name.to_string_lossy();
+                if text.eq_ignore_ascii_case(segment) {
+                    matched = Some(text.into_owned());
+                    break;
+                }
+            }
+            matched?
+        };
+        current = current.join(&name);
+        actual.push(name);
+    }
+    (!actual.is_empty()).then(|| actual.join("/"))
+}
+
+fn matching_prefix(target: &str, rel: &str, allow_equal: bool) -> Option<String> {
+    let target_parts: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
+    let rel_parts: Vec<&str> = rel.split('/').filter(|part| !part.is_empty()).collect();
+    if rel_parts.is_empty() || target_parts.len() < rel_parts.len() {
+        return None;
+    }
+    if !allow_equal && target_parts.len() == rel_parts.len() {
+        return None;
+    }
+    if !target_parts
+        .iter()
+        .zip(&rel_parts)
+        .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    {
+        return None;
+    }
+    Some(target_parts[..rel_parts.len()].join("/"))
+}
+
+fn resolve_virtual_file(
+    plan: &Plan,
+    overwrite: &Path,
+    game: &GameInfo,
+    rel: &str,
+) -> Option<String> {
+    for file in &plan.files {
+        if let Some(target) = sanitize_target(&file.target) {
+            if target.eq_ignore_ascii_case(rel) {
+                return Some(target);
+            }
+        }
+    }
+    if let Some(actual) = find_existing_rel(overwrite, rel) {
+        if overwrite.join(&actual).is_file() {
+            return Some(actual);
+        }
+    }
+    let root = game.root();
+    if let Some(actual) = find_existing_rel(&root, rel) {
+        if root.join(&actual).is_file() {
+            return Some(actual);
+        }
+    }
+    None
+}
+
+fn resolve_virtual_dir(
+    plan: &Plan,
+    overwrite: &Path,
+    game: &GameInfo,
+    rel: &str,
+) -> Option<String> {
+    for dir in &plan.dirs {
+        if let Some(target) = sanitize_target(&dir.target) {
+            if let Some(prefix) = matching_prefix(&target, rel, true) {
+                return Some(prefix);
+            }
+        }
+    }
+    for file in &plan.files {
+        if let Some(target) = sanitize_target(&file.target) {
+            if let Some(prefix) = matching_prefix(&target, rel, false) {
+                return Some(prefix);
+            }
+        }
+    }
+    if let Some(actual) = find_existing_rel(overwrite, rel) {
+        if overwrite.join(&actual).is_dir() {
+            return Some(actual);
+        }
+    }
+    let root = game.root();
+    if let Some(actual) = find_existing_rel(&root, rel) {
+        if root.join(&actual).is_dir() {
+            return Some(actual);
+        }
+    }
+    None
+}
+
+fn unsupported_extension() -> anyhow::Error {
+    anyhow!(tr!(
+        "Only .exe, .bat, .cmd and .sh files are supported.",
+        "Поддерживаются только файлы .exe, .bat, .cmd и .sh."
+    ))
+}
+
+fn program_not_found(path: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(tr!(
+        "Program file not found: {}",
+        "Файл программы не найден: {}",
+        path
+    ))
+}
+
+fn working_dir_not_found(path: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(tr!(
+        "Working directory not found: {}",
+        "Рабочая папка не найдена: {}",
+        path
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolPaths {
+    pub program: PathBuf,
+    pub work_dir: Option<PathBuf>,
+}
+
+fn resolve_program(tool: &Tool, game: &GameInfo, plan: &Plan, overwrite: &Path) -> Result<PathBuf> {
+    let raw = tool.path.trim();
+    if raw.is_empty() {
+        return Err(program_not_found(raw));
+    }
+    let expanded = expand_path(raw);
+    if expanded.is_absolute() {
+        if expanded.is_file() {
+            if !is_supported(&expanded) {
+                return Err(unsupported_extension());
+            }
+            return Ok(expanded);
+        }
+        if let Some(rel) = game_relative_absolute(&expanded, game) {
+            let rel = relative_game_path(&rel)?;
+            if !is_supported(Path::new(&rel)) {
+                return Err(unsupported_extension());
+            }
+            if let Some(actual) = resolve_virtual_file(plan, overwrite, game, &rel) {
+                return Ok(crate::util::join_rel(&game.root(), &actual));
+            }
+        }
+        return Err(program_not_found(expanded.display()));
+    }
+    let rel = relative_game_path(raw)?;
+    if !is_supported(Path::new(&rel)) {
+        return Err(unsupported_extension());
+    }
+    let Some(actual) = resolve_virtual_file(plan, overwrite, game, &rel) else {
+        return Err(program_not_found(raw));
+    };
+    Ok(crate::util::join_rel(&game.root(), &actual))
+}
+
+fn resolve_work_dir(
+    tool: &Tool,
+    game: &GameInfo,
+    plan: &Plan,
+    overwrite: &Path,
+) -> Result<Option<PathBuf>> {
+    let Some(raw) = tool
+        .work_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let expanded = expand_path(raw);
+    if expanded.is_absolute() {
+        if expanded.is_dir() {
+            return Ok(Some(expanded));
+        }
+        if let Some(rel) = game_relative_absolute(&expanded, game) {
+            let rel = relative_game_path(&rel)?;
+            if let Some(actual) = resolve_virtual_dir(plan, overwrite, game, &rel) {
+                return Ok(Some(crate::util::join_rel(&game.root(), &actual)));
+            }
+        }
+        return Err(working_dir_not_found(expanded.display()));
+    }
+    let rel = relative_game_path(raw)?;
+    let Some(actual) = resolve_virtual_dir(plan, overwrite, game, &rel) else {
+        return Err(working_dir_not_found(raw));
+    };
+    Ok(Some(crate::util::join_rel(&game.root(), &actual)))
+}
+
+pub(crate) fn resolve_paths(
+    tool: &Tool,
+    game: &GameInfo,
+    plan: &Plan,
+    overwrite: &Path,
+) -> Result<ToolPaths> {
+    Ok(ToolPaths {
+        program: resolve_program(tool, game, plan, overwrite)?,
+        work_dir: resolve_work_dir(tool, game, plan, overwrite)?,
+    })
+}
+
 pub fn command(
     tool: &Tool,
     game: &GameInfo,
     settings: &Settings,
     data: &Path,
     overwrite: &Path,
+    plan: &Plan,
 ) -> Result<Command> {
-    command_with_umu(tool, game, settings, data, overwrite, |profile| {
+    command_with_umu(tool, game, settings, data, overwrite, plan, |profile| {
         launcher::proton_umu(profile, true)
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn command_with_umu(
     tool: &Tool,
     game: &GameInfo,
     settings: &Settings,
     data: &Path,
     overwrite: &Path,
+    plan: &Plan,
     resolve_umu: impl FnOnce(&GameProfile) -> Result<PathBuf>,
 ) -> Result<Command> {
-    let path = validated_path(&tool.path)?;
-    let work_dir = tool
-        .work_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(expand_path);
-    if let Some(dir) = &work_dir {
-        if !dir.is_absolute() {
-            bail!(tr!(
-                "The working directory must be absolute: {}",
-                "Рабочая папка должна быть абсолютной: {}",
-                dir.display()
-            ));
-        }
-        if !dir.is_dir() {
-            bail!(tr!(
-                "Working directory not found: {}",
-                "Рабочая папка не найдена: {}",
-                dir.display()
-            ));
-        }
-    }
+    let resolved = resolve_paths(tool, game, plan, overwrite)?;
     let profile = launcher::saved_profile(game, settings)?;
-    let umu = if extension(&path) == "sh" {
+    let umu = if extension(&resolved.program) == "sh" {
         None
     } else {
         Some(resolve_umu(profile)?)
@@ -156,9 +393,9 @@ fn command_with_umu(
         umu.as_deref(),
         profile,
         game.platform,
-        &path,
+        &resolved.program,
         &tool.args,
-        work_dir.as_deref(),
+        resolved.work_dir.as_deref(),
         launcher::VfsPaths {
             data,
             upper: overwrite,
@@ -171,9 +408,26 @@ fn command_with_umu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::TargetKind;
     use crate::model::Platform;
+    use crate::plan::{Plan, PlannedFile};
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
+
+    fn plan_file(target: &str, src: &Path) -> Plan {
+        Plan {
+            files: vec![PlannedFile {
+                mod_id: "mod".into(),
+                src: src.to_path_buf(),
+                logical: target.rsplit('/').next().unwrap_or(target).into(),
+                target: target.into(),
+                kind: TargetKind::GameFile,
+                size: 0,
+                mtime: 0,
+            }],
+            ..Plan::default()
+        }
+    }
 
     struct ToolFixture {
         base: PathBuf,
@@ -273,7 +527,15 @@ mod tests {
             args: r#"--flag "two words""#.into(),
             work_dir: Some(f.work.to_string_lossy().into_owned()),
         };
-        let command = command(&tool, &f.game, &settings, &f.data, &f.overwrite).unwrap();
+        let command = command(
+            &tool,
+            &f.game,
+            &settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .unwrap();
         assert_eq!(command.get_program(), "sh");
         let args = command
             .get_args()
@@ -327,9 +589,15 @@ mod tests {
                 "missing {expected} in {shared:?}"
             );
         }
-        let command = command_with_umu(&tool, &f.game, &settings, &f.data, &f.overwrite, |_| {
-            panic!("umu resolution must not run for .sh tools")
-        })
+        let command = command_with_umu(
+            &tool,
+            &f.game,
+            &settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+            |_| panic!("umu resolution must not run for .sh tools"),
+        )
         .unwrap();
         assert_eq!(command.get_program(), "sh");
         std::fs::remove_dir_all(&f.base).unwrap();
@@ -358,6 +626,7 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -405,6 +674,7 @@ mod tests {
                 &f.settings,
                 &f.data,
                 &f.overwrite,
+                &Plan::default(),
                 |_| Ok(fake_umu.clone()),
             )
             .unwrap();
@@ -454,11 +724,12 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
         )
         .err()
-        .expect("relative program path must be rejected");
+        .expect("missing relative program path must be rejected");
         assert!(
-            relative.to_string().contains("must be absolute"),
+            relative.to_string().contains("Program file not found"),
             "relative program error: {relative:#}"
         );
         let missing = f.base.join("missing.sh");
@@ -468,6 +739,7 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
         )
         .err()
         .expect("missing program file must be rejected");
@@ -483,6 +755,7 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
         )
         .err()
         .expect("unsupported tool extension must be rejected");
@@ -491,6 +764,20 @@ mod tests {
                 .to_string()
                 .contains("Only .exe, .bat, .cmd and .sh files are supported."),
             "unsupported extension error: {error:#}"
+        );
+        let escaping = command(
+            &tool("../escape.sh".into(), None),
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .err()
+        .expect("escaping relative program path must be rejected");
+        assert!(
+            escaping.to_string().contains("stay inside the game folder"),
+            "escaping program error: {escaping:#}"
         );
         let script = f.base.join("run.sh");
         std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
@@ -504,6 +791,7 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
         )
         .err()
         .expect("missing working directory must be rejected");
@@ -520,12 +808,51 @@ mod tests {
             &f.settings,
             &f.data,
             &f.overwrite,
+            &Plan::default(),
         )
         .err()
-        .expect("relative working directory must be rejected");
+        .expect("missing relative working directory must be rejected");
         assert!(
-            relative_work.to_string().contains("must be absolute"),
+            relative_work
+                .to_string()
+                .contains("Working directory not found"),
             "relative work dir error: {relative_work:#}"
+        );
+        let escaping_work = command(
+            &tool(
+                script.to_string_lossy().into_owned(),
+                Some("../outside".into()),
+            ),
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .err()
+        .expect("escaping working directory must be rejected");
+        assert!(
+            escaping_work
+                .to_string()
+                .contains("stay inside the game folder"),
+            "escaping work dir error: {escaping_work:#}"
+        );
+        let virtual_txt = plan_file("Stalker2/Tools/tool.txt", &txt);
+        let error = command(
+            &tool("Stalker2/Tools/tool.txt".into(), None),
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &virtual_txt,
+        )
+        .err()
+        .expect("unsupported virtual extension must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("Only .exe, .bat, .cmd and .sh files are supported."),
+            "unsupported virtual extension error: {error:#}"
         );
         // The fake umu path is only used as a resolver result by seam tests.
         assert_eq!(
@@ -535,11 +862,149 @@ mod tests {
                 &f.settings,
                 &f.data,
                 &f.overwrite,
+                &Plan::default(),
                 |_| Ok(fake_umu.clone()),
             )
             .unwrap()
             .get_program(),
             "sh"
+        );
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_resolves_virtual_paths_from_plan_overwrite_and_game_folder() {
+        let f = fixture("virtual-paths");
+        let fake_umu = f.base.join("bin/umu-run");
+        std::fs::create_dir_all(fake_umu.parent().unwrap()).unwrap();
+        std::fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = "Stalker2/Improving Stashes Loot/ISL Configurator.exe";
+        let source = f.base.join("mods/isl/files/ISL Configurator.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let plan = plan_file(target, &source);
+        let virtual_program = f.game_root.join(target);
+        assert!(!virtual_program.exists());
+        let old_configured = f
+            .game_root
+            .join("STALKER2/Improving Stashes Loot/ISL Configurator.exe");
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL Configurator".into(),
+            path: old_configured.to_string_lossy().into_owned(),
+            args: "--x".into(),
+            work_dir: Some("stalker2/improving stashes loot".into()),
+        };
+        let launched = command_with_umu(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &plan,
+            |_| Ok(fake_umu.clone()),
+        )
+        .unwrap();
+        assert_eq!(launched.get_program(), fake_umu.as_os_str());
+        let args = launched
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            [virtual_program.to_string_lossy().into_owned(), "--x".into()]
+        );
+        assert_eq!(
+            launched.get_current_dir(),
+            Some(
+                f.game_root
+                    .join("Stalker2/Improving Stashes Loot")
+                    .as_path()
+            )
+        );
+
+        let default_cwd = command_with_umu(
+            &Tool {
+                work_dir: None,
+                ..tool.clone()
+            },
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &plan,
+            |_| Ok(fake_umu.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            default_cwd.get_current_dir(),
+            Some(
+                f.game_root
+                    .join("Stalker2/Improving Stashes Loot")
+                    .as_path()
+            )
+        );
+
+        let overlay_relative = "Stalker2/Tools/Overwrite Tool/run.sh";
+        let overlay_path = f.overwrite.join(overlay_relative);
+        std::fs::create_dir_all(overlay_path.parent().unwrap()).unwrap();
+        std::fs::write(&overlay_path, "#!/bin/sh\nexit 0\n").unwrap();
+        let overlay_program = f.game_root.join(overlay_relative);
+        for configured in [
+            overlay_relative.to_string(),
+            overlay_program.to_string_lossy().into_owned(),
+        ] {
+            let launched = command(
+                &Tool {
+                    id: "overlay".into(),
+                    name: "Overlay Tool".into(),
+                    path: configured,
+                    args: String::new(),
+                    work_dir: None,
+                },
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &Plan::default(),
+            )
+            .unwrap();
+            assert_eq!(launched.get_program(), "sh");
+            let args = launched
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(args, [overlay_program.to_string_lossy().into_owned()]);
+            assert_eq!(
+                launched.get_current_dir(),
+                Some(overlay_program.parent().unwrap())
+            );
+        }
+
+        let game_relative = "Stalker2/Real Tools/real.sh";
+        let real = f.game_root.join(game_relative);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "#!/bin/sh\nexit 0\n").unwrap();
+        let launched = command(
+            &Tool {
+                id: "real".into(),
+                name: "Real".into(),
+                path: game_relative.into(),
+                args: String::new(),
+                work_dir: Some("Stalker2/Real Tools".into()),
+            },
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            launched.get_current_dir(),
+            Some(f.game_root.join("Stalker2/Real Tools").as_path())
         );
         std::fs::remove_dir_all(&f.base).unwrap();
     }
@@ -591,5 +1056,32 @@ mod tests {
         assert_eq!(validated_path(exe.to_str().unwrap()).unwrap(), exe);
         assert!(validated_path(txt.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_accepts_game_relative_program_and_defaults_cwd_to_its_folder() {
+        let f = fixture("relative-virtual");
+        let script_rel = "Stalker2/Tools/Run Tool/run.sh";
+        let script = f.game_root.join(script_rel);
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let tool = Tool {
+            id: "rel".into(),
+            name: "Relative".into(),
+            path: script_rel.into(),
+            args: String::new(),
+            work_dir: None,
+        };
+        let command = command(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .unwrap();
+        assert_eq!(command.get_current_dir(), Some(script.parent().unwrap()));
+        std::fs::remove_dir_all(&f.base).unwrap();
     }
 }
