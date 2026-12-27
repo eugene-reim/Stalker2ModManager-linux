@@ -156,10 +156,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `s2mm vfs farm` builds or rebuilds the merged layer, `s2mm vfs session`
   inspects the active session state, and `s2mm vfs finish` clears the session
   file and per-run work directory headlessly.
-- Settings -> Launch has a MangoHud block (toggle, presets, grouped metrics
-  with localized descriptions, appearance, optional FPS limit, extra lines)
-  stored in `Settings.mangohud`; enabling causes game launches to write
-  `<data>/mangohud.conf`, set `MANGOHUD=1` and
+- Settings -> MangoHud (just after Launch) has a block (toggle, presets,
+  grouped metrics with localized descriptions, appearance, optional FPS limit,
+  extra lines) stored in `Settings.mangohud`; enabling causes game launches
+  to write `<data>/mangohud.conf`, set `MANGOHUD=1` and
   `MANGOHUD_CONFIGFILE=<data>/mangohud.conf` and drop `MANGOHUD_CONFIG` from
   the inherited env; system `~/.config/MangoHud` is never read or modified;
   disabled launches add no MangoHud env and write no file; dry-run prints the
