@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Result of watching a launched game.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitOutcome {
     /// The game appeared and then exited.
@@ -16,6 +17,7 @@ pub enum WaitOutcome {
     Cancelled,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct WaitTiming {
     /// Poll interval while waiting.
@@ -28,6 +30,7 @@ pub struct WaitTiming {
     pub settle: Duration,
 }
 
+#[cfg(test)]
 impl Default for WaitTiming {
     fn default() -> Self {
         WaitTiming {
@@ -43,6 +46,7 @@ impl Default for WaitTiming {
 ///
 /// `now` returns time since an arbitrary fixed origin; `sleep` is injected so the
 /// grace/timeout logic can be tested without real waits.
+#[cfg(test)]
 pub fn run_until_exit(
     is_running: impl Fn() -> bool,
     timing: &WaitTiming,
@@ -53,6 +57,7 @@ pub fn run_until_exit(
 }
 
 /// Like [`run_until_exit`], with a cancellation predicate used by Stop.
+#[cfg(test)]
 pub fn run_until_exit_with(
     is_running: impl Fn() -> bool,
     should_stop: impl Fn() -> bool,

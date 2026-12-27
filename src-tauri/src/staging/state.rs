@@ -1027,17 +1027,55 @@ mod tests {
 
     #[test]
     fn legacy_deploy_mode_run_state_is_ignored_as_vfs() {
-        let state: RunState = serde_json::from_value(serde_json::json!({
-            "gamePath": "/game",
-            "startedAt": 1,
+        let f = fixture("legacy-deploy-mode");
+        let run = serde_json::json!({
+            "version": 1,
+            "gamePath": f.game.to_string_lossy(),
+            "startedAt": 7,
+            "fingerprint": "legacy-fingerprint",
+            "baselineFiles": 4,
+            "manifestFiles": 2,
+            "createdDirs": ["Stalker2/Content/Paks/~mods/Legacy"],
             "mode": "deploy"
-        }))
-        .unwrap();
+        });
+        write(&f.data, "staging/run.json", run.to_string().as_bytes());
+        write(&f.data, "staging/lock", b"stale");
+        let manifest = write(&f.data, "staging/manifest.json", b"legacy manifest");
+        let baseline = write(&f.data, "staging/baseline.json", b"legacy baseline");
+        let deployed = write(
+            &f.game,
+            "Stalker2/Content/Paks/~mods/Legacy/mod.pak",
+            b"legacy mod",
+        );
+        let base = write(&f.game, "Stalker2/Content/Paks/base.pak", b"base");
+        let work = crate::staging::farm::make_work(&f.data, "legacy-deploy").unwrap();
+        std::fs::write(work.join("marker"), b"runtime").unwrap();
+        save_session(&f, &work);
+        let session_path = crate::vfs::session::VfsSession::path(&f.data);
+        assert!(session_path.is_file());
+
+        let state = f
+            .staging
+            .load_run_state()
+            .unwrap()
+            .expect("legacy run state must load");
         assert_eq!(state.mode, RunMode::Vfs);
         assert_eq!(
             serde_json::to_value(state.mode).unwrap(),
             serde_json::json!("vfs")
         );
+
+        f.staging.recover_pending_locked().unwrap();
+        assert!(!f.staging.paths.run.exists());
+        assert!(!f.staging.paths.lock.exists());
+        assert!(!session_path.exists());
+        assert!(!work.exists());
+        assert!(manifest.is_file());
+        assert!(baseline.is_file());
+        assert_eq!(std::fs::read(&manifest).unwrap(), b"legacy manifest");
+        assert_eq!(std::fs::read(&baseline).unwrap(), b"legacy baseline");
+        assert_eq!(std::fs::read(&deployed).unwrap(), b"legacy mod");
+        assert_eq!(std::fs::read(&base).unwrap(), b"base");
     }
 
     #[test]
