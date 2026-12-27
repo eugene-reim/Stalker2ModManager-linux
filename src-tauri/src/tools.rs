@@ -10,7 +10,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub(crate) fn extension(path: &Path) -> String {
-    path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    path.extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 pub fn expand_path(value: &str) -> PathBuf {
@@ -118,6 +120,64 @@ fn normalize_absolute(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+fn path_in_library(mods_root: &Path, path: &Path) -> bool {
+    let root = normalize_absolute(mods_root);
+    let path = normalize_absolute(path);
+    !root.as_os_str().is_empty() && path != root && path.starts_with(&root)
+}
+
+fn active_plan_target_for_source(plan: &Plan, source: &Path) -> Option<String> {
+    let source = normalize_absolute(source);
+    plan.files
+        .iter()
+        .find(|file| normalize_absolute(&file.src) == source)
+        .and_then(|file| sanitize_target(&file.target))
+}
+
+fn mapped_virtual_dir_for_library_source(plan: &Plan, directory: &Path) -> Option<String> {
+    let directory = normalize_absolute(directory);
+    let mut agreed = None;
+    let mut matched = false;
+    for file in &plan.files {
+        let source = normalize_absolute(&file.src);
+        let Ok(relative) = source.strip_prefix(&directory) else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        matched = true;
+        let target = sanitize_target(&file.target)?;
+        let target_parts: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
+        let relative_parts: Vec<String> = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if relative_parts.is_empty() || target_parts.len() < relative_parts.len() {
+            return None;
+        }
+        let suffix = &target_parts[target_parts.len() - relative_parts.len()..];
+        if !suffix
+            .iter()
+            .zip(&relative_parts)
+            .all(|(target_part, source_part)| target_part.eq_ignore_ascii_case(source_part))
+        {
+            return None;
+        }
+        let prefix = target_parts[..target_parts.len() - relative_parts.len()].join("/");
+        match &agreed {
+            Some(existing) if *existing != prefix => return None,
+            Some(_) => {}
+            None => agreed = Some(prefix),
+        }
+    }
+    if matched {
+        agreed
+    } else {
+        None
+    }
 }
 
 fn game_relative_absolute(path: &Path, game: &GameInfo) -> Option<String> {
@@ -296,6 +356,22 @@ fn working_dir_not_found(path: impl std::fmt::Display) -> anyhow::Error {
     ))
 }
 
+fn library_program_not_active(path: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(tr!(
+        "The tool file is inside the mod library but not active in the current profile: {}",
+        "Файл инструмента находится в библиотеке модов, но не активен в текущем профиле: {}",
+        path
+    ))
+}
+
+fn library_work_dir_not_active(path: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(tr!(
+        "The working directory is inside the mod library but not active in the current profile: {}",
+        "Рабочая папка находится в библиотеке модов, но не активна в текущем профиле: {}",
+        path
+    ))
+}
+
 /// Returns an existing physical directory for the process working directory.
 /// Virtual-only directories inside the game root fall back to the nearest
 /// existing physical ancestor, stopping at the real game root.
@@ -326,7 +402,13 @@ pub(crate) struct ToolPaths {
     pub work_dir: Option<PathBuf>,
 }
 
-fn resolve_program(tool: &Tool, game: &GameInfo, plan: &Plan, overwrite: &Path) -> Result<PathBuf> {
+fn resolve_program(
+    tool: &Tool,
+    game: &GameInfo,
+    plan: &Plan,
+    overwrite: &Path,
+    mods_root: &Path,
+) -> Result<PathBuf> {
     let raw = tool.path.trim();
     if raw.is_empty() {
         return Err(program_not_found(raw));
@@ -348,6 +430,18 @@ fn resolve_program(tool: &Tool, game: &GameInfo, plan: &Plan, overwrite: &Path) 
                 return Ok(crate::util::join_rel(&game.root(), &actual));
             }
             return Err(program_not_found(expanded.display()));
+        }
+        if path_in_library(mods_root, &expanded) {
+            let Some(target) = active_plan_target_for_source(plan, &expanded) else {
+                return Err(library_program_not_active(expanded.display()));
+            };
+            if !is_supported(Path::new(&target)) {
+                return Err(unsupported_extension());
+            }
+            if whiteouted_under(&overwrite.join(".s2mm-whiteout"), &target) {
+                return Err(library_program_not_active(expanded.display()));
+            }
+            return Ok(crate::util::join_rel(&game.root(), &target));
         }
         if expanded.is_file() {
             if !is_supported(&expanded) {
@@ -372,6 +466,7 @@ fn resolve_work_dir(
     game: &GameInfo,
     plan: &Plan,
     overwrite: &Path,
+    mods_root: &Path,
 ) -> Result<Option<PathBuf>> {
     let Some(raw) = tool
         .work_dir
@@ -396,6 +491,15 @@ fn resolve_work_dir(
             }
             return Err(working_dir_not_found(expanded.display()));
         }
+        if path_in_library(mods_root, &expanded) {
+            let Some(mapped_dir) = mapped_virtual_dir_for_library_source(plan, &expanded) else {
+                return Err(library_work_dir_not_active(expanded.display()));
+            };
+            if whiteouted_under(&overwrite.join(".s2mm-whiteout"), &mapped_dir) {
+                return Err(library_work_dir_not_active(expanded.display()));
+            }
+            return Ok(Some(crate::util::join_rel(&game.root(), &mapped_dir)));
+        }
         if expanded.is_dir() {
             return Ok(Some(expanded));
         }
@@ -413,10 +517,11 @@ pub(crate) fn resolve_paths(
     game: &GameInfo,
     plan: &Plan,
     overwrite: &Path,
+    mods_root: &Path,
 ) -> Result<ToolPaths> {
     Ok(ToolPaths {
-        program: resolve_program(tool, game, plan, overwrite)?,
-        work_dir: resolve_work_dir(tool, game, plan, overwrite)?,
+        program: resolve_program(tool, game, plan, overwrite, mods_root)?,
+        work_dir: resolve_work_dir(tool, game, plan, overwrite, mods_root)?,
     })
 }
 
@@ -427,10 +532,18 @@ pub fn command(
     data: &Path,
     overwrite: &Path,
     plan: &Plan,
+    mods_root: &Path,
 ) -> Result<Command> {
-    command_with_umu(tool, game, settings, data, overwrite, plan, |profile| {
-        launcher::proton_umu(profile, true)
-    })
+    command_with_umu(
+        tool,
+        game,
+        settings,
+        data,
+        overwrite,
+        plan,
+        mods_root,
+        |profile| launcher::proton_umu(profile, true),
+    )
 }
 
 fn command_with_umu(
@@ -440,9 +553,10 @@ fn command_with_umu(
     data: &Path,
     overwrite: &Path,
     plan: &Plan,
+    mods_root: &Path,
     resolve_umu: impl FnOnce(&GameProfile) -> Result<PathBuf>,
 ) -> Result<Command> {
-    let resolved = resolve_paths(tool, game, plan, overwrite)?;
+    let resolved = resolve_paths(tool, game, plan, overwrite, mods_root)?;
     let root = game.root();
     let work_dir = match resolved.work_dir.as_deref() {
         Some(dir) => dir.to_path_buf(),
@@ -505,6 +619,7 @@ mod tests {
         data: PathBuf,
         overwrite: PathBuf,
         work: PathBuf,
+        mods_root: PathBuf,
         settings: Settings,
     }
 
@@ -527,6 +642,8 @@ mod tests {
         std::fs::create_dir_all(&overwrite).unwrap();
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
+        let mods_root = base.join("mods");
+        std::fs::create_dir_all(&mods_root).unwrap();
         let profile = GameProfile {
             root: game_root.to_string_lossy().into_owned(),
             exe: exe.to_string_lossy().into_owned(),
@@ -562,7 +679,30 @@ mod tests {
             data,
             overwrite,
             work,
+            mods_root,
             settings,
+        }
+    }
+
+    struct LibraryFixture {
+        files_dir: PathBuf,
+        program: PathBuf,
+        target: String,
+        plan: Plan,
+    }
+
+    fn library_fixture(f: &ToolFixture, mod_id: &str) -> LibraryFixture {
+        let files_dir = f.mods_root.join(mod_id).join("files");
+        let program = files_dir.join("sub/tool.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"MZ").unwrap();
+        let target = format!("Stalker2/Content/Paks/~mods/{mod_id}/sub/tool.exe");
+        let plan = plan_file(&target, &program);
+        LibraryFixture {
+            files_dir,
+            program,
+            target,
+            plan,
         }
     }
 
@@ -601,6 +741,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .unwrap();
         assert_eq!(command.get_program(), "sh");
@@ -663,6 +804,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
             |_| panic!("umu resolution must not run for .sh tools"),
         )
         .unwrap();
@@ -694,6 +836,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -742,6 +885,7 @@ mod tests {
                 &f.data,
                 &f.overwrite,
                 &Plan::default(),
+                &f.mods_root,
                 |_| Ok(fake_umu.clone()),
             )
             .unwrap();
@@ -792,6 +936,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("missing relative program path must be rejected");
@@ -807,6 +952,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("missing program file must be rejected");
@@ -823,6 +969,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("unsupported tool extension must be rejected");
@@ -839,6 +986,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("escaping relative program path must be rejected");
@@ -859,6 +1007,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("missing working directory must be rejected");
@@ -876,6 +1025,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("missing relative working directory must be rejected");
@@ -895,6 +1045,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("escaping working directory must be rejected");
@@ -912,6 +1063,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &virtual_txt,
+            &f.mods_root,
         )
         .err()
         .expect("unsupported virtual extension must be rejected");
@@ -930,6 +1082,7 @@ mod tests {
                 &f.data,
                 &f.overwrite,
                 &Plan::default(),
+                &f.mods_root,
                 |_| Ok(fake_umu.clone()),
             )
             .unwrap()
@@ -992,6 +1145,7 @@ mod tests {
                 &f.data,
                 &f.overwrite,
                 &Plan::default(),
+                &f.mods_root,
             )
             .err()
             .unwrap_or_else(|| panic!("{label} whiteouted program must be rejected"));
@@ -1008,6 +1162,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("ancestor whiteout must reject a program inside the hidden directory");
@@ -1025,6 +1180,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .err()
         .expect("whiteouted working directory must be rejected");
@@ -1044,6 +1200,7 @@ mod tests {
                 &f.data,
                 &f.overwrite,
                 &plan,
+                &f.mods_root,
             )
             .err()
             .unwrap_or_else(|| panic!("{label} whiteouted program must be rejected"));
@@ -1088,6 +1245,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &plan,
+            &f.mods_root,
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -1116,6 +1274,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &plan,
+            &f.mods_root,
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -1146,6 +1305,7 @@ mod tests {
                 &f.data,
                 &f.overwrite,
                 &Plan::default(),
+                &f.mods_root,
             )
             .unwrap();
             assert_eq!(launched.get_program(), "sh");
@@ -1178,6 +1338,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .unwrap();
         assert_eq!(
@@ -1218,6 +1379,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &plan,
+            &f.mods_root,
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -1241,6 +1403,7 @@ mod tests {
             &f.data,
             &f.overwrite,
             &plan,
+            &f.mods_root,
             |_| Ok(fake_umu.clone()),
         )
         .unwrap();
@@ -1261,10 +1424,16 @@ mod tests {
     #[test]
     fn converts_paths_to_wine_names() {
         assert_eq!(
-            windows_path(Path::new("/prefix"), Path::new("/prefix/drive_c/Games/My Tool/tool.bat")),
+            windows_path(
+                Path::new("/prefix"),
+                Path::new("/prefix/drive_c/Games/My Tool/tool.bat")
+            ),
             r"C:\Games\My Tool\tool.bat"
         );
-        assert_eq!(windows_path(Path::new("/prefix"), Path::new("/opt/tool.exe")), r"Z:\opt\tool.exe");
+        assert_eq!(
+            windows_path(Path::new("/prefix"), Path::new("/opt/tool.exe")),
+            r"Z:\opt\tool.exe"
+        );
     }
 
     #[test]
@@ -1312,9 +1481,273 @@ mod tests {
             &f.data,
             &f.overwrite,
             &Plan::default(),
+            &f.mods_root,
         )
         .unwrap();
         assert_eq!(command.get_current_dir(), Some(script.parent().unwrap()));
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_maps_mod_library_program_and_work_dir_to_virtual_plan_targets() {
+        let f = fixture("library-map");
+        let library = library_fixture(&f, "ISL");
+        let fake_umu = f.base.join("bin/umu-run");
+        std::fs::create_dir_all(fake_umu.parent().unwrap()).unwrap();
+        std::fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let virtual_program = f
+            .game_root
+            .join("Stalker2/Content/Paks/~mods/ISL/sub/tool.exe");
+        assert!(!virtual_program.exists());
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL Configurator".into(),
+            path: library.program.to_string_lossy().into_owned(),
+            args: "--x".into(),
+            work_dir: Some(library.files_dir.to_string_lossy().into_owned()),
+        };
+        for platform in [Platform::Gog, Platform::Steam] {
+            let mut settings = f.settings.clone();
+            settings.platform = platform;
+            let mut game = f.game.clone();
+            game.platform = platform;
+            let launched = command_with_umu(
+                &tool,
+                &game,
+                &settings,
+                &f.data,
+                &f.overwrite,
+                &library.plan,
+                &f.mods_root,
+                |_| Ok(fake_umu.clone()),
+            )
+            .unwrap();
+            assert_eq!(launched.get_program(), fake_umu.as_os_str());
+            let args = launched
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                args,
+                [virtual_program.to_string_lossy().into_owned(), "--x".into()],
+                "{platform:?} must launch the mapped virtual program, not {}",
+                library.program.display()
+            );
+            assert_ne!(
+                args[0],
+                library.program.to_string_lossy(),
+                "{platform:?} must never launch the physical library file"
+            );
+            assert_eq!(
+                launched.get_current_dir(),
+                Some(f.game_root.join("Stalker2/Content/Paks").as_path()),
+                "{platform:?} workdir must fall back to the nearest existing physical game ancestor"
+            );
+            let env = command_env(&launched);
+            assert_eq!(env["S2MM_VFS_ROOT"], f.game_root.to_string_lossy());
+            assert_eq!(env["S2MM_VFS_UPPER"], f.overwrite.to_string_lossy());
+            assert_eq!(
+                env["S2MM_VFS_LAYER"],
+                f.data.join("vfs/layers/merged").to_string_lossy()
+            );
+            assert!(
+                env["LD_PRELOAD"].contains("s2mm-vfs.so"),
+                "{platform:?} VFS shim preload must stay set: {:?}",
+                env.get("LD_PRELOAD")
+            );
+        }
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_rejects_mod_library_program_absent_from_active_plan() {
+        let f = fixture("library-inactive-program");
+        let source = f.mods_root.join("Disabled/files/tool.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let winner = f.mods_root.join("Winner/files/tool.exe");
+        std::fs::create_dir_all(winner.parent().unwrap()).unwrap();
+        std::fs::write(&winner, b"MZ").unwrap();
+        let covered = plan_file("Stalker2/Content/Paks/~mods/Disabled/sub/tool.exe", &winner);
+        let tool = Tool {
+            id: "disabled".into(),
+            name: "Disabled".into(),
+            path: source.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: None,
+        };
+        for (label, plan) in [("unmapped", Plan::default()), ("covered", covered)] {
+            let error = command_with_umu(
+                &tool,
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &plan,
+                &f.mods_root,
+                |_| Ok(PathBuf::from("/nonexistent/umu-run")),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} library program must produce no command"));
+            let text = error.to_string();
+            assert!(
+                text.contains("The tool file is inside the mod library but not active in the current profile:"),
+                "{label} error: {text:#}"
+            );
+            assert!(
+                text.contains(&source.to_string_lossy().to_string()),
+                "{label} error must name the physical source: {text:#}"
+            );
+        }
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_rejects_whiteouted_mapped_mod_library_program() {
+        let f = fixture("library-whiteout");
+        let library = library_fixture(&f, "ISL");
+        let marker = f.overwrite.join(".s2mm-whiteout").join(&library.target);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"").unwrap();
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL".into(),
+            path: library.program.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: None,
+        };
+        let error = command_with_umu(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &library.plan,
+            &f.mods_root,
+            |_| Ok(PathBuf::from("/nonexistent/umu-run")),
+        )
+        .err()
+        .expect("whiteouted mapped library program must produce no command");
+        let text = error.to_string();
+        assert!(
+            text.contains(
+                "The tool file is inside the mod library but not active in the current profile:"
+            ),
+            "whiteouted library program error: {text:#}"
+        );
+        assert!(
+            text.contains(&library.program.to_string_lossy().to_string()),
+            "whiteouted library program error must name the physical source: {text:#}"
+        );
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_rejects_mod_library_work_dir_absent_or_ambiguous_in_plan() {
+        let f = fixture("library-inactive-workdir");
+        let script = f.base.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let tool_for = |work_dir: &Path| Tool {
+            id: "work".into(),
+            name: "Work".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: Some(work_dir.to_string_lossy().into_owned()),
+        };
+
+        let empty_dir = f.mods_root.join("Empty/files");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+
+        let ambiguous = f.mods_root.join("Ambiguous/files");
+        let first = ambiguous.join("one/one.exe");
+        let second = ambiguous.join("two/two.exe");
+        for file in [&first, &second] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"MZ").unwrap();
+        }
+        let mut ambiguous_plan = plan_file("Stalker2/Content/Paks/~mods/One/one/one.exe", &first);
+        ambiguous_plan.files.push(PlannedFile {
+            mod_id: "two".into(),
+            src: second,
+            logical: "two/two.exe".into(),
+            target: "Stalker2/Other/two/two.exe".into(),
+            kind: TargetKind::GameFile,
+            size: 0,
+            mtime: 0,
+        });
+
+        let mismatched = f.mods_root.join("Mismatched/files");
+        let mismatched_file = mismatched.join("sub/tool.exe");
+        std::fs::create_dir_all(mismatched_file.parent().unwrap()).unwrap();
+        std::fs::write(&mismatched_file, b"MZ").unwrap();
+        let mismatched_plan = plan_file(
+            "Stalker2/Content/Paks/~mods/Mismatched/other.exe",
+            &mismatched_file,
+        );
+
+        for (label, plan, work_dir) in [
+            ("no planned files", Plan::default(), empty_dir),
+            ("conflicting prefixes", ambiguous_plan, ambiguous),
+            ("conflicting suffixes", mismatched_plan, mismatched),
+        ] {
+            let error = command(
+                &tool_for(&work_dir),
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &plan,
+                &f.mods_root,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} library workdir must produce no command"));
+            let text = error.to_string();
+            assert!(
+                text.contains("The working directory is inside the mod library but not active in the current profile:"),
+                "{label} error: {text:#}"
+            );
+            assert!(
+                text.contains(&work_dir.to_string_lossy().to_string()),
+                "{label} error must name the physical directory: {text:#}"
+            );
+        }
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_keeps_external_host_paths_physical() {
+        let f = fixture("external-host-paths");
+        let host_dir = f.base.join("host tools");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let program = host_dir.join("run.sh");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        let work_dir = f.base.join("host work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let tool = Tool {
+            id: "host".into(),
+            name: "Host".into(),
+            path: program.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: Some(work_dir.to_string_lossy().into_owned()),
+        };
+        let launched = command(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+            &f.mods_root,
+        )
+        .unwrap();
+        assert_eq!(launched.get_program(), "sh");
+        let args = launched
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args, [program.to_string_lossy().into_owned()]);
+        assert_eq!(launched.get_current_dir(), Some(work_dir.as_path()));
         std::fs::remove_dir_all(&f.base).unwrap();
     }
 }

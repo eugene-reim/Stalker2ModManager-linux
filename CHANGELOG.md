@@ -16,6 +16,11 @@ All notable changes to the Linux build of S2MM.
   staged run lifecycle, including Steam installs. `.sh` files run natively and
   `.exe`, `.bat`, `.cmd` use the profile's Proton runtime; tool writes stay in
   Overwrite or the winning mod source and the game folder is never modified.
+- External tools whose program or working directory is inside the S2MM mod
+  library resolve to the winning active VFS plan target. Disabled, excluded,
+  unmapped or whiteouted library paths fail with a localized error and never
+  launch the physical library file; host paths outside the game folder and
+  library stay physical.
 - `s2mm vfs run [--dry-run] -- <program> [args...]` runs a native command with
   the VFS environment against the current farm and Overwrite. stdio stays
   visible, the exit status propagates, staging is cleaned up on success and
