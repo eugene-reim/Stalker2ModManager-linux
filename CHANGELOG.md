@@ -118,6 +118,9 @@ All notable changes to the Linux build of S2MM.
   Overwrite sync target, DLL injection name, mod config file), so dropdowns
   follow the app palette instead of the GTK theme.
 - The Run menu lists external tools by name only.
+- UI controls now come in two standardized sizes (`sm` and `md`) backed by
+  shared primitives for headings, panels, buttons, tabs, inputs, selects,
+  menus and overlays, keeping screens consistent.
 
 ## [0.3.1] — 2026-11-29
 

@@ -11,11 +11,10 @@ const PRIMITIVE_OWNERS = new Set([
   "src/components/Menu.tsx",
 ]);
 
-// Files migrated in later packages stay grandfathered until their task removes
-// them from this set.
+// All screens are migrated; keep this set empty so raw controls cannot return.
 export const GRANDFATHERED = new Set();
 
-// Documented exceptions that remain after their file leaves GRANDFATHERED.
+// Documented exceptions that remain after migration.
 export const ALLOWED_EXCEPTIONS = [
   {
     file: "src/components/ModFileTree.tsx",
@@ -365,6 +364,7 @@ test("keyboard and overlay contracts preserved", () => {
 });
 
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {
+  assert.equal(GRANDFATHERED.size, 0, "all screens must be migrated out of GRANDFATHERED");
   const offending = [
     '    <input value={name} onChange={(e) => setName(e.target.value)} />',
     "    <textarea value={notes} />",
