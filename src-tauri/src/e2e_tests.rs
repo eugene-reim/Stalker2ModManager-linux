@@ -353,6 +353,87 @@ fn overwrite_create_mod_preserves_root_layout_files() {
 }
 
 #[test]
+fn overwrite_create_mod_invalid_path_leaves_overwrite_intact() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-create-invalid-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    let data = tmp.join("data");
+    let overwrite = data.join("overwrite");
+    let valid = overwrite.join("Stalker2/Content/Paks/~mods/Valid.pak");
+    let invalid = overwrite.join("Stalker2/Binaries/Win64/bad:name.dll");
+    for (path, bytes) in [(&valid, b"valid".as_slice()), (&invalid, b"bad".as_slice())] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let mut core = core_for(&data, &game_root);
+    let error = crate::overwrite_create_mod_impl(&mut core, "Broken").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Unsupported Overwrite path"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&valid).unwrap(), b"valid");
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"bad");
+    assert_eq!(core.overwrite_files().len(), 2);
+    assert!(core.db.mods.is_empty());
+    let mods = data.join("mods");
+    assert!(
+        !mods.exists() || std::fs::read_dir(&mods).unwrap().next().is_none(),
+        "failed create-mod must not leave a mod folder"
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn collect_keybinds_scans_root_layout_mod_files() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-root-layout-keybinds-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    let data = tmp.join("data");
+    let files = data.join("mods/rooted/files/GameRoot/Stalker2/Keybinds");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("config.ini"), "ToggleKey=F5\n").unwrap();
+    let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "rooted",
+        "name": "Rooted",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "rootLayout": true,
+        "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+    }))
+    .unwrap();
+    let mut core = core_for(&data, &game_root);
+    core.db.mods.push(entry);
+    core.db
+        .profile_mut()
+        .mods
+        .push(ProfileMod { id: "rooted".into(), enabled: true });
+
+    let bindings = crate::collect_keybinds(&core).unwrap();
+    let found: Vec<_> = bindings
+        .into_iter()
+        .filter(|b| b.mod_id.as_deref() == Some("rooted"))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].action, "ToggleKey");
+    assert_eq!(found[0].key, "F5");
+    assert_eq!(
+        found[0].file.as_deref(),
+        Some("GameRoot/Stalker2/Keybinds/config.ini")
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
 fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
     let tmp = std::env::temp_dir().join(format!(
         "s2mm-overwrite-sync-root-{}",

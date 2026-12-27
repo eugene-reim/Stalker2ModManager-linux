@@ -230,6 +230,8 @@ fn target_kind(target: &str) -> TargetKind {
     let ext = crate::util::ext_lower(target);
     if lower.starts_with("stalker2/mods/") && !matches!(ext.as_str(), "asi" | "dll") {
         TargetKind::ZoneKit
+    } else if lower.starts_with("stalker2/binaries/win64/") {
+        if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary }
     } else if crate::archive::PAK_EXTS.contains(&ext.as_str()) {
         TargetKind::Pak
     } else if ext == "asi" {
@@ -241,12 +243,17 @@ fn target_kind(target: &str) -> TargetKind {
     }
 }
 
+struct RootLayoutFile {
+    src: PathBuf,
+    logical: String,
+    mapped: bool,
+}
+
 fn resolve_root_layout_files(
     files_dir: &Path,
     entry: &ModEntry,
     include_excluded: bool,
-    info: &mut ModPlanInfo,
-) -> Vec<ResolvedFile> {
+) -> Vec<RootLayoutFile> {
     let mut files = Vec::new();
     for item in walkdir::WalkDir::new(files_dir).into_iter().flatten() {
         if !item.file_type().is_file() {
@@ -256,19 +263,9 @@ fn resolve_root_layout_files(
         if root_rel.is_empty() {
             continue;
         }
-        let logical = match crate::roots::root_path_to_virtual(&root_rel) {
-            Ok(logical) => logical,
-            Err(_) => {
-                if include_excluded
-                    || !entry
-                        .excluded_files
-                        .iter()
-                        .any(|excluded| excluded.eq_ignore_ascii_case(&root_rel))
-                {
-                    info.unmapped.push(root_rel);
-                }
-                continue;
-            }
+        let (logical, mapped) = match crate::roots::root_path_to_virtual(&root_rel) {
+            Ok(logical) => (logical, true),
+            Err(_) => (root_rel, false),
         };
         if !include_excluded
             && entry
@@ -278,13 +275,33 @@ fn resolve_root_layout_files(
         {
             continue;
         }
-        files.push(ResolvedFile {
+        files.push(RootLayoutFile {
             src: item.path().to_path_buf(),
             logical,
+            mapped,
         });
     }
     files.sort_by(|a, b| a.logical.to_lowercase().cmp(&b.logical.to_lowercase()));
     files
+}
+
+/// Resolves selected files for a mod regardless of its layout. Root-layout entries
+/// use the shared root table; logical-layout entries keep the existing Classifier layout.
+pub fn resolve_mod_files(files_dir: &Path, entry: &ModEntry, include_excluded: bool) -> Vec<ResolvedFile> {
+    if entry.root_layout {
+        resolve_root_layout_files(files_dir, entry, include_excluded)
+            .into_iter()
+            .filter(|file| file.mapped)
+            .map(|file| ResolvedFile {
+                src: file.src,
+                logical: file.logical,
+            })
+            .collect()
+    } else if include_excluded {
+        resolve_selected(files_dir, entry)
+    } else {
+        resolve(files_dir, entry)
+    }
 }
 
 /// Plans one mod as if it were enabled (used for details view too).
@@ -320,16 +337,18 @@ pub fn plan_mod_full(
     let mut out_dirs = Vec::new();
     let Some(entry) = db.find_mod(mod_id) else { return (out, out_dirs, info) };
     let files_dir = mod_files_dir(mods_root, mod_id);
-    let files = if entry.root_layout {
-        resolve_root_layout_files(&files_dir, entry, include_excluded, &mut info)
-    } else if include_excluded {
-        resolve_selected(&files_dir, entry)
-    } else {
-        resolve(&files_dir, entry)
+    let root_resolved = entry.root_layout.then(|| resolve_root_layout_files(&files_dir, entry, include_excluded));
+    let files: Vec<ResolvedFile> = match &root_resolved {
+        Some(root_files) => root_files
+            .iter()
+            .map(|file| ResolvedFile { src: file.src.clone(), logical: file.logical.clone() })
+            .collect(),
+        None if include_excluded => resolve_selected(&files_dir, entry),
+        None => resolve(&files_dir, entry),
     };
     let preserve = db.settings.preserve_structure;
     let classifier = Classifier::new_with_layout(game, &files, &entry.name, &entry.layout.root, preserve);
-    for f in files {
+    for (index, f) in files.into_iter().enumerate() {
         // Generated patches deploy at the target of the mod they patch, regardless of
         // their own archive layout. This makes the VFS layer choose exactly one file.
         if let Some(target) = entry
@@ -346,13 +365,24 @@ pub fn plan_mod_full(
             continue;
         }
         if entry.root_layout {
-            let target = f.logical.clone();
-            let kind = target_kind(&target);
-            let target = apply_injection(entry, game, &f.logical, target, kind);
-            let (size, mtime) = file_meta(&f.src);
-            info.kinds.insert(kind);
-            info.files += 1;
-            out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            let mapped = root_resolved.as_ref().is_some_and(|files| files[index].mapped);
+            if mapped {
+                let target = f.logical.clone();
+                let kind = target_kind(&target);
+                let target = apply_injection(entry, game, &f.logical, target, kind);
+                let (size, mtime) = file_meta(&f.src);
+                info.kinds.insert(kind);
+                info.files += 1;
+                out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind, size, mtime });
+            } else if let Some(target) = resolve_forced_file_target(entry, &f.logical) {
+                let (size, mtime) = file_meta(&f.src);
+                info.kinds.insert(TargetKind::GameFile);
+                info.files += 1;
+                info.forced.push(f.logical.clone());
+                out.push(PlannedFile { mod_id: mod_id.into(), src: f.src, logical: f.logical, target, kind: TargetKind::GameFile, size, mtime });
+            } else {
+                info.unmapped.push(f.logical);
+            }
             continue;
         }
         match classifier.classify(&f.logical) {
@@ -758,6 +788,8 @@ mod tests {
         for rel in [
             "~mods/Wrapper/Mod_P.pak",
             "Win64/dwmapi.dll",
+            "Win64/plugin.ini",
+            "Win64/plugin.asi",
             "Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
             "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
             "UnknownRoot/ignored.txt",
@@ -787,7 +819,7 @@ mod tests {
             planned.iter().map(|f| (f.target.as_str(), f)).collect();
         assert_eq!(
             planned.len(),
-            4,
+            6,
             "{:?}",
             planned.iter().map(|f| &f.target).collect::<Vec<_>>()
         );
@@ -801,7 +833,37 @@ mod tests {
         assert_eq!(dll.logical, dll.target);
 
         let lua = by_target["Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua"];
+        assert_eq!(lua.kind, TargetKind::Binary);
         assert_eq!(lua.logical, lua.target);
+
+        let ini = by_target["Stalker2/Binaries/Win64/plugin.ini"];
+        assert_eq!(ini.kind, TargetKind::Binary);
+        let asi = by_target["Stalker2/Binaries/Win64/plugin.asi"];
+        assert_eq!(asi.kind, TargetKind::Asi);
+
+        // Root-layout kinds must match the logical-layout Classifier.
+        let classifier_paths = [
+            "Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
+            "Stalker2/Binaries/Win64/plugin.ini",
+            "Stalker2/Binaries/Win64/plugin.asi",
+        ];
+        let classifier_files: Vec<ResolvedFile> = classifier_paths
+            .iter()
+            .map(|logical| ResolvedFile {
+                src: PathBuf::new(),
+                logical: (*logical).to_string(),
+            })
+            .collect();
+        let test_game = game();
+        let classifier = Classifier::new_with_layout(&test_game, &classifier_files, "Rooted", "", true);
+        for (logical, planned_kind) in [
+            (classifier_paths[0], lua.kind),
+            (classifier_paths[1], ini.kind),
+            (classifier_paths[2], asi.kind),
+        ] {
+            let (_, kind) = classifier.classify(logical).expect(logical);
+            assert_eq!(kind, planned_kind, "classifier kind for {logical}");
+        }
 
         let game_file = by_target["Stalker2/Content/GameLite/GameData.cfg"];
         assert_eq!(game_file.kind, TargetKind::GameFile);
@@ -809,6 +871,30 @@ mod tests {
 
         assert_eq!(info.unmapped, vec!["UnknownRoot/ignored.txt".to_string()]);
         assert!(info.forced.is_empty());
+
+        // Unmapped invalid-root files remain forceable and use the displayed path.
+        db.find_mod_mut("m").unwrap().forced_files.insert(
+            "UnknownRoot/ignored.txt".into(),
+            "Stalker2/Custom/Forced.txt".into(),
+        );
+        let (forced, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(forced
+            .iter()
+            .any(|f| f.target == "Stalker2/Custom/Forced.txt"));
+        assert_eq!(info.forced, vec!["UnknownRoot/ignored.txt".to_string()]);
+        assert!(info.unmapped.is_empty());
+        db.find_mod_mut("m").unwrap().forced_files.clear();
+
+        db.find_mod_mut("m")
+            .unwrap()
+            .excluded_files
+            .insert("UnknownRoot/ignored.txt".into());
+        let (_, info) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(
+            info.unmapped.is_empty(),
+            "excluded unmapped path must not be reported"
+        );
+        db.find_mod_mut("m").unwrap().excluded_files.clear();
 
         // User-confirmed DLL injection names still apply to root DLLs.
         db.find_mod_mut("m")

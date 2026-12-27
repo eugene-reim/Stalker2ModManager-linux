@@ -1,6 +1,6 @@
 //! Shared fixed root mapping between virtual game-relative paths and physical root paths.
 //!
-//! Physical customers:
+//! Physical consumers:
 //! - root-layout mod library: `mods/<id>/files/<root>/<rel>`
 //! - Overwrite and VFS upper storage (later task): `<data>/overwrite/<root>/<rel>`
 //!

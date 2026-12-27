@@ -2021,6 +2021,32 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
     Ok(n)
 }
 
+fn rollback_overwrite_transfer(
+    moved: Vec<(PathBuf, PathBuf)>,
+    tmp: &Path,
+    final_dir: &Path,
+) -> Result<()> {
+    let mut failures = Vec::new();
+    for (src, dst) in moved.into_iter().rev() {
+        if let Some(parent) = src.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                failures.push(format!("{}: {error}", parent.display()));
+                continue;
+            }
+        }
+        if let Err(error) = crate::util::move_path(&dst, &src) {
+            failures.push(format!("{}: {error}", src.display()));
+        }
+    }
+    if failures.is_empty() {
+        let _ = std::fs::remove_dir_all(tmp);
+        let _ = std::fs::remove_dir_all(final_dir);
+        Ok(())
+    } else {
+        Err(anyhow!(failures.join("; ")))
+    }
+}
+
 fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -2104,14 +2130,15 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
         Ok(())
     })();
     if let Err(e) = result {
-        for (src, dst) in moved.into_iter().rev() {
-            if let Some(parent) = src.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = crate::util::move_path(&dst, &src);
+        if let Err(rollback) = rollback_overwrite_transfer(moved, &tmp, &final_dir) {
+            return Err(e.context(tr!(
+                "Rolling back the Overwrite transfer failed; moved files remain in {} or {}. Rollback errors: {}",
+                "Не удалось откатить перенос Overwrite; перемещённые файлы остались в {} или {}. Ошибки отката: {}",
+                tmp.display(),
+                final_dir.display(),
+                rollback
+            )));
         }
-        let _ = std::fs::remove_dir_all(&tmp);
-        let _ = std::fs::remove_dir_all(&final_dir);
         return Err(e);
     }
     c.clear_overwrite()?;
@@ -3047,7 +3074,7 @@ fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
     for pm in &profile.mods {
         let Some(entry) = c.db.find_mod(&pm.id) else { continue };
         let files_dir = plan::mod_files_dir(&library, &pm.id);
-        for f in layout::resolve(&files_dir, entry) {
+        for f in plan::resolve_mod_files(&files_dir, entry, false) {
             let ext = util::ext_lower(&f.logical);
             if !matches!(ext.as_str(), "lua" | "ini" | "cfg" | "txt" | "json" | "toml") || util::file_meta(&f.src).0 > 1_000_000 {
                 continue;
@@ -4240,6 +4267,51 @@ mod library_tests {
             nexus_user: None,
             recovery_warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn overwrite_transfer_rollback_restores_files_and_cleans_staging() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-rollback-ok-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let tmp = root.join("mod.new");
+        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
+        std::fs::write(&tmp_file, b"content").unwrap();
+        let src = root.join("overwrite/Stalker2/file.txt");
+        rollback_overwrite_transfer(vec![(src.clone(), tmp_file)], &tmp, &root.join("mod")).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), b"content");
+        assert!(!tmp.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_transfer_rollback_preserves_staging_when_restore_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-rollback-fail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let tmp = root.join("mod.new");
+        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
+        std::fs::write(&tmp_file, b"content").unwrap();
+        let blocked = root.join("overwrite-blocker");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let src = blocked.join("file.txt");
+        let error = rollback_overwrite_transfer(
+            vec![(src, tmp_file.clone())],
+            &tmp,
+            &root.join("mod"),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().is_empty());
+        assert!(
+            tmp_file.is_file(),
+            "failed rollback must preserve the staging file"
+        );
+        assert_eq!(std::fs::read(&tmp_file).unwrap(), b"content");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
