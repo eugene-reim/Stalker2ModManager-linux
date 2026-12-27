@@ -503,7 +503,7 @@ impl Staging {
         self.recover_pending_locked_with(default_game_running)
     }
 
-    fn recover_pending_locked_with(&self, is_game_running: impl Fn() -> bool) -> Result<()> {
+    pub(crate) fn recover_pending_locked_with(&self, is_game_running: impl Fn() -> bool) -> Result<()> {
         let lock = self.lock_run()?;
         let Some(state) = self.load_run_state()? else {
             // A crash between taking the lock and writing run.json leaves only a

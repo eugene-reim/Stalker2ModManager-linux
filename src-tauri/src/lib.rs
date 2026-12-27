@@ -3712,8 +3712,7 @@ pub fn run_cli() -> Result<()> {
     let mut core = load_headless_core(launch_dry_run)?;
     if !launch_dry_run {
         let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
-        let _operation = staging.lock_operation()?;
-        roots::migrate_overwrite(&core.paths.overwrite)?;
+        prepare_cli_migration(&staging, &core.paths.overwrite)?;
     }
     match command {
         "state" => {
@@ -4102,16 +4101,54 @@ enum StartupFailure {
     Migration(anyhow::Error),
 }
 
-fn prepare_startup_migration(
+fn startup_game_running() -> bool {
+    !cfg!(test) && crate::game::is_running()
+}
+
+fn prepare_startup_migration_with(
     staging: &staging::state::Staging,
     overwrite: &Path,
+    is_game_running: impl Fn() -> bool,
 ) -> std::result::Result<Option<anyhow::Error>, StartupFailure> {
     let _operation = staging
         .lock_operation()
         .map_err(StartupFailure::OperationBusy)?;
-    let recovery_error = staging.recover_pending_locked().err();
+    if let Err(error) = staging.recover_pending_locked_with(is_game_running) {
+        // An active or unrecoverable VFS run still owns the old Overwrite
+        // layout; defer migration until a later startup after recovery works.
+        return Ok(Some(error));
+    }
     roots::migrate_overwrite(overwrite).map_err(StartupFailure::Migration)?;
-    Ok(recovery_error)
+    Ok(None)
+}
+
+fn prepare_startup_migration(
+    staging: &staging::state::Staging,
+    overwrite: &Path,
+) -> std::result::Result<Option<anyhow::Error>, StartupFailure> {
+    prepare_startup_migration_with(staging, overwrite, startup_game_running)
+}
+
+fn prepare_cli_migration_with(
+    staging: &staging::state::Staging,
+    overwrite: &Path,
+    is_game_running: impl Fn() -> bool,
+) -> Result<()> {
+    let _operation = staging.lock_operation()?;
+    if overwrite.join(roots::OVERWRITE_LAYOUT_MARKER).exists() {
+        roots::migrate_overwrite(overwrite)?;
+        return Ok(());
+    }
+    staging.recover_pending_locked_with(is_game_running)?;
+    roots::migrate_overwrite(overwrite)?;
+    Ok(())
+}
+
+fn prepare_cli_migration(
+    staging: &staging::state::Staging,
+    overwrite: &Path,
+) -> Result<()> {
+    prepare_cli_migration_with(staging, overwrite, startup_game_running)
 }
 
 fn startup_failure_message(failure: &StartupFailure) -> (String, String) {
@@ -4419,6 +4456,79 @@ mod library_tests {
             "{message}"
         );
         assert!(!overwrite.join(".s2mm-layout").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn startup_migration_defers_when_active_vfs_run_blocks_recovery() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-startup-migration-active-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let legacy = overwrite.join("Stalker2/Config/engine.ini");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"engine").unwrap();
+        let staging = staging::state::Staging::new(&data, &overwrite);
+        staging.begin_vfs(&game).unwrap();
+
+        let deferred = prepare_startup_migration_with(&staging, &overwrite, || true).unwrap();
+        let error = deferred.expect("active run must defer migration");
+        assert!(format!("{error:#}").contains("Stalker 2"), "{error:#}");
+        assert!(legacy.is_file());
+        assert!(!overwrite.join(".s2mm-layout").exists());
+        assert!(!overwrite.join("GameRoot").exists());
+
+        let recovered = prepare_startup_migration_with(&staging, &overwrite, || false).unwrap();
+        assert!(recovered.is_none(), "recovery should succeed once run is gone");
+        assert!(overwrite.join(".s2mm-layout").is_file());
+        assert!(!legacy.exists());
+        assert_eq!(
+            std::fs::read(overwrite.join("GameRoot/Stalker2/Config/engine.ini")).unwrap(),
+            b"engine"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cli_migration_refuses_active_vfs_run_and_migrates_after_recovery() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-cli-migration-active-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let legacy = overwrite.join("Stalker2/Binaries/Win64/dwmapi.dll");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"dll").unwrap();
+        let staging = staging::state::Staging::new(&data, &overwrite);
+        staging.begin_vfs(&game).unwrap();
+
+        let error = prepare_cli_migration_with(&staging, &overwrite, || true).unwrap_err();
+        assert!(format!("{error:#}").contains("Stalker 2"), "{error:#}");
+        assert!(legacy.is_file());
+        assert!(!overwrite.join(".s2mm-layout").exists());
+        assert!(!overwrite.join("GameRoot").exists());
+        assert!(staging.paths.run.exists());
+        assert!(staging.paths.lock.exists());
+
+        prepare_cli_migration_with(&staging, &overwrite, || false).unwrap();
+        assert!(overwrite.join(".s2mm-layout").is_file());
+        assert!(!legacy.exists());
+        assert_eq!(
+            std::fs::read(overwrite.join("Win64/dwmapi.dll")).unwrap(),
+            b"dll"
+        );
+        assert!(!overwrite.join("GameRoot").exists());
+        assert!(!staging.paths.run.exists());
+        assert!(!staging.paths.lock.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

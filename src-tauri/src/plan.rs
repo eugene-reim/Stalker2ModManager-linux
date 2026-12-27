@@ -228,7 +228,7 @@ pub fn pak_target(game: &GameInfo, prio: usize, mod_name: &str, file: &str, add_
 fn target_kind(target: &str) -> TargetKind {
     let lower = target.to_lowercase();
     let ext = crate::util::ext_lower(target);
-    if lower.starts_with("stalker2/mods/") && !matches!(ext.as_str(), "asi" | "dll") {
+    if lower.starts_with("stalker2/mods/") {
         TargetKind::ZoneKit
     } else if lower.starts_with("stalker2/binaries/win64/") {
         if ext == "asi" { TargetKind::Asi } else { TargetKind::Binary }
@@ -458,10 +458,12 @@ fn overwrite_kind(target: &str) -> TargetKind {
 
 fn overwrite_ignored(path: &Path) -> bool {
     // VFS bookkeeping (whiteouts) lives inside Overwrite but is not a mod file.
-    if path
-        .components()
-        .any(|part| part.as_os_str().to_string_lossy().starts_with(".s2mm-"))
-    {
+    if path.components().any(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(".s2mm-")
+    }) {
         return true;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -862,6 +864,8 @@ mod tests {
             ),
             ("Stalker2/Binaries/Win64/dwmapi.dll", b"dll".as_slice()),
             ("Custom/Readme.txt", b"readme".as_slice()),
+            (".S2MM-internal", b"secret".as_slice()),
+            ("Custom/.S2MM-nested", b"secret".as_slice()),
         ] {
             let path = overwrite.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -891,6 +895,8 @@ mod tests {
         assert!(overwrite.join("Stalker2/Content/Paks/~mods/a.pak").is_file());
         assert!(overwrite.join("Stalker2/Binaries/Win64/dwmapi.dll").is_file());
         assert!(overwrite.join("Custom/Readme.txt").is_file());
+        assert!(overwrite.join(".S2MM-internal").is_file());
+        assert!(overwrite.join("Custom/.S2MM-nested").is_file());
         assert!(!overwrite.join(".s2mm-layout").exists());
         assert!(!overwrite.join("~mods").exists());
         assert!(!overwrite.join("Win64").exists());
@@ -914,6 +920,8 @@ mod tests {
             "Win64/plugin.asi",
             "Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
             "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+            "GameRoot/Stalker2/Mods/plugin_mod.asi",
+            "GameRoot/Stalker2/Mods/plugin_mod.dll",
             "UnknownRoot/ignored.txt",
         ] {
             let path = files.join(rel);
@@ -941,7 +949,7 @@ mod tests {
             planned.iter().map(|f| (f.target.as_str(), f)).collect();
         assert_eq!(
             planned.len(),
-            6,
+            8,
             "{:?}",
             planned.iter().map(|f| &f.target).collect::<Vec<_>>()
         );
@@ -963,11 +971,20 @@ mod tests {
         let asi = by_target["Stalker2/Binaries/Win64/plugin.asi"];
         assert_eq!(asi.kind, TargetKind::Asi);
 
+        let mod_asi = by_target["Stalker2/Mods/plugin_mod.asi"];
+        assert_eq!(mod_asi.kind, TargetKind::ZoneKit);
+        assert_eq!(mod_asi.logical, mod_asi.target);
+        let mod_dll = by_target["Stalker2/Mods/plugin_mod.dll"];
+        assert_eq!(mod_dll.kind, TargetKind::ZoneKit);
+        assert_eq!(mod_dll.logical, mod_dll.target);
+
         // Root-layout kinds must match the logical-layout Classifier.
         let classifier_paths = [
             "Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks/Scripts/main.lua",
             "Stalker2/Binaries/Win64/plugin.ini",
             "Stalker2/Binaries/Win64/plugin.asi",
+            "Stalker2/Mods/plugin_mod.asi",
+            "Stalker2/Mods/plugin_mod.dll",
         ];
         let classifier_files: Vec<ResolvedFile> = classifier_paths
             .iter()
@@ -982,6 +999,8 @@ mod tests {
             (classifier_paths[0], lua.kind),
             (classifier_paths[1], ini.kind),
             (classifier_paths[2], asi.kind),
+            (classifier_paths[3], mod_asi.kind),
+            (classifier_paths[4], mod_dll.kind),
         ] {
             let (_, kind) = classifier.classify(logical).expect(logical);
             assert_eq!(kind, planned_kind, "classifier kind for {logical}");

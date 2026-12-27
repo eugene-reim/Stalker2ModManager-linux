@@ -4981,10 +4981,134 @@ fn malformed_or_reserved_upper_roots_env_disables_shim() {
             "Stalker2/Content/Paks/~mods=a/b|=GameRoot",
         ),
         ("duplicate-fallback", "|=GameRoot|=Other"),
+        (
+            "trailing-virtual-slash",
+            "Stalker2/Content/Paks/~mods/=~mods|=GameRoot",
+        ),
+        (
+            "duplicate-physical",
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=~mods|=GameRoot",
+        ),
+        (
+            "duplicate-physical-case",
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=~MODS|=GameRoot",
+        ),
+        (
+            "duplicate-virtual",
+            "Stalker2/Content/Paks/~mods=~mods|stalker2/content/paks/~mods=Win64|=GameRoot",
+        ),
+        (
+            "duplicate-auto-fallback-physical",
+            "Stalker2/Content/Paks/~mods=GameRoot",
+        ),
         ("too-long-physical", too_long_phys.as_str()),
         ("too-long-value", too_long_value.as_str()),
         ("too-many-rules", too_many.as_str()),
     ] {
         assert_malformed_upper_roots_disables_shim(label, roots);
+    }
+}
+
+#[test]
+fn readdir_inodes_match_stat_for_root_ancestor_directories() {
+    let dir = temp("root-ancestor-inodes");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    fs::create_dir_all(root.join("Stalker2/Content/Paks/~mods")).unwrap();
+    fs::create_dir_all(root.join("Stalker2/Binaries/Win64")).unwrap();
+    write(&upper.join("~mods/Foo.pak"), "pak");
+    write(&upper.join("Win64/Bar.dll"), "dll");
+    let shim64 = dir.join("s2mm-vfs64.so");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+
+    let source = r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static int find_ino(const char *dir, const char *name, ino64_t *ino) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    struct dirent64 *entry;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!strcmp(entry->d_name, name)) {
+            *ino = entry->d_ino;
+            closedir(d);
+            return 0;
+        }
+    }
+    closedir(d);
+    return -1;
+}
+
+static int check(const char *root, const char *parent, const char *name) {
+    char dir_path[4096], full[4096];
+    if (*parent) {
+        snprintf(dir_path, sizeof dir_path, "%s/%s", root, parent);
+        snprintf(full, sizeof full, "%s/%s/%s", root, parent, name);
+    } else {
+        snprintf(dir_path, sizeof dir_path, "%s", root);
+        snprintf(full, sizeof full, "%s/%s", root, name);
+    }
+    ino64_t dirent_ino = 0;
+    if (find_ino(dir_path, name, &dirent_ino) != 0) {
+        fprintf(stderr, "missing %s in %s\n", name, dir_path);
+        return 1;
+    }
+    struct stat64 st;
+    if (stat64(full, &st) != 0) {
+        perror(full);
+        return 2;
+    }
+    if ((ino64_t)st.st_ino != dirent_ino) {
+        fprintf(stderr, "inode mismatch %s: d_ino=%llu stat=%llu\n", full,
+                (unsigned long long)dirent_ino,
+                (unsigned long long)st.st_ino);
+        return 3;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 10;
+    const char *root = argv[1];
+    int rc;
+    if ((rc = check(root, "", "Stalker2")) != 0) return 11;
+    if ((rc = check(root, "Stalker2", "Content")) != 0) return 12;
+    if ((rc = check(root, "Stalker2/Content", "Paks")) != 0) return 13;
+    if ((rc = check(root, "Stalker2/Content/Paks", "~mods")) != 0) return 14;
+    if ((rc = check(root, "Stalker2", "Binaries")) != 0) return 15;
+    if ((rc = check(root, "Stalker2/Binaries", "Win64")) != 0) return 16;
+    return 0;
+}
+"#;
+
+    for (label, arch_flags, shim_path) in [
+        ("64", Vec::<&str>::new(), &shim64),
+        ("32", vec!["-m32"], &shim32),
+    ] {
+        let probe = compile_c_probe_arch(
+            &dir,
+            &format!("ancestor_ino_probe{label}"),
+            source,
+            &arch_flags,
+        );
+        let output = Command::new(&probe)
+            .arg(&root)
+            .env("LD_PRELOAD", shim_path)
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .env("S2MM_VFS_UPPER_ROOTS", UPPER_ROOTS)
+            .output()
+            .unwrap();
+        assert_success(&output);
     }
 }

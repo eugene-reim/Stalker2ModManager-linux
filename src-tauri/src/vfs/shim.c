@@ -188,8 +188,10 @@ static int valid_phys_folder(const char *name) {
 }
 
 static int valid_virtual_prefix(const char *virt) {
-    if (!*virt) return 1;
+    size_t len = strlen(virt);
+    if (len == 0) return 1;
     if (virt[0] == '/' || strchr(virt, '\\')) return 0;
+    if (virt[len - 1] == '/') return 0;
     const char *p = virt;
     while (*p) {
         const char *q = strchr(p, '/');
@@ -225,6 +227,11 @@ static int parse_upper_roots(const char *value) {
             if (has_fallback) return 0;
             has_fallback = 1;
         }
+        for (int i = 0; i < g_upper_rule_count; i++) {
+            if (!strcasecmp(virt, g_upper_rules[i].virt) ||
+                !strcasecmp(phys, g_upper_rules[i].phys))
+                return 0;
+        }
         if (g_upper_rule_count >= S2MM_MAX_UPPER_ROOTS) return 0;
         snprintf(g_upper_rules[g_upper_rule_count].virt, PMAX, "%s", virt);
         snprintf(g_upper_rules[g_upper_rule_count].phys,
@@ -233,6 +240,9 @@ static int parse_upper_roots(const char *value) {
     }
     if (g_upper_rule_count == 0) return 0;
     if (!has_fallback) {
+        for (int i = 0; i < g_upper_rule_count; i++) {
+            if (!strcasecmp("GameRoot", g_upper_rules[i].phys)) return 0;
+        }
         if (g_upper_rule_count >= S2MM_MAX_UPPER_ROOTS) return 0;
         g_upper_rules[g_upper_rule_count].virt[0] = 0;
         snprintf(g_upper_rules[g_upper_rule_count].phys,
@@ -1557,15 +1567,31 @@ static ino64_t vdir_entry_ino(const struct vdir *v, const struct ventry *e) {
                      : snprintf(child, sizeof child, "%s", e->name);
     if (cn < 0 || (size_t)cn >= sizeof child) return 0;
     char full[PMAX];
+    if (e->type == DT_DIR) {
+        // Match resolve_read directory precedence: base, layer, upper, then
+        // the synthetic root-ancestor fallback.
+        join_path(full, g_root, child);
+        if (r_lstat64(full, &st) == 0 && S_ISDIR(st.st_mode))
+            return (ino64_t)st.st_ino;
+        join_path(full, g_layer, child);
+        if (r_lstat64(full, &st) == 0 && S_ISDIR(st.st_mode))
+            return (ino64_t)st.st_ino;
+        if (upper_full_path(child, full, sizeof full) &&
+            r_lstat64(full, &st) == 0 && S_ISDIR(st.st_mode))
+            return (ino64_t)st.st_ino;
+        if (upper_ancestor_dir(child, full, sizeof full) &&
+            r_lstat64(full, &st) == 0 && S_ISDIR(st.st_mode))
+            return (ino64_t)st.st_ino;
+    }
     if (upper_full_path(child, full, sizeof full) && r_lstat64(full, &st) == 0)
-        return (ino64_t)st.st_ino;
-    if (upper_ancestor_dir(child, full, sizeof full) &&
-        r_lstat64(full, &st) == 0)
         return (ino64_t)st.st_ino;
     join_path(full, g_layer, child);
     if (r_lstat64(full, &st) == 0) return (ino64_t)st.st_ino;
     join_path(full, g_root, child);
     if (r_lstat64(full, &st) == 0) return (ino64_t)st.st_ino;
+    if (upper_ancestor_dir(child, full, sizeof full) &&
+        r_lstat64(full, &st) == 0)
+        return (ino64_t)st.st_ino;
     return 0;
 }
 
