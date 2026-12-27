@@ -33,7 +33,10 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
     std::fs::create_dir_all(steam_root.join("steamapps")).unwrap();
     std::fs::write(
         steam_root.join("steamapps/libraryfolders.vdf"),
-        format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n", library.display()),
+        format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+            library.display()
+        ),
     )
     .unwrap();
     let prefix = library.join("steamapps/compatdata/1643320");
@@ -76,8 +79,22 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
         "tools": []
     });
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-    LaunchFixture { root, data, home, game, wine_prefix, runner, steam_root, umu, exe }
+    std::fs::write(
+        data.join("state.json"),
+        serde_json::to_vec_pretty(&state).unwrap(),
+    )
+    .unwrap();
+    LaunchFixture {
+        root,
+        data,
+        home,
+        game,
+        wine_prefix,
+        runner,
+        steam_root,
+        umu,
+        exe,
+    }
 }
 
 fn dry_run(fixture: &LaunchFixture, args: &[&str]) -> (bool, String, String) {
@@ -105,7 +122,8 @@ fn launch_dry_run(fixture: &LaunchFixture) -> (bool, String, String) {
 
 fn rewrite_state(fixture: &LaunchFixture, update: impl FnOnce(&mut serde_json::Value)) {
     let path = fixture.data.join("state.json");
-    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     update(&mut state);
     std::fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
 }
@@ -132,23 +150,49 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     let path = |path: &Path| path.to_string_lossy().into_owned();
 
     assert_eq!(env["GAMEID"], "umu-1643320");
-    assert_eq!(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], path(&fixture.steam_root));
+    assert_eq!(
+        env["STEAM_COMPAT_CLIENT_INSTALL_PATH"],
+        path(&fixture.steam_root)
+    );
     assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix));
     assert_eq!(env["PROTONPATH"], path(&fixture.runner));
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun");
     assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
-    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")));
+    assert_eq!(
+        env["S2MM_VFS_LAYER"],
+        path(&fixture.data.join("vfs/layers/merged"))
+    );
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
-    assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()));
-    assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "log/dump passthrough must not be configured");
-    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
-    assert!(shared.split(':').any(|entry| entry == path(&fixture.data)), "shared paths: {shared}");
-    assert!(shared.split(':').any(|entry| entry == path(&fixture.game)), "shared paths: {shared}");
-    assert_eq!(spec["argv"], serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"]));
+    assert!(env["S2MM_VFS_ALIAS"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
+    assert!(
+        env.get("S2MM_VFS_PASSTHROUGH").is_none(),
+        "log/dump passthrough must not be configured"
+    );
+    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"]
+        .as_str()
+        .expect("shared paths");
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.data)),
+        "shared paths: {shared}"
+    );
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.game)),
+        "shared paths: {shared}"
+    );
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"])
+    );
     assert_eq!(spec["cwd"], path(&fixture.game));
-    assert!(!serde_json::to_string(&spec["argv"]).unwrap().contains("steam://"));
-    assert!(!serde_json::to_string(&spec["argv"]).unwrap().contains("xdg-open"));
+    assert!(!serde_json::to_string(&spec["argv"])
+        .unwrap()
+        .contains("steam://"));
+    assert!(!serde_json::to_string(&spec["argv"])
+        .unwrap()
+        .contains("xdg-open"));
     for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {
         assert!(env.get(key).is_none(), "{key} must not be injected");
     }
@@ -168,8 +212,12 @@ fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
         let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_steam_vfs_spec(&spec, &fixture, method);
 
-        let (vfs_success, vfs_stdout, vfs_stderr) = dry_run(&fixture, &["vfs", "launch", "--dry-run"]);
-        assert!(vfs_success, "{method} vfs launch --dry-run failed: {vfs_stderr}");
+        let (vfs_success, vfs_stdout, vfs_stderr) =
+            dry_run(&fixture, &["vfs", "launch", "--dry-run"]);
+        assert!(
+            vfs_success,
+            "{method} vfs launch --dry-run failed: {vfs_stderr}"
+        );
         let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
         assert_eq!(vfs_spec, spec, "{method} dry-run launch specs must match");
         std::fs::remove_dir_all(&fixture.root).unwrap();
@@ -191,8 +239,14 @@ fn steam_missing_profile_dry_run_is_actionable_and_never_opens_steam() {
             stderr.contains("Set up a Proton profile in Launch settings."),
             "{method} error must be actionable: {stderr}"
         );
-        assert!(!combined.contains("steam://"), "Steam URL must never be produced: {combined}");
-        assert!(!combined.contains("xdg-open"), "Steam dispatch must never be produced: {combined}");
+        assert!(
+            !combined.contains("steam://"),
+            "Steam URL must never be produced: {combined}"
+        );
+        assert!(
+            !combined.contains("xdg-open"),
+            "Steam dispatch must never be produced: {combined}"
+        );
         std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }
@@ -202,26 +256,79 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
     let path = |path: &Path| path.to_string_lossy().into_owned();
 
     assert_eq!(env["GAMEID"], "umu-1643320", "{method} GAMEID");
-    assert_eq!(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], path(&fixture.steam_root), "{method} client root");
-    assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix), "{method} prefix");
+    assert_eq!(
+        env["STEAM_COMPAT_CLIENT_INSTALL_PATH"],
+        path(&fixture.steam_root),
+        "{method} client root"
+    );
+    assert_eq!(
+        env["WINEPREFIX"],
+        path(&fixture.wine_prefix),
+        "{method} prefix"
+    );
     assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{method} runner");
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
-    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data), "{method} VFS preload");
-    assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
-    assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")), "{method} VFS layer");
-    assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
-    assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()), "{method} VFS alias");
-    assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "{method} passthrough must not be configured");
-    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
-    assert!(shared.split(':').any(|entry| entry == path(&fixture.data)), "{method} shared paths: {shared}");
-    assert!(shared.split(':').any(|entry| entry == path(&fixture.game)), "{method} shared paths: {shared}");
-    assert_eq!(spec["argv"], serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"]), "{method} argv");
+    assert_eq!(
+        env["LD_PRELOAD"],
+        preload(&fixture.data),
+        "{method} VFS preload"
+    );
+    assert_eq!(
+        env["S2MM_VFS_ROOT"],
+        path(&fixture.game),
+        "{method} VFS root"
+    );
+    assert_eq!(
+        env["S2MM_VFS_LAYER"],
+        path(&fixture.data.join("vfs/layers/merged")),
+        "{method} VFS layer"
+    );
+    assert_eq!(
+        env["S2MM_VFS_UPPER"],
+        path(&fixture.data.join("overwrite")),
+        "{method} VFS upper"
+    );
+    assert!(
+        env["S2MM_VFS_ALIAS"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "{method} VFS alias"
+    );
+    assert!(
+        env.get("S2MM_VFS_PASSTHROUGH").is_none(),
+        "{method} passthrough must not be configured"
+    );
+    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"]
+        .as_str()
+        .expect("shared paths");
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.data)),
+        "{method} shared paths: {shared}"
+    );
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.game)),
+        "{method} shared paths: {shared}"
+    );
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"]),
+        "{method} argv"
+    );
     assert_eq!(spec["cwd"], path(&fixture.game), "{method} cwd");
     let serialized = serde_json::to_string(spec).unwrap();
-    assert!(!serialized.contains("steam://"), "{method} must not contain a Steam URL");
-    assert!(!serialized.contains("xdg-open"), "{method} must not contain xdg-open");
+    assert!(
+        !serialized.contains("steam://"),
+        "{method} must not contain a Steam URL"
+    );
+    assert!(
+        !serialized.contains("xdg-open"),
+        "{method} must not contain xdg-open"
+    );
     for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {
-        assert!(env.get(key).is_none(), "{method}: {key} must not be injected");
+        assert!(
+            env.get(key).is_none(),
+            "{method}: {key} must not be injected"
+        );
     }
 }
 
@@ -231,16 +338,31 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
     let spec = spec_json(&fixture);
     let env = &spec["env"];
 
-    for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {
-        assert!(env.get(key).is_none(), "{key} must not be set for a non-Steam launch");
+    for key in [
+        "GAMEID",
+        "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        "SteamClientLaunch",
+        "SteamAppId",
+        "SteamGameId",
+    ] {
+        assert!(
+            env.get(key).is_none(),
+            "{key} must not be set for a non-Steam launch"
+        );
     }
-    assert_eq!(env["WINEPREFIX"], fixture.wine_prefix.to_string_lossy().as_ref());
+    assert_eq!(
+        env["WINEPREFIX"],
+        fixture.wine_prefix.to_string_lossy().as_ref()
+    );
     assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
-    assert_eq!(spec["argv"], serde_json::json!([
-        fixture.umu.to_string_lossy(),
-        fixture.exe.to_string_lossy(),
-        "--selftest"
-    ]));
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!([
+            fixture.umu.to_string_lossy(),
+            fixture.exe.to_string_lossy(),
+            "--selftest"
+        ])
+    );
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 
@@ -248,7 +370,11 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
 fn launch_dry_runs_do_not_create_a_data_directory() {
     let data = std::env::temp_dir().join(format!("s2mm-dry-run-{}", uuid::Uuid::new_v4()));
     let mut created_by = Vec::new();
-    for args in [&["launch", "--dry-run"][..], &["vfs", "launch", "--dry-run"][..]] {
+    for args in [
+        &["launch", "--dry-run"][..],
+        &["vfs", "launch", "--dry-run"][..],
+        &["vfs", "run", "--dry-run", "--", "/bin/true"][..],
+    ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
             .args(args)
             .env("S2MM_DATA", &data)
@@ -262,11 +388,14 @@ fn launch_dry_runs_do_not_create_a_data_directory() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("No game folder set"));
     }
-    assert!(created_by.is_empty(), "dry-run created the data directory: {created_by:?}");
+    assert!(
+        created_by.is_empty(),
+        "dry-run created the data directory: {created_by:?}"
+    );
 }
 
 #[test]
-fn help_output_lists_vfs_commands_and_no_run_command() {
+fn help_output_lists_vfs_commands_including_run() {
     let data = std::env::temp_dir().join(format!("s2mm-help-{}", uuid::Uuid::new_v4()));
     let output = Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
         .arg("help")
@@ -284,6 +413,7 @@ fn help_output_lists_vfs_commands_and_no_run_command() {
     for command in [
         "s2mm vfs farm",
         "s2mm vfs launch",
+        "s2mm vfs run",
         "s2mm vfs session",
         "s2mm vfs finish",
     ] {
@@ -293,12 +423,241 @@ fn help_output_lists_vfs_commands_and_no_run_command() {
         );
     }
     assert!(
-        !lines.iter().any(|line| line.starts_with("s2mm vfs run")),
-        "help must not list `s2mm vfs run`: {stdout}"
-    );
-    assert!(
         !data.exists(),
         "help must not create the data directory: {}",
         data.display()
     );
+}
+
+fn run_fixture(fixture: &LaunchFixture, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_stalker2mm"))
+        .args(args)
+        .env("S2MM_DATA", &fixture.data)
+        .env("HOME", &fixture.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
+        .env_remove("XDG_CURRENT_DESKTOP")
+        .env_remove("XDG_SESSION_DESKTOP")
+        .env_remove("PRESSURE_VESSEL_FILESYSTEMS_RW")
+        .env_remove("LD_PRELOAD")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn vfs_run_dry_run_prints_command_cwd_and_vfs_env_without_staging() {
+    let fixture = launch_fixture("gog");
+    let (success, stdout, stderr) = dry_run(
+        &fixture,
+        &["vfs", "run", "--dry-run", "--", "/bin/echo", "hello world"],
+    );
+    assert!(success, "vfs run --dry-run failed: {stderr}");
+    let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let env = &spec["env"];
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!(["/bin/echo", "hello world"])
+    );
+    assert_eq!(
+        spec["cwd"],
+        serde_json::json!(path(&std::env::current_dir().unwrap()))
+    );
+    let preload = env["LD_PRELOAD"].as_str().expect("LD_PRELOAD");
+    assert_eq!(preload, path(&fixture.data.join("vfs/s2mm-vfs.so")));
+    assert!(
+        !preload.contains("s2mm-vfs32.so"),
+        "native command must preload only the host 64-bit shim: {preload}"
+    );
+    assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
+    assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
+    assert_eq!(
+        env["S2MM_VFS_LAYER"],
+        path(&fixture.data.join("vfs/layers/merged"))
+    );
+    assert!(
+        env["S2MM_VFS_ALIAS"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "S2MM_VFS_ALIAS must be present and non-empty with a saved profile"
+    );
+    for dir in ["staging", "vfs", "overwrite"] {
+        assert!(
+            !fixture.data.join(dir).exists(),
+            "dry-run must not stage {dir}"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_runs_native_command_through_vfs_without_profile_and_cleans_up() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let paks = fixture.data.join("overwrite/Stalker2/Content/Paks");
+    std::fs::create_dir_all(&paks).unwrap();
+    std::fs::write(paks.join("overlay.txt"), "from overwrite").unwrap();
+
+    let script = r#"printf 'visible-out\n'
+if [ ! -f "$S2MM_DATA/staging/lock" ] || [ ! -f "$S2MM_DATA/staging/run.json" ] || [ ! -f "$S2MM_DATA/vfs/session.json" ]; then
+  printf 'session missing\n' >&2
+  exit 9
+fi
+printf 'session=active\n'
+IFS= read -r value < "$S2MM_VFS_ROOT/Stalker2/Content/Paks/overlay.txt"
+printf 'read=%s\n' "$value"
+printf 'new-file\n' > "$S2MM_VFS_ROOT/Stalker2/Content/Paks/created.txt"
+printf 'root=%s\n' "$S2MM_VFS_ROOT"
+printf 'upper=%s\n' "$S2MM_VFS_UPPER"
+printf 'layer=%s\n' "$S2MM_VFS_LAYER"
+printf 'alias=%s\n' "$S2MM_VFS_ALIAS"
+printf 'preload=%s\n' "$LD_PRELOAD"
+"#;
+    let output = run_fixture(&fixture, &["vfs", "run", "--", "/bin/sh", "-c", script]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "vfs run failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("visible-out"),
+        "stdio must stay visible: {stdout}"
+    );
+    assert!(
+        stdout.contains("session=active"),
+        "VFS session and lock must exist during the run: {stdout}"
+    );
+    assert!(
+        stdout.contains("read=from overwrite"),
+        "command must see Overwrite: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "preload={}",
+            fixture.data.join("vfs/s2mm-vfs.so").display()
+        )),
+        "LD_PRELOAD must point at the host shim: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("root={}", fixture.game.display())),
+        "S2MM_VFS_ROOT: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "upper={}",
+            fixture.data.join("overwrite").display()
+        )),
+        "S2MM_VFS_UPPER: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "layer={}",
+            fixture.data.join("vfs/layers/merged").display()
+        )),
+        "S2MM_VFS_LAYER: {stdout}"
+    );
+    assert!(
+        stdout.contains("alias="),
+        "S2MM_VFS_ALIAS must be set: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(paks.join("created.txt")).unwrap(),
+        "new-file\n"
+    );
+    assert!(
+        !fixture
+            .game
+            .join("Stalker2/Content/Paks/created.txt")
+            .exists(),
+        "VFS writes must land in Overwrite, not the game folder"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_propagates_exit_status_and_cleans_up_on_failure() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let output = run_fixture(
+        &fixture,
+        &[
+            "vfs",
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'command stderr\\n' >&2; exit 7",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "exit status must propagate\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("command stderr"),
+        "command stderr must stay visible"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_spawn_failure_cleans_up_staging_state() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    let output = run_fixture(
+        &fixture,
+        &["vfs", "run", "--", "/nonexistent/s2mm-vfs-command"],
+    );
+    assert!(!output.status.success(), "missing program must fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("s2mm-vfs-command"),
+        "spawn failure must name the program: {stderr}"
+    );
+    assert!(!fixture.data.join("staging/run.json").exists());
+    assert!(!fixture.data.join("staging/lock").exists());
+    assert!(!fixture.data.join("vfs/session.json").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_run_rejects_missing_command_and_unsupported_forms() {
+    let fixture = launch_fixture("gog");
+    for args in [
+        &["vfs", "run"][..],
+        &["vfs", "run", "--dry-run"][..],
+        &["vfs", "run", "--"][..],
+        &["vfs", "run", "--dry-run", "--"][..],
+        &["vfs", "run", "/bin/true"][..],
+        &["vfs", "run", "--unknown", "--", "/bin/true"][..],
+    ] {
+        let (success, stdout, stderr) = dry_run(&fixture, args);
+        assert!(!success, "{args:?} must fail");
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains("usage: s2mm vfs run [--dry-run] -- <program> [args...]"),
+            "{args:?} must print explicit usage: {combined}"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
 }

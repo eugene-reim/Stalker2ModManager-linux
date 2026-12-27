@@ -3374,6 +3374,7 @@ fn cli_usage() {
            s2mm profile show [--json]\n\
            s2mm vfs farm [--json]\n\
            s2mm vfs launch [--dry-run]\n\
+           s2mm vfs run [--dry-run] -- <program> [args...]\n\
            s2mm launch --dry-run\n\
            s2mm vfs session [--json]\n\
            s2mm vfs finish [--json]\n\
@@ -3381,6 +3382,107 @@ fn cli_usage() {
          S2MM_DATA overrides the data directory.\n\
          Real apply requires --yes and refuses while the game is running.\n"
     );
+}
+
+const VFS_RUN_USAGE: &str = "usage: s2mm vfs run [--dry-run] -- <program> [args...]";
+
+fn parse_vfs_run(args: &[String]) -> Result<(bool, Vec<String>)> {
+    let mut dry_run = false;
+    let mut index = 2;
+    loop {
+        match args.get(index).map(String::as_str) {
+            Some("--dry-run") if !dry_run => {
+                dry_run = true;
+                index += 1;
+            }
+            Some("--") => {
+                index += 1;
+                break;
+            }
+            _ => bail!("{VFS_RUN_USAGE}"),
+        }
+    }
+    let argv: Vec<String> = args[index..].to_vec();
+    if argv.is_empty() {
+        bail!("{VFS_RUN_USAGE}");
+    }
+    Ok((dry_run, argv))
+}
+
+fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<launcher::LaunchSpec> {
+    let cwd = std::env::current_dir().context("read the current directory")?;
+    let layer = staging::farm::layers_root(&core.paths.data).join("merged");
+    let aliases = core
+        .db
+        .settings
+        .game_profile
+        .as_ref()
+        .map(|profile| vfs::shim::aliases(Path::new(&profile.prefix), &game.root()).join("|"))
+        .unwrap_or_default();
+    let mut env = BTreeMap::new();
+    env.insert(
+        "LD_PRELOAD".into(),
+        vfs::shim::shim_path(&core.paths.data).to_string_lossy().into_owned(),
+    );
+    env.insert("S2MM_VFS_ROOT".into(), game.path.clone());
+    env.insert(
+        "S2MM_VFS_UPPER".into(),
+        core.paths.overwrite.to_string_lossy().into_owned(),
+    );
+    env.insert("S2MM_VFS_LAYER".into(), layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_ALIAS".into(), aliases);
+    Ok(launcher::LaunchSpec { argv, cwd, env })
+}
+
+fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec) -> Result<()> {
+    let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+    let operation = staging.lock_operation()?;
+    staging.ensure_run_stopped()?;
+    vfs::shim::ensure_shim(&core.paths.data)?;
+    begin_vfs_run(core, game, &staging)?;
+    let watched = match std::fs::File::open(&staging.paths.lock) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = staging.finish_run_locked(&game.root());
+            return Err(error.into());
+        }
+    };
+    let execution = (|| -> Result<ExitStatus> {
+        let mut command = spec.command();
+        command
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit());
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("Could not start {}", spec.argv[0]))?;
+        child
+            .wait()
+            .with_context(|| format!("Could not wait for {}", spec.argv[0]))
+    })();
+    let cleanup = (|| -> Result<()> {
+        if staging.finish_watched_run_locked(&game.root(), &watched)?.is_some() {
+            clear_deployment(core)?;
+        }
+        Ok(())
+    })();
+    drop(operation);
+    let status = match (execution, cleanup) {
+        (Ok(status), Ok(())) => status,
+        (Err(error), Ok(())) => return Err(error),
+        (Ok(_), Err(error)) => return Err(error),
+        (Err(error), Err(cleanup_error)) => {
+            return Err(error.context(format!("VFS cleanup also failed: {cleanup_error:#}")));
+        }
+    };
+    if !status.success() {
+        use std::os::unix::process::ExitStatusExt;
+        let code = status
+            .code()
+            .unwrap_or_else(|| status.signal().map(|signal| 128 + signal).unwrap_or(1));
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 fn json_or<F>(json: bool, value: serde_json::Value, text: F)
@@ -3407,8 +3509,14 @@ pub fn run_cli() -> Result<()> {
     }
 
     let subcommand = args.get(1).map(String::as_str);
+    let vfs_run = if matches!((command, subcommand), ("vfs", Some("run"))) {
+        Some(parse_vfs_run(&args)?)
+    } else {
+        None
+    };
     let launch_dry_run = matches!((command, subcommand), ("launch", Some("--dry-run")))
-        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"));
+        || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"))
+        || vfs_run.as_ref().is_some_and(|(dry_run, _)| *dry_run);
     let mut core = load_headless_core(launch_dry_run)?;
     match command {
         "state" => {
@@ -3865,9 +3973,18 @@ pub fn run_cli() -> Result<()> {
         }
         "vfs" => {
             let game = core.require_game()?;
+            let sub = args.get(1).map(String::as_str).unwrap_or("farm");
+            if let Some((dry_run, argv)) = vfs_run {
+                let spec = cli_vfs_run_spec(&core, &game, argv)?;
+                if dry_run {
+                    println!("{}", serde_json::to_string_pretty(&spec)?);
+                    return Ok(());
+                }
+                run_vfs_command(&mut core, &game, &spec)?;
+                return Ok(());
+            }
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
-            let sub = args.get(1).map(String::as_str).unwrap_or("farm");
             if sub == "launch" {
                 let (spec, _) = game_launch_spec(&core, &game, &plan, true)?;
                 if launch_dry_run {
@@ -3940,7 +4057,7 @@ pub fn run_cli() -> Result<()> {
                         println!("removed:  {}", report.removed);
                     });
                 }
-                _ => bail!("usage: s2mm vfs farm|launch|session|finish"),
+                _ => bail!("usage: s2mm vfs farm|launch|run|session|finish"),
             }
         }
         _ => cli_usage(),

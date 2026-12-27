@@ -12,6 +12,15 @@ All notable changes to the Linux build of S2MM.
   Nothing is mounted over the game and no mod files are copied into it, so GOG
   keeps seeing the real volume and DLC ownership while paks, UE4SS DLLs,
   native mods and runtime-created files all work.
+- External tools run through the VFS with the saved launch profile and the full
+  staged run lifecycle, including Steam installs. `.sh` files run natively and
+  `.exe`, `.bat`, `.cmd` use the profile's Proton runtime; tool writes stay in
+  Overwrite or the winning mod source and the game folder is never modified.
+- `s2mm vfs run [--dry-run] -- <program> [args...]` runs a native command with
+  the VFS environment against the current farm and Overwrite. stdio stays
+  visible, the exit status propagates, staging is cleaned up on success and
+  error, and `--dry-run` prints argv, cwd and env without staging; no launch
+  profile or umu is required.
 - Writes are copied up into Overwrite, deletions become whiteouts, and logs or
   crash dumps (`*.log`, `*.dmp`) pass through to the real folder. Reads merge
   the mod layer, Overwrite and the untouched game files.
@@ -60,11 +69,15 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
-- VFS rename (#81): the headless commands are `s2mm vfs farm|launch|session|finish`
-  (the previous command names and the `run` subcommand are removed), runtime
-  state lives under `<data>/vfs/` (`layers`, `work`, `session.json`), the shim
-  is `src-tauri/src/vfs/shim.c`, and the setting is `vfsStaging` ("VFS mode").
-  Old names are not migrated.
+- The VFS shim now builds and embeds a 32-bit companion (`s2mm-vfs32.so`) for
+  32-bit Wine processes. Proton launches preload both shim paths, while native
+  `s2mm vfs run` commands preload only the host 64-bit shim.
+- VFS rename (#81): the headless commands are `s2mm vfs farm|launch|run|session|finish`
+  (the previous command names and the old `run` subcommand are removed;
+  `s2mm vfs run [--dry-run] -- <program> [args...]` now runs native commands
+  through the VFS), runtime state lives under `<data>/vfs/` (`layers`, `work`,
+  `session.json`), the shim is `src-tauri/src/vfs/shim.c`, and the setting is
+  `vfsStaging` ("VFS mode"). Old names are not migrated.
 - Overlay sessions no longer write runtime config changes back into the mod
   library: with the VFS they already live in Overwrite and stay there, as in
   MO2. The legacy write-back only runs for old overlayfs sessions.

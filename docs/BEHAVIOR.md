@@ -130,20 +130,29 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   import it from Lutris. Launch and Apply do not update Lutris configuration.
   Stored legacy launch methods migrate safely in memory: `steam` reads as
   `auto`, and `direct`/`lutris` read as `proton` (loading does not rewrite
-  `state.json`). S2MM-owned Proton and tool launches require a working Linux
-  `systemd --user` manager and the host `systemctl` and `systemd-run` commands.
+  `state.json`). S2MM-owned Proton launches and tools launched from the UI
+  require a working Linux `systemd --user` manager and the host `systemctl`
+  and `systemd-run` commands.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; Steam installs still include VFS
   variables. `s2mm vfs launch` explicitly uses the VFS (`--dry-run` prints its
-  launch spec). `s2mm vfs farm` builds or rebuilds the merged layer,
-  `s2mm vfs session` inspects the active session state, and `s2mm vfs finish`
-  clears the session file and per-run work directory headlessly.
+  launch spec). `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
+  native command against the current farm and Overwrite with `LD_PRELOAD` set
+  to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
+  `S2MM_VFS_LAYER` and `S2MM_VFS_ALIAS` in the environment; stdio stays
+  visible, the command's exit status is propagated, and the VFS staging
+  lock/session is cleaned up on success and error. It needs no launch profile
+  or umu, and `--dry-run` prints argv, cwd and env JSON without staging.
+  `s2mm vfs farm` builds or rebuilds the merged layer, `s2mm vfs session`
+  inspects the active session state, and `s2mm vfs finish` clears the session
+  file and per-run work directory headlessly.
 - The top bar has one Run/Stop button. Run game and Run tool both perform the
-  full staging lifecycle (recover -> apply -> launch -> watch -> finish).
-  Each owned launch has its own systemd scope. Stop terminates that scope after
-  confirmation, even after S2MM restarts. Stop does not save in-game edits.
-  If S2MM cannot determine whether the scope is still running, it leaves
-  staging intact for later recovery.
+  full staging lifecycle (recover -> launch -> watch -> finish). Run tool
+  always uses the VFS regardless of the VFS mode setting; VFS runs never apply
+  files into the game folder. Each owned launch has its own systemd scope.
+  Stop terminates that scope after confirmation, even after S2MM restarts.
+  Stop does not save in-game edits. If S2MM cannot determine whether the scope
+  is still running, it leaves staging intact for later recovery.
 - Only one staged run (game or tool) per S2MM data directory. Stalker 2 started
   outside S2MM has no S2MM Stop button; close it from its own window. Staging is
   recovered after the game exits. Steam launches are owned by S2MM like other
@@ -155,7 +164,7 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   (`__overwrite__`) and is applied on every Run. In VFS runs, writes reach
   Overwrite (or the winning mod source for active mod files) while the game runs
   and stay there after finish. In non-VFS staged runs (GOG/Lutris with VFS
-  mode off, and external tools), S2MM deploys into the game folder with backups
+  mode off), S2MM deploys into the game folder with backups
   and on finish restores the original files, writes changed deployed mod configs
   (`.ini/.cfg/.json/.yaml/.yml/.xml/.txt`) back to the mod library when owned,
   captures other changed or new non-ignored game-root files into Overwrite, and
@@ -172,10 +181,15 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   the first start rebuilds history from archives already in `downloads/` and
   marks entries installed when their archive name or Nexus file id matches a
   library mod.
-- External tools are stored in `Db.tools` (`state.json`). They launch with the
-  game's Lutris Wine prefix. `.exe`, `.bat` and `.cmd` are supported; `.sh` runs
-  natively on Linux. Steam Proton tool launching is not implemented yet.
-  Arguments are parsed into argv without a shell.
+- External tools are stored in `Db.tools` (`state.json`). They launch through
+  the VFS with the saved launch profile on Steam and GOG/Lutris: `.exe`, `.bat`
+  and `.cmd` use the profile's Proton/umu runtime, and `.sh` runs natively on
+  Linux. Program and working directory paths may be absolute or relative to
+  the game folder; virtual-only paths resolve through the active plan and
+  Overwrite, and working directories fall back to the nearest existing
+  physical ancestor. Arguments are parsed into argv without a shell. Tool runs
+  use the full VFS lifecycle, their writes land in Overwrite or the winning
+  mod source, and the real game folder stays unchanged.
 - Unclassified files can be force-installed through `ModEntry.forced_files`
   (logical path -> target). An empty value means “derive the target”: from the
   closest selected ancestor folder, otherwise `Stalker2/<logical>`.

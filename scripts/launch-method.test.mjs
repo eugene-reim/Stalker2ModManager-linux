@@ -82,6 +82,28 @@ test("decision-17 records the #69 amendment without rewriting history", () => {
   assert.match(decision, /decision-7/);
 });
 
+test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run", () => {
+  const behavior = read("docs/BEHAVIOR.md");
+  assert.match(behavior, /s2mm vfs run \[--dry-run\] -- <program> \[args\.\.\.\]/);
+  assert.match(behavior, /Tool runs\s+use the full VFS lifecycle/);
+  assert.doesNotMatch(behavior, /Steam Proton tool launching is not implemented yet/);
+  assert.doesNotMatch(behavior, /mode off, and external tools/);
+
+  const decision7 = read(
+    "docs/decisions/decision-7 - VFS-per-process-LD_PRELOAD-over-Overwrite-merged-farm-real-folder.md",
+  );
+  assert.match(decision7, /Amendment #59/);
+  assert.match(decision7, /s2mm-vfs32\.so/);
+  assert.match(decision7, /farm\|launch\|run\|session\|finish/);
+
+  const decision14 = read("docs/decisions/decision-14 - Launch-from-an-S2MM-profile-through-umu.md");
+  assert.match(decision14, /#59/);
+  assert.match(decision14, /s2mm vfs run/);
+
+  const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /s2mm vfs run/);
+});
+
 test("launch method types and settings UI only offer auto and proton", () => {
   const types = read("src/types.ts");
   assert.match(types, /export type LaunchMethod = "auto" \| "proton";/);
