@@ -34,12 +34,13 @@ test("local release build follows host targets and packages the RPM", () => {
   assert.ok(script.includes("S2MM_${version}_x86_64.rpm"), "build-release must copy the versioned RPM name");
 });
 
-test("CI builds an RPM in a Fedora container", () => {
+test("CI builds no packages", () => {
   const ci = read(".github/workflows/ci.yml");
-  assert.match(ci, /^\s{2}fedora-rpm:\s*$/m, "ci.yml must define a fedora-rpm job");
-  assert.match(ci, /^\s+container:\s*fedora:/m, "fedora-rpm job must run in a Fedora container");
-  assert.ok(ci.includes("--bundles rpm"), "ci.yml must build the RPM bundle");
-  assert.ok(ci.includes("S2MM_${version}_x86_64.rpm"), "ci.yml must collect S2MM_${version}_x86_64.rpm");
+  assert.match(ci, /^\s{2}check:\s*$/m, "ci.yml must define a check job");
+  assert.doesNotMatch(ci, /^\s{2}fedora-rpm:\s*$/m, "ci.yml must not define a fedora-rpm job");
+  assert.doesNotMatch(ci, /^\s+container:\s*fedora:/m, "ci.yml must not run a Fedora container job");
+  assert.doesNotMatch(ci, /--bundles\s/, "ci.yml must not build packages");
+  assert.doesNotMatch(ci, /package-fedora-rpm/, "ci.yml must not upload a package artifact");
 });
 
 test("release workflow builds and publishes the Fedora RPM", () => {
@@ -129,16 +130,15 @@ test("packaging and verification instructions keep /check mandatory and /rebuild
   }
 });
 
-test("Fedora RPM jobs install git and build dependencies before checkout", () => {
-  for (const workflow of [".github/workflows/ci.yml", ".github/workflows/release.yml"]) {
-    const job = jobBlock(workflow, "fedora-rpm");
-    const deps = job.search(/dnf install -y[^\n]*\bgit\b/);
-    const checkout = job.indexOf("actions/checkout@v4");
-    assert.notEqual(deps, -1, `${workflow} fedora-rpm must install git and Fedora build dependencies`);
-    assert.notEqual(checkout, -1, `${workflow} fedora-rpm must check out the repository`);
-    assert.ok(
-      deps < checkout,
-      `${workflow} fedora-rpm must install git before actions/checkout@v4 (the fedora:45 base image has no git)`,
-    );
-  }
+test("Fedora RPM job installs git and build dependencies before checkout", () => {
+  const workflow = ".github/workflows/release.yml";
+  const job = jobBlock(workflow, "fedora-rpm");
+  const deps = job.search(/dnf install -y[^\n]*\bgit\b/);
+  const checkout = job.indexOf("actions/checkout@v4");
+  assert.notEqual(deps, -1, `${workflow} fedora-rpm must install git and Fedora build dependencies`);
+  assert.notEqual(checkout, -1, `${workflow} fedora-rpm must check out the repository`);
+  assert.ok(
+    deps < checkout,
+    `${workflow} fedora-rpm must install git before actions/checkout@v4 (the fedora:45 base image has no git)`,
+  );
 });
