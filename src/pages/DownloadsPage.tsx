@@ -118,7 +118,7 @@ export function DownloadsPage() {
 
         <div className="mt-6 flex gap-2">
           <Input
-            leadingIcon={<Link2 size={15} />}
+            leadingIcon={<Link2 size={14} />}
             className="flex-1 font-mono"
             value={link}
             onChange={(e) => setLink(e.target.value)}

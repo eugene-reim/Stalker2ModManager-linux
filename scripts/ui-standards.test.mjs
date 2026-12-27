@@ -217,7 +217,16 @@ test("shared primitives export the standardized component set", () => {
   );
   assertIncludes(
     exportedBlock(source, "TextButton"),
-    ["text-accent hover:underline disabled:opacity-40 disabled:no-underline", "text-xs", "text-sm"],
+    [
+      'tone = "accent"',
+      'tone?: "accent" | "ok" | "danger"',
+      "text-accent",
+      "text-ok",
+      "text-danger",
+      "hover:underline disabled:opacity-40 disabled:no-underline",
+      "text-xs",
+      "text-sm",
+    ],
     "TextButton",
   );
   const tabs = exportedBlock(source, "Tabs");
@@ -286,6 +295,11 @@ test("control primitives use only sm/md canonical sizes", () => {
   const iconButton = exportedBlock(ui, "IconButton");
   assert.match(iconButton, /h-7 w-7/);
   assert.match(iconButton, /h-9 w-9/);
+  assertIncludes(
+    iconButton,
+    ['tone = "muted"', 'tone?: "muted" | "dim"', "text-muted", "text-dim"],
+    "IconButton tone",
+  );
 
   const input = exportedBlock(ui, "Input");
   assert.match(input, /h-7/);

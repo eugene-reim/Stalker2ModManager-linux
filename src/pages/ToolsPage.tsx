@@ -77,7 +77,7 @@ export function ToolsPage() {
           }
         />
 
-        <Panel className="flex items-start gap-2 px-4! py-3!">
+        <Panel className="-mt-1 flex items-start gap-2 px-4! py-3!">
           <Info size={15} className="mt-0.5 shrink-0 text-dim" />
           <span className="text-xs leading-relaxed text-muted">{t("tools.supportHint")}</span>
         </Panel>

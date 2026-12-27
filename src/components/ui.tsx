@@ -51,16 +51,18 @@ export function Button({
 export function IconButton({
   label,
   size = "sm",
+  tone = "muted",
   children,
   className = "",
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md" }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md"; tone?: "muted" | "dim" }) {
   const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
+  const toneClass = tone === "dim" ? "text-dim" : "text-muted";
   return (
     <button
       aria-label={label}
       title={label}
-      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
+      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md ${toneClass} transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
       {...rest}
     >
       {children}
@@ -277,14 +279,16 @@ export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttr
 
 export function TextButton({
   size = "md",
+  tone = "accent",
   className = "",
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { size?: "sm" | "md" }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { size?: "sm" | "md"; tone?: "accent" | "ok" | "danger" }) {
+  const toneClass = tone === "danger" ? "text-danger" : tone === "ok" ? "text-ok" : "text-accent";
   return (
     <button
       type="button"
-      className={`text-accent hover:underline disabled:opacity-40 disabled:no-underline ${
+      className={`${toneClass} hover:underline disabled:opacity-40 disabled:no-underline ${
         size === "sm" ? "text-xs" : "text-sm"
       } ${className}`}
       {...rest}

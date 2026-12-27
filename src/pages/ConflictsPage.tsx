@@ -46,15 +46,17 @@ export function ConflictsPage() {
         <PageHeader title={t("conflicts.title")} description={t("conflicts.description")} />
 
         {report === null ? (
-          <p className="mt-3 text-sm text-muted">{t("conflicts.analyzing")}</p>
+          <p className="mt-8 text-sm text-muted">{t("conflicts.analyzing")}</p>
         ) : pairs.length === 0 && report.errors.length === 0 ? (
-          <Empty icon={<ShieldCheck size={44} className="text-ok" />} title={t("conflicts.empty.title")}>
-            {t("conflicts.empty.description")}
-          </Empty>
+          <div className="-mt-5">
+            <Empty icon={<ShieldCheck size={44} className="text-ok" />} title={t("conflicts.empty.title")}>
+              {t("conflicts.empty.description")}
+            </Empty>
+          </div>
         ) : (
           <>
             {pairs.length > 0 && (
-              <div className="mt-1 flex items-center gap-2 text-sm">
+              <div className="mt-6 flex items-center gap-2 text-sm">
                 <Swords size={16} className="text-accent" />
                 <span>
                   {tp("conflicts.summary", pairs.length, { m: involved })}
@@ -71,19 +73,19 @@ export function ConflictsPage() {
                       <div className="flex items-center gap-3 px-4 py-3">
                         <IconButton
                           label={t("conflicts.action.showFiles")}
+                          tone="dim"
                           aria-expanded={isOpen}
                           onClick={() => setExpanded(isOpen ? null : id)}
-                          className="text-dim"
                         >
                           <ChevronRight size={16} className={`transition-transform ${isOpen ? "rotate-90" : ""}`} />
                         </IconButton>
                         <div className="min-w-0 flex-1 text-sm">
-                          <TextButton onClick={() => open(p.winner)} className="font-medium text-ok">
+                          <TextButton onClick={() => open(p.winner)} tone="ok" className="font-medium">
                             {nameOf(p.winner)}
                           </TextButton>
                           <span className="font-mono text-xs text-dim"> #{prio(p.winner)}</span>
                           <span className="text-muted"> {t("conflicts.overrides")} </span>
-                          <TextButton onClick={() => open(p.loser)} className="font-medium text-danger">
+                          <TextButton onClick={() => open(p.loser)} tone="danger" className="font-medium">
                             {nameOf(p.loser)}
                           </TextButton>
                           <span className="font-mono text-xs text-dim"> #{prio(p.loser)}</span>

@@ -49,17 +49,19 @@ export function OverwritePage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-line px-6 pt-4">
-        <PageHeader
-          title={t("overwrite.page.title")}
-          description={
-            <>
-              <span className="block">{t("overwrite.page.description")}</span>
-              <span className="mt-1 block text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</span>
-            </>
-          }
-          actions={<span className="font-mono text-sm text-dim">{files.length}</span>}
-        />
+      <div className="flex items-center justify-between border-b border-line px-6 py-4">
+        <div className="min-w-0 flex-1 [&>header]:mb-0">
+          <PageHeader
+            title={t("overwrite.page.title")}
+            description={
+              <>
+                <span className="block">{t("overwrite.page.description")}</span>
+                <span className="mt-1 block text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</span>
+              </>
+            }
+          />
+        </div>
+        <span className="font-mono text-sm text-dim">{files.length}</span>
       </div>
 
       <div className="grid gap-4 border-b border-line px-6 py-4 lg:grid-cols-2">
