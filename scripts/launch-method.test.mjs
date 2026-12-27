@@ -84,10 +84,33 @@ test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run"
     "decision-7 must distinguish .sh tool preload from s2mm vfs run",
   );
   assert.doesNotMatch(decision7, /native host commands preload only/);
+  assert.match(decision7, /Amendment #105/);
+  assert.match(decision7, /VFS is the only launch mode/);
+  assert.match(
+    decision7,
+    /supersedes[^\n]*#81 `vfsStaging` setting clause/,
+    "decision-7 Amendment #105 must supersede the #81 vfsStaging clause",
+  );
   assert.match(
     behavior,
-    /recover -> apply -> launch -> watch -> finish/,
-    "BEHAVIOR must keep the non-VFS apply step",
+    /recover -> launch -> watch -> finish/,
+    "BEHAVIOR must document the VFS-only lifecycle",
+  );
+  assert.doesNotMatch(behavior, /vfsStaging/, "BEHAVIOR must not mention the removed VFS mode setting");
+  assert.doesNotMatch(
+    behavior,
+    /recover -> apply|deployment\.json|deploys into the game folder/,
+    "BEHAVIOR must not keep the legacy non-VFS apply path",
+  );
+  assert.match(
+    behavior,
+    /s2mm vfs\s+finish` recovers a pending run or stale staging lock/,
+    "BEHAVIOR must document vfs finish recovery",
+  );
+  assert.match(
+    behavior,
+    /s2mm staging` were\s+removed/,
+    "BEHAVIOR must document the removed legacy CLI commands",
   );
   assert.match(
     behavior,
@@ -98,9 +121,37 @@ test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run"
   const decision14 = read("docs/decisions/decision-14 - Launch-from-an-S2MM-profile-through-umu.md");
   assert.match(decision14, /#59/);
   assert.match(decision14, /s2mm vfs run/);
+  assert.doesNotMatch(decision14, /Launch and Apply/, "decision-14 must describe Launch only");
 
   const changelog = read("CHANGELOG.md");
   assert.match(changelog, /s2mm vfs run/);
+  assert.match(changelog, /VFS is the only launch mode/);
+});
+
+test("public docs and game-test skill describe VFS-only launch without legacy deploy wording", () => {
+  for (const path of [
+    "README.md",
+    "docs/nexus-description.bbcode",
+    "docs/nexus-description-v2.bbcode",
+    ".opencode/skills/s2mm-game-test/SKILL.md",
+  ]) {
+    const text = read(path);
+    assert.doesNotMatch(text, /vfsStaging/, `${path} must not mention the removed VFS mode setting`);
+    assert.doesNotMatch(
+      text,
+      /non-VFS staged runs|deploys into the game folder with backups|restore originals on finish/i,
+      `${path} must not describe legacy deploy or restore`,
+    );
+  }
+  const agents = read("AGENTS.md");
+  assert.equal(
+    agents.includes("Preserve legacy launch"),
+    false,
+    "AGENTS must not preserve the removed legacy launch",
+  );
+  const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
+  assert.match(game, /Steam fallback/);
+  assert.match(game, /Lutris VFS acceptance path/);
 });
 
 test("launch method types and settings UI only offer auto and proton", () => {

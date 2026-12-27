@@ -26,3 +26,7 @@ independent Steam launch is already implemented.
 Amended by #69: the Steam launch path now uses the S2MM-owned Proton/umu launch
 with the per-process VFS from decision-7, and the Steam-client fallback has
 been removed. See docs/BEHAVIOR.md for the implemented behavior.
+
+Amended by #105: VFS is the only launch mode for Steam, GOG and Lutris game and
+tool launches. The legacy non-VFS deploy/apply path and the VFS mode setting are
+removed; decision-7 records Amendment #105.

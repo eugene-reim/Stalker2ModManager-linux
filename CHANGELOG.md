@@ -82,6 +82,15 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- VFS is the only launch mode for Steam, GOG and Lutris game and tool
+  launches (#105). The VFS mode setting is removed; stale `vfsStaging` and
+  `useHardlinks` fields load safely and are dropped on the next save. The
+  legacy deploy, Apply, backup and mode-C path and the `s2mm apply`,
+  `s2mm verify` and `s2mm staging` commands are removed; removed commands fail
+  with an explicit VFS-only error, `s2mm vfs finish` recovers pending runs and
+  stale staging locks while refusing a live child process group, and no
+  automatic game-folder migration is performed. Physical files under `~mods`
+  are only reported read-only as unmanaged for explicit manual import.
 - The VFS shim now builds and embeds a 32-bit companion (`s2mm-vfs32.so`) for
   32-bit Wine processes. Proton launches preload both shim paths, while native
   `s2mm vfs run` commands preload only the host 64-bit shim.
@@ -89,8 +98,8 @@ All notable changes to the Linux build of S2MM.
   (the previous command names and the old `run` subcommand are removed;
   `s2mm vfs run [--dry-run] -- <program> [args...]` now runs native commands
   through the VFS), runtime state lives under `<data>/vfs/` (`layers`, `work`,
-  `session.json`), the shim is `src-tauri/src/vfs/shim.c`, and the setting is
-  `vfsStaging` ("VFS mode"). Old names are not migrated.
+  `session.json`), the shim is `src-tauri/src/vfs/shim.c`, and old names are
+  not migrated. The VFS mode setting introduced there was removed by #105.
 - Overlay sessions no longer write runtime config changes back into the mod
   library: with the VFS they already live in Overwrite and stay there, as in
   MO2. The legacy write-back only runs for old overlayfs sessions.

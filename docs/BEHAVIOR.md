@@ -11,7 +11,6 @@ S2MM data directory:
 ```text
 ~/.local/share/de.s2mm.stalker2modmanager/
   state.json              # mods, profiles, settings
-  deployment.json         # deployed files, backups, fingerprint
   downloads.json          # persistent download history
   downloads/              # downloaded archives
   vfs/s2mm-vfs.so         # extracted 64-bit LD_PRELOAD shim
@@ -81,8 +80,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   existing launch issue in the main UI. Setup failures render plain localized
   messages inline and keep the setup screen open; raw backend error text is
   not shown in first-run.
-- Run game uses a per-process `LD_PRELOAD` VFS for Steam installations always
-  and for other installations when VFS mode (`vfsStaging`) is enabled.
+- VFS is the only launch mode for game and tool runs on Steam, GOG and Lutris.
+  Run game and Run tool use a per-process `LD_PRELOAD` VFS on every platform;
+  the former VFS mode setting was removed and old settings files load safely
+  with stale settings fields dropped on the next save.
   Every path below the game
   folder resolves as Overwrite > merged mod layer > real game folder. Nothing is
   mounted over the game and no mod files are copied into the game folder on VFS
@@ -128,20 +129,20 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   example asking to set up a Proton profile or select a compatible Proton
   installation). Steam-client dispatch is removed (no `steam://`,
   `steam -applaunch`, `xdg-open` to Steam, `uses_steam` or `Target::Steam`) and
-  Steam installs use mandatory VFS. For Steam, the launch environment sets
+  every launch uses the mandatory VFS. For Steam, the launch environment sets
   `GAMEID=umu-1643320` and, when discoverable,
   `STEAM_COMPAT_CLIENT_INSTALL_PATH`; `SteamClientLaunch`, `SteamAppId` and
   `SteamGameId` are not injected. Set the profile up manually or explicitly
-  import it from Lutris. Launch and Apply do not update Lutris configuration.
+  import it from Lutris. Launch does not update Lutris configuration.
   Stored legacy launch methods migrate safely in memory: `steam` reads as
   `auto`, and `direct`/`lutris` read as `proton` (loading does not rewrite
   `state.json`). S2MM-owned Proton launches and tools launched from the UI
   require a working Linux `systemd --user` manager and the host `systemctl`
   and `systemd-run` commands.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
-  and environment overrides without staging; Steam installs still include VFS
-  variables. `s2mm vfs launch` explicitly uses the VFS (`--dry-run` prints its
-  launch spec). `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
+  and environment overrides without staging; every installation includes VFS
+  variables. `s2mm vfs launch` uses the same VFS spec (`--dry-run` prints it).
+  `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
   native command against the current farm and Overwrite with `LD_PRELOAD` set
   to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
   `S2MM_VFS_LAYER` and `S2MM_VFS_ALIAS` in the environment; stdio stays
@@ -154,38 +155,35 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   or umu, and `--dry-run` prints argv, cwd and env JSON without staging.
   `s2mm vfs farm` builds or rebuilds the merged layer, `s2mm vfs session`
   inspects the active session state, and `s2mm vfs finish` clears the session
-  file and per-run work directory headlessly.
-- The top bar has one Run/Stop button. Run tool always uses the VFS
-  regardless of the VFS mode setting and runs the VFS lifecycle
-  (recover -> launch -> watch -> finish). Run game uses that VFS lifecycle in
-  VFS mode and runs the non-VFS lifecycle
-  (recover -> apply -> launch -> watch -> finish) when VFS mode is off. No
-  VFS run applies files into the game folder. Each owned launch has its own
-  systemd scope.
+  file and per-run work directory headlessly. Before finishing, `s2mm vfs
+  finish` recovers a pending run or stale staging lock and still refuses while
+  a live child process group is running.
+- The legacy CLI commands `s2mm apply`, `s2mm verify` and `s2mm staging` were
+  removed; they exit non-zero with an explicit "VFS is the only launch mode"
+  error pointing to `s2mm launch --dry-run` or `s2mm vfs finish`. The help
+  output lists only the VFS commands (`vfs farm|launch|run|session|finish`).
+- The top bar has one Run/Stop button. Run game and Run tool both use the VFS
+  regardless of platform and run the VFS lifecycle
+  (recover -> launch -> watch -> finish). No VFS run writes files into the
+  game folder. Each owned launch has its own systemd scope.
   Stop terminates that scope after confirmation, even after S2MM restarts.
   Stop does not save in-game edits. If S2MM cannot determine whether the scope
-  is still running, it leaves staging intact for later recovery.
-- Only one staged run (game or tool) per S2MM data directory. Stalker 2 started
-  outside S2MM has no S2MM Stop button; close it from its own window. Staging is
-  recovered after the game exits. Steam launches are owned by S2MM like other
-  launches and do have Stop.
-- After a successful finish, `deployment.json` and the in-memory deployment are
-  cleared; `pending` becomes true and the next Run deploys again. Do not mark a
-  finished run as applied.
+  is still running, it leaves run state intact for later `s2mm vfs finish`
+  recovery.
+- Only one active run (game or tool) per S2MM data directory. Stalker 2 started
+  outside S2MM has no S2MM Stop button; close it from its own window. Run state
+  and the VFS session are recovered after the process exits. Steam launches are
+  owned by S2MM like other launches and do have Stop.
+- After a successful finish, the VFS session file and per-run work directory
+  are cleared; no legacy tracking state is kept and the next Run starts fresh.
 - Overwrite (`<data>/overwrite`) is the highest-priority pseudo-mod
-  (`__overwrite__`) and is applied on every Run. In VFS runs, writes reach
-  Overwrite (or the winning mod source for active mod files) while the game runs
-  and stay there after finish. In non-VFS staged runs (GOG/Lutris with VFS
-  mode off), S2MM deploys into the game folder with backups
-  and on finish restores the original files, writes changed deployed mod configs
-  (`.ini/.cfg/.json/.yaml/.yml/.xml/.txt`) back to the mod library when owned,
-  captures other changed or new non-ignored game-root files into Overwrite, and
-  leaves ignored runtime files (saves, logs, crash dumps, temp/cache files) in
-  the game folder. Manual/baseline files are preserved, never deleted by S2MM.
-- UE4SS is a deployment target for Lua mods, but must be installed manually.
-- After changing exclusions or DLL target names the user must click Apply
-  (Russian UI: «Применить»). Previously deployed files are removed on the next
-  apply.
+  (`__overwrite__`) and participates in every Run. Writes reach Overwrite (or
+  the winning mod source for active mod files) while the game runs and stay
+  there after finish. The real game folder is never modified by S2MM;
+  manual/baseline game files are preserved, never deleted by S2MM.
+- UE4SS is a VFS target for Lua mods, but must be installed manually.
+- After changing exclusions or DLL target names the change takes effect on the
+  next Run.
 - The `nxm://` handler preference is persistent. A build without the Nexus
   feature unregisters the OS association but keeps the setting; a Nexus build
   re-registers it on startup and refreshes the AppImage path in the desktop file.
@@ -220,9 +218,6 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - Folder and file targets must be relative and may not contain `..`, absolute
   paths or drive prefixes. Loose `.cfg`/`.ini` files may still require a `.pak`
   to load.
-- `Deployment.dirs` tracks folders created by S2MM so they can be removed when
-  deselected or purged. Only empty folders are removed, and folders that
-  existed before S2MM are never tracked.
 - Archive extraction normalizes Windows `\` entry names into real nested
   folders on Linux; some Nexus ZIPs store FOMOD and pak paths that way.
 - When a freshly installed or reinstalled mod has FOMOD/option groups, the
@@ -235,9 +230,10 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - Update checks only report a version when it is actually newer than the
   installed one; stale/reversed Nexus `file_updates` chains are ignored, and
   persisted updates that are not newer are cleared on startup.
-- Applying with DLL conflicts asks for confirmation, including TopBar
-  auto-apply when launching the game.
-- `deploy::unmanaged()` scans only the game's `~mods` folder, not `Binaries`.
+- Launching with DLL conflicts asks for confirmation.
+- Unmanaged scanning lists physical files under the game's `~mods` folder (not
+  `Binaries`) read-only for explicit manual import; it is read-only and never
+  writes to the game folder.
 - Local development rebuilds use the Fedora RPM (`scripts/rebuild-restart-rpm.sh`);
   AppImage is release-only.
 - Public release packages (RPM, deb, AppImage) may lag the source tree; rebuild to
