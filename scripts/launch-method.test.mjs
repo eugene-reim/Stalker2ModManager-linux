@@ -143,3 +143,58 @@ test("launch locales do not expose or describe Steam-client dispatch", () => {
     }
   }
 });
+
+test("tool Stop confirmation uses VFS-only wording without game-folder restore claims", () => {
+  const shell = read("src/components/Shell.tsx");
+  assert.match(
+    shell,
+    /runState\.kind === "owned" && runState\.runKind === "tool"/,
+    "Shell Stop confirmation must branch for tool runs",
+  );
+  assert.ok(
+    shell.includes("shell.topbar.stopConfirmTool"),
+    "Shell must use the tool-specific Stop confirmation",
+  );
+  assert.ok(
+    shell.includes("shell.topbar.stopWarningTool"),
+    "Shell must use the tool-specific Stop warning",
+  );
+  for (const [lang, dict] of Object.entries(locales)) {
+    const confirm = dict["shell.topbar.stopConfirmTool"];
+    const warning = dict["shell.topbar.stopWarningTool"];
+    assert.equal(typeof confirm, "string", `${lang} missing stopConfirmTool`);
+    assert.equal(typeof warning, "string", `${lang} missing stopWarningTool`);
+    assert.match(confirm, /\{label\}/, `${lang} stopConfirmTool must keep the label placeholder`);
+    assert.doesNotMatch(
+      confirm,
+      /restore the game folder|восстановит папку игры/i,
+      `${lang} tool Stop confirmation must not claim to restore the game folder: ${confirm}`,
+    );
+    assert.doesNotMatch(
+      warning,
+      /ask on the next start whether to load mods|спросит, загружать ли моды/i,
+      `${lang} tool Stop warning must not claim the game will ask about mods: ${warning}`,
+    );
+  }
+});
+
+test("VFS debug skill documents both shims and the dual-preload wrong-ELF warning", () => {
+  const debug = read(".opencode/skills/s2mm-vfs-debug/SKILL.md");
+  assert.ok(debug.includes("<data>/vfs/s2mm-vfs.so"), "debug skill must list the 64-bit shim");
+  assert.ok(debug.includes("<data>/vfs/s2mm-vfs32.so"), "debug skill must list the 32-bit shim");
+  assert.match(
+    debug,
+    /both[^\n]*(?:preload|s2mm-vfs32\.so)[^\n]*(?:shim|class)|preload both/i,
+    "debug skill must explain the intentional dual preload",
+  );
+  assert.match(
+    debug,
+    /`s2mm vfs run`\s+preloads only the 64-bit\s+host shim/i,
+    "debug skill must note the s2mm vfs run host-shim exception",
+  );
+  assert.match(
+    debug,
+    /`wrong ELF class`[^\n]*(?:harmless|expected)[^\n]*|`wrong ELF class`[\s\S]{0,120}harmless/,
+    "debug skill must describe wrong ELF class as harmless for dual preload",
+  );
+});

@@ -235,6 +235,32 @@ static void read_alias_list(const char *key, char out[][PMAX], int *count, int m
 
 static void add_whiteout_node(const char *rel);
 
+struct scan_entry {
+    char name[NAME_MAX + 1];
+    unsigned char type;
+};
+
+// Internal scans must not lose entries to legacy 32-bit readdir EOVERFLOW on
+// high inodes. Use readdir64 whenever libc provides it and fall back to
+// readdir only when it is unavailable.
+static int scan_next(DIR *d, struct scan_entry *out) {
+    if (r_readdir64) {
+        struct dirent64 *e = r_readdir64(d);
+        if (!e) return 0;
+        snprintf(out->name, sizeof out->name, "%s", e->d_name);
+        out->type = e->d_type;
+        return 1;
+    }
+    if (r_readdir) {
+        struct dirent *e = r_readdir(d);
+        if (!e) return 0;
+        snprintf(out->name, sizeof out->name, "%s", e->d_name);
+        out->type = e->d_type;
+        return 1;
+    }
+    return 0;
+}
+
 static void scan_whiteouts(void) {
     // Read upper/.s2mm-whiteout recursively (it is a small tree).
     char stack[64][PMAX];
@@ -245,11 +271,11 @@ static void scan_whiteouts(void) {
         snprintf(dir, sizeof dir, "%s", stack[--sp]);
         DIR *d = r_opendir ? r_opendir(dir) : NULL;
         if (!d) continue;
-        struct dirent *e;
-        while ((e = r_readdir(d))) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        struct scan_entry e;
+        while (scan_next(d, &e)) {
+            if (!strcmp(e.name, ".") || !strcmp(e.name, "..")) continue;
             char full[PMAX];
-            snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+            snprintf(full, sizeof full, "%s/%s", dir, e.name);
             struct stat64 st;
             if (r_lstat64 && r_lstat64(full, &st) != 0) continue;
             if (S_ISDIR(st.st_mode)) {
@@ -890,22 +916,22 @@ static int names_add(struct names *ns, const char *name, unsigned char type) {
 static void names_scan_dir(struct names *ns, const char *path, const char *rel, int layered) {
     DIR *d = r_opendir(path);
     if (!d) return;
-    struct dirent *e;
-    while ((e = r_readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (!strncmp(e->d_name, ".s2mm-", 6)) continue;
+    struct scan_entry e;
+    while (scan_next(d, &e)) {
+        if (!strcmp(e.name, ".") || !strcmp(e.name, "..")) continue;
+        if (!strncmp(e.name, ".s2mm-", 6)) continue;
         char child[PMAX];
         if (rel && *rel)
-            snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
+            snprintf(child, sizeof child, "%s/%s", rel, e.name);
         else
-            snprintf(child, sizeof child, "%s", e->d_name);
+            snprintf(child, sizeof child, "%s", e.name);
         if (layered && whiteouted(child)) continue;
-        if (names_seen(ns, e->d_name)) continue;
-        unsigned char t = e->d_type;
+        if (names_seen(ns, e.name)) continue;
+        unsigned char t = e.type;
         char full[PMAX];
-        snprintf(full, sizeof full, "%s/%s", path, e->d_name);
+        snprintf(full, sizeof full, "%s/%s", path, e.name);
         if (t == DT_UNKNOWN) t = type_of(full);
-        names_add(ns, e->d_name, t);
+        names_add(ns, e.name, t);
     }
     r_closedir(d);
 }
@@ -959,14 +985,19 @@ static void vdir_remove(DIR *dir) {
     pthread_mutex_unlock(&g_vdir_lock);
 }
 
-static void vdir_child_name(struct vdir *v, struct dirent *de, const char *name,
-                            unsigned char type, ino64_t ino) {
+static int vdir_child_name(struct vdir *v, struct dirent *de, const char *name,
+                           unsigned char type, ino64_t ino) {
+    if ((ino64_t)(ino_t)ino != ino) {
+        errno = EOVERFLOW;
+        return -1;
+    }
     memset(de, 0, sizeof *de);
-    de->d_ino = (unsigned long)ino;
+    de->d_ino = (ino_t)ino;
     de->d_off = (off_t)v->index;
     de->d_reclen = sizeof *de;
     de->d_type = type;
     snprintf(de->d_name, sizeof de->d_name, "%s", name);
+    return 0;
 }
 
 static void vdir_child_name64(struct vdir *v, struct dirent64 *de, const char *name,
@@ -1294,8 +1325,8 @@ struct dirent *readdir(DIR *dir) {
     if (v->index >= v->count) return NULL;
     struct ventry *e = &v->entries[v->index];
     ino64_t ino = vdir_entry_ino(v, e);
+    if (vdir_child_name(v, &v->de, e->name, e->type, ino) != 0) return NULL;
     v->index++;
-    vdir_child_name(v, &v->de, e->name, e->type, ino);
     return &v->de;
 }
 
@@ -1492,12 +1523,12 @@ static int rename_internal(const char *src, const char *dst) {
         r_mkdir(up_dst, st.st_mode & 07777);
         DIR *d = r_opendir(resolved);
         if (d) {
-            struct dirent *e;
-            while ((e = r_readdir(d))) {
-                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            struct scan_entry e;
+            while (scan_next(d, &e)) {
+                if (!strcmp(e.name, ".") || !strcmp(e.name, "..")) continue;
                 char cs[PMAX], cd[PMAX];
-                snprintf(cs, sizeof cs, "%s/%s", src, e->d_name);
-                snprintf(cd, sizeof cd, "%s/%s", dst, e->d_name);
+                snprintf(cs, sizeof cs, "%s/%s", src, e.name);
+                snprintf(cd, sizeof cd, "%s/%s", dst, e.name);
                 rename_internal(cs, cd);
             }
             r_closedir(d);

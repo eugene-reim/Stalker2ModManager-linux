@@ -967,6 +967,7 @@ int lstat64(const char *path, struct stat64 *st) {
         &probe_source,
         r#"#define _GNU_SOURCE
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/types.h>
@@ -992,7 +993,27 @@ int main(int argc, char **argv) {
     }
     closedir(d);
     if (rc != 0) return rc;
-    return found ? 0 : 5;
+    if (!found) return 5;
+
+    DIR *legacy = opendir(argv[1]);
+    if (!legacy) return 6;
+    struct dirent *old;
+    int saw_legacy_over = 0;
+    errno = 0;
+    while ((old = readdir(legacy))) {
+        if (!strcmp(old->d_name, "over.txt")) saw_legacy_over = 1;
+    }
+    int legacy_errno = errno;
+    closedir(legacy);
+    if (saw_legacy_over) {
+        fprintf(stderr, "legacy readdir returned over.txt with a truncated inode\n");
+        return 7;
+    }
+    if (legacy_errno != EOVERFLOW) {
+        fprintf(stderr, "legacy readdir errno=%d expected EOVERFLOW\n", legacy_errno);
+        return 8;
+    }
+    return 0;
 }
 "#,
     )
@@ -1022,6 +1043,162 @@ int main(int argc, char **argv) {
     assert!(
         output.status.success(),
         "32-bit readdir64 inode probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn internal_scans_and_whiteouts_survive_legacy_readdir_eoverflow_on_32_bit_shim() {
+    let dir = temp("legacy-eoverflow-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&root.join("dir/deleted.txt"), "deleted");
+    write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
+    write(&upper.join(".s2mm-whiteout/dir/mod.txt"), "wo");
+    write(&upper.join(".s2mm-whiteout/dir/deleted.txt"), "wo");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the legacy readdir probe");
+    let fake_source = dir.join("fake_legacy_readdir32.c");
+    fs::write(
+        &fake_source,
+        r##"#define _GNU_SOURCE
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+typedef struct dirent *(*readdir_fn)(DIR *);
+
+static int is_target_dir(DIR *dir) {
+    char link[64];
+    char path[4096];
+    int fd = dirfd(dir);
+    if (fd < 0) return 0;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = syscall(SYS_readlink, link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    size_t len = strlen(path);
+    if (len >= 4 && strcmp(path + len - 4, "/dir") == 0) return 1;
+    const char *suffix = "/.s2mm-whiteout";
+    size_t slen = strlen(suffix);
+    if (len >= slen && strcmp(path + len - slen, suffix) == 0) return 1;
+    return 0;
+}
+
+struct dirent *readdir(DIR *dir) {
+    static readdir_fn real;
+    if (!real) real = (readdir_fn)dlsym(RTLD_NEXT, "readdir");
+    if (getenv("S2MM_TEST_LEGACY_EOVERFLOW") && is_target_dir(dir)) {
+        errno = EOVERFLOW;
+        return NULL;
+    }
+    return real(dir);
+}
+"##,
+    )
+    .unwrap();
+    let fake = dir.join("fake_legacy_readdir32.so");
+    let build = Command::new(compiler)
+        .args(["-m32", "-shared", "-fPIC", "-o"])
+        .arg(&fake)
+        .arg(&fake_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile fake_legacy_readdir32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let probe_source = dir.join("legacy_eoverflow_probe32.c");
+    fs::write(
+        &probe_source,
+        r##"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char dir[4096], mod[4096];
+    snprintf(dir, sizeof dir, "%s/dir", argv[1]);
+    snprintf(mod, sizeof mod, "%s/dir/mod.txt", argv[1]);
+    errno = 0;
+    int fd = open(mod, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "whiteouted mod.txt is still readable\n");
+        return 3;
+    }
+    if (errno != ENOENT) {
+        fprintf(stderr, "open errno=%d expected ENOENT\n", errno);
+        return 4;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return 5;
+    struct dirent64 *entry;
+    int seen_real = 0, seen_over = 0, seen_mod = 0, seen_deleted = 0;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "real.txt")) seen_real = 1;
+        if (!strcmp(entry->d_name, "over.txt")) seen_over = 1;
+        if (!strcmp(entry->d_name, "mod.txt")) seen_mod = 1;
+        if (!strcmp(entry->d_name, "deleted.txt")) seen_deleted = 1;
+    }
+    closedir(d);
+    if (!seen_real || !seen_over) {
+        fprintf(stderr, "merged entries missing: real=%d over=%d\n", seen_real, seen_over);
+        return 6;
+    }
+    if (seen_mod || seen_deleted) {
+        fprintf(stderr, "whiteouted entries visible: mod=%d deleted=%d\n", seen_mod, seen_deleted);
+        return 7;
+    }
+    return 0;
+}
+"##,
+    )
+    .unwrap();
+    let probe = dir.join("legacy_eoverflow_probe32");
+    let build = Command::new(compiler)
+        .args(["-m32", "-o"])
+        .arg(&probe)
+        .arg(&probe_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile legacy_eoverflow_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let preload = format!("{}:{}", shim32.display(), fake.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_TEST_LEGACY_EOVERFLOW", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit internal scan probe failed with {:?}: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );

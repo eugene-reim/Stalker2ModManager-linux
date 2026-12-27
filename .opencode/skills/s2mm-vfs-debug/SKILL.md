@@ -26,7 +26,8 @@ Key code:
 - `src-tauri/src/vfs/shim.rs` - aliases, Windows exe path, embedded shim.
 - `src-tauri/src/vfs/{mod,exec,session}.rs` - shared types, exec wrapper, session state.
 - `src-tauri/src/staging/farm.rs` - merged farm, layers and work directories.
-- `<data>/vfs/s2mm-vfs.so` - extracted shim.
+- `<data>/vfs/s2mm-vfs.so` - extracted 64-bit shim.
+- `<data>/vfs/s2mm-vfs32.so` - extracted 32-bit shim.
 - `<data>/vfs/session.json` - game, upper, layers, work.
 - `<data>/vfs/layers/merged` - farm.
 - `<data>/vfs/work` - per-run work directories.
@@ -95,7 +96,11 @@ ls <data>/vfs/layers/merged/Stalker2/Content/Paks/~mods
 - **A write landed in the real game**: the path is outside the game root, or
   the process is missing the shim/VFS environment. Check `LD_PRELOAD`,
   `S2MM_VFS_ROOT`, `S2MM_VFS_ALIAS` and the `S2MM_VFS_LOG` interception log.
-- **`wrong ELF class`**: a 32-bit Wine process preloaded the 64-bit shim; harmless.
+- **`wrong ELF class`**: expected and harmless during the intentional dual
+  preload. Wine and `.sh` tool launches preload both `s2mm-vfs.so` and
+  `s2mm-vfs32.so`, so ld.so warns when it skips the other ELF class; loader
+  log suppression remains issue #70. `s2mm vfs run` preloads only the 64-bit
+  host shim, so a warning there means the wrong class was loaded.
 
 ## Safety
 

@@ -875,6 +875,23 @@ fn begin_vfs_run(
     attempt
 }
 
+fn record_tool_vfs_session(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    tool: &Tool,
+) -> Result<()> {
+    if let Err(error) = staging.record_session(
+        staging::state::RunKind::Tool,
+        Some(tool.id.clone()),
+        Some(tool.name.clone()),
+        None,
+    ) {
+        return Err(finish_failed_vfs_run(c, game, staging, error));
+    }
+    Ok(())
+}
+
 fn begin_tool_vfs_run(
     c: &mut Core,
     game: &GameInfo,
@@ -883,16 +900,7 @@ fn begin_tool_vfs_run(
 ) -> Result<()> {
     vfs::shim::ensure_shim(&c.paths.data)?;
     begin_vfs_run(c, game, staging)?;
-    if let Err(error) = staging.record_session(
-        staging::state::RunKind::Tool,
-        Some(tool.id.clone()),
-        Some(tool.name.clone()),
-        None,
-    ) {
-        let _ = staging.finish_run_locked(&game.root());
-        return Err(error);
-    }
-    Ok(())
+    record_tool_vfs_session(c, game, staging, tool)
 }
 
 fn spawn_tool_session(
@@ -912,10 +920,10 @@ fn spawn_tool_session(
             )
             .with_context(|| tr!("Could not start the tool.", "Не удалось запустить инструмент."))
     })();
-    if result.is_err() && staging.finish_run_locked(&game.root()).is_ok() {
-        let _ = clear_deployment(c);
+    match result {
+        Ok(child) => Ok(child),
+        Err(error) => Err(finish_failed_vfs_run(c, game, staging, error)),
     }
-    result
 }
 
 fn finish_failed_vfs_run(
@@ -924,9 +932,16 @@ fn finish_failed_vfs_run(
     staging: &staging::state::Staging,
     error: anyhow::Error,
 ) -> anyhow::Error {
-    let cleanup = staging
-        .finish_run_locked(&game.root())
-        .and_then(|_| clear_deployment(c));
+    let finish = staging.finish_run_locked(&game.root());
+    let clear = clear_deployment(c);
+    let cleanup: Result<()> = match (finish, clear) {
+        (Ok(_), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(finish_error), Err(clear_error)) => Err(finish_error.context(format!(
+            "clear deployment also failed: {clear_error:#}"
+        ))),
+    };
     match cleanup {
         Ok(()) => error,
         Err(cleanup_error) => {
@@ -944,6 +959,19 @@ fn open_tool_watched_lock(
         Ok(watched) => Ok(watched),
         Err(error) => Err(finish_failed_vfs_run(c, game, staging, error.into())),
     }
+}
+
+fn launch_tool_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    tool: &Tool,
+    command: std::process::Command,
+) -> Result<(std::fs::File, Child)> {
+    begin_tool_vfs_run(c, game, staging, tool)?;
+    let watched = open_tool_watched_lock(c, game, staging)?;
+    let child = spawn_tool_session(c, game, staging, command, tool)?;
+    Ok((watched, child))
 }
 
 #[tauri::command]
@@ -978,9 +1006,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             ));
         }
         let result = (|| -> Result<StateView> {
-            begin_tool_vfs_run(c, &game, &staging, &tool)?;
-            let watched = open_tool_watched_lock(c, &game, &staging)?;
-            let child = spawn_tool_session(c, &game, &staging, command, &tool)?;
+            let (watched, child) = launch_tool_run(c, &game, &staging, &tool, command)?;
             drop(operation);
             let state = c.state_view();
             spawn_process_watcher(app.clone(), app_core.clone(), game.root(), staging, watched, child);
@@ -5342,6 +5368,22 @@ esac
             assert!(!self.staging.paths.baseline.exists());
             assert!(self.core.deployment.files.is_empty());
         }
+
+        fn plant_stale_deployment(&mut self) {
+            self.core.deployment = Deployment {
+                game_path: self.game.path.clone(),
+                files: vec![model::DeployedFile {
+                    target: "Stalker2/Content/Paks/base.pak".into(),
+                    source: "stale".into(),
+                    mod_id: "stale".into(),
+                    size: 0,
+                    mtime: 0,
+                    backup: None,
+                }],
+                ..Default::default()
+            };
+            write_json(&self.core.paths.deployment, &self.core.deployment).unwrap();
+        }
     }
 
     #[test]
@@ -5523,13 +5565,12 @@ exit 0
 
         let mut f = VfsToolFixture::new("spawn-fail");
         let before = f.snapshot();
-        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
-        let error = spawn_tool_session(
+        let error = launch_tool_run(
             &mut f.core,
             &f.game,
             &f.staging,
-            std::process::Command::new("/bin/true"),
             &f.tool,
+            std::process::Command::new("/bin/true"),
         )
         .expect_err("spawn must fail without S2MM_TEST_BINARY");
         assert!(
@@ -5541,8 +5582,85 @@ exit 0
         assert!(!vfs::session::VfsSession::path(&f.core.paths.data).exists());
         assert!(!f.staging.paths.manifest.exists());
         assert!(!f.staging.paths.baseline.exists());
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "run_tool launch helpers must not populate deployment state"
+        );
         let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap_or_default();
         assert!(deployment.files.is_empty());
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_spawn_cleanup_failure_preserves_error_and_clears_deployment() {
+        let mut f = VfsToolFixture::new("spawn-cleanup-fail");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        f.plant_stale_deployment();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = spawn_tool_session(
+            &mut f.core,
+            &f.game,
+            &f.staging,
+            std::process::Command::new("/bin/true"),
+            &f.tool,
+        )
+        .expect_err("missing run state must fail spawn");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Could not start the tool."),
+            "spawn error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("No staging run is active"),
+            "original session error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
+        );
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_record_cleanup_failure_preserves_error_and_clears_deployment() {
+        let mut f = VfsToolFixture::new("record-cleanup-fail");
+        let before = f.snapshot();
+        vfs::shim::ensure_shim(&f.core.paths.data).unwrap();
+        begin_vfs_run(&mut f.core, &f.game, &f.staging).unwrap();
+        f.plant_stale_deployment();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = record_tool_vfs_session(&mut f.core, &f.game, &f.staging, &f.tool)
+            .expect_err("missing run state must fail record");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("No staging run is active"),
+            "original session error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
+        );
         assert_eq!(f.snapshot(), before);
         std::fs::remove_dir_all(&f.root).unwrap();
     }
@@ -5575,6 +5693,7 @@ exit 0
     fn vfs_tool_lock_open_failure_preserves_cleanup_error() {
         let mut f = VfsToolFixture::new("lock-open-cleanup-fail");
         begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        f.plant_stale_deployment();
         std::fs::remove_file(&f.staging.paths.lock).unwrap();
         std::fs::remove_file(&f.staging.paths.run).unwrap();
         let error = open_tool_watched_lock(&mut f.core, &f.game, &f.staging)
@@ -5587,6 +5706,15 @@ exit 0
         assert!(
             text.contains("VFS cleanup also failed"),
             "cleanup error must be preserved: {text}"
+        );
+        assert!(
+            f.core.deployment.files.is_empty(),
+            "clear_deployment must run even when finish_run_locked fails"
+        );
+        let deployment: Deployment = read_json(&f.core.paths.deployment).unwrap();
+        assert!(
+            deployment.files.is_empty(),
+            "deployment.json must be cleared even when finish_run_locked fails"
         );
         std::fs::remove_dir_all(&f.root).unwrap();
     }
@@ -5646,25 +5774,6 @@ exit 0
         assert_eq!(program, game_root.join("Stalker2/Tools/Overlay Tool/overlay.exe"));
         assert_eq!(work_dir, None);
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn run_tool_never_calls_apply_staged() {
-        let source = include_str!("lib.rs");
-        let start = source
-            .find("async fn run_tool(")
-            .expect("run_tool must exist");
-        let rest = &source[start..];
-        let end = rest
-            .find("\n#[tauri::command]")
-            .unwrap_or(rest.len());
-        let body = &rest[..end];
-        assert!(
-            !body.contains("apply_staged"),
-            "run_tool must launch through the VFS and never call apply_staged"
-        );
-        assert!(body.contains("begin_tool_vfs_run"), "run_tool must prepare a VFS tool run");
-        assert!(body.contains("spawn_tool_session"), "run_tool must spawn the tool session");
     }
 
     #[test]
