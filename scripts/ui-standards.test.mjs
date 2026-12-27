@@ -409,9 +409,9 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
       "src/components/ui.tsx",
       '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
     ],
-    ["src/pages/SettingsPage.tsx", '<button className="text-[13px]">x</button>'],
+    ["src/pages/FutureScreen.tsx", '<button className="text-[13px]">x</button>'],
   ]);
-  assert.deepEqual(findViolations(skipped), []);
+  assert.deepEqual(findViolations(skipped, { grandfathered: new Set(["src/pages/FutureScreen.tsx"]) }), []);
 
   const exceptionFixtures = new Map([
     ["src/components/ModFileTree.tsx", '<button className="flex w-full">row</button>'],

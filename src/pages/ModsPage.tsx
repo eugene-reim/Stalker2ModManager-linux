@@ -145,6 +145,8 @@ function ModRow({
       } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
     >
       {selecting ? (
+        // Checkbox stops propagation and its onChange does not expose the event;
+        // capture Shift on the wrapper to keep shift-range selection working.
         <span
           className="flex shrink-0"
           onClickCapture={(e) => {
@@ -192,7 +194,6 @@ function ModRow({
           <Button
             size="sm"
             variant="ghost"
-            className="h-5! px-0!"
             onClick={(e) => {
               e.stopPropagation();
               setOptionsFor(mod.id);

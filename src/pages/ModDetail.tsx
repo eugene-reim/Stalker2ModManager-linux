@@ -530,20 +530,21 @@ function Files({ mod }: { mod: ModView }) {
       <p className="text-xs text-dim">{t("mods.files.storageSize", { size: formatBytes(details.size) })}</p>
       <div>
         <SubsectionTitle
+          className="flex-wrap justify-start! gap-2!"
           right={
-            <div className="flex flex-wrap items-center gap-2">
+            <>
               {kinds.map((kind) => (
                 <Badge key={kind}>{t(kindLabel[kind].label)}</Badge>
               ))}
               {excludedCount > 0 && (
                 <>
                   <Badge tone="danger">{tp("mods.files.excluded", excludedCount)}</Badge>
-                  <Button size="sm" variant="ghost" onClick={resetExclusions}>
+                  <Button size="sm" variant="ghost" className="ml-auto" onClick={resetExclusions}>
                     {t("mods.files.resetExclusions")}
                   </Button>
                 </>
               )}
-            </div>
+            </>
           }
         >
           {t("common.label.files")} ({details.files.length})
@@ -655,7 +656,7 @@ function Files({ mod }: { mod: ModView }) {
             size="sm"
             onClick={() => setShowPaks((open) => !open)}
             aria-expanded={showPaks}
-            className="mb-2 w-full justify-start px-0! text-left"
+            className="mb-2 w-full justify-start text-left"
           >
             <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${showPaks ? "rotate-90" : ""}`} />
             <span className="label-caps text-xs text-dim">
