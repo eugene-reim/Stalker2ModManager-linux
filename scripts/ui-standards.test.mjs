@@ -14,9 +14,6 @@ const PRIMITIVE_OWNERS = new Set([
 // Files migrated in later packages stay grandfathered until their task removes
 // them from this set.
 export const GRANDFATHERED = new Set([
-  "src/pages/ModsPage.tsx",
-  "src/pages/ModDetail.tsx",
-  "src/components/ModFileTree.tsx",
   "src/pages/SettingsPage.tsx",
   "src/pages/OptionsDialog.tsx",
   "src/pages/AutosortDialog.tsx",
@@ -412,7 +409,7 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
       "src/components/ui.tsx",
       '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
     ],
-    ["src/pages/ModsPage.tsx", '<button className="text-[13px]">x</button>'],
+    ["src/pages/SettingsPage.tsx", '<button className="text-[13px]">x</button>'],
   ]);
   assert.deepEqual(findViolations(skipped), []);
 

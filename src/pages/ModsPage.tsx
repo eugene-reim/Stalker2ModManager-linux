@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -37,7 +37,20 @@ import {
 import { api, nexusModUrl } from "../api";
 import { useStore, type ModTab } from "../store";
 import { useInstall } from "../App";
-import { Badge, Button, Empty, Toggle, confirmDialog, kindLabel } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Empty,
+  IconButton,
+  Input,
+  PageHeader,
+  Panel,
+  PillFilter,
+  Toggle,
+  confirmDialog,
+  kindLabel,
+} from "../components/ui";
 import { Menu, type MenuItem } from "../components/Menu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
@@ -115,6 +128,7 @@ function ModRow({
     disabled: !draggable,
   });
   const style = { transform: CSS.Translate.toString(transform), transition };
+  const checkboxShift = useRef(false);
 
   return (
     <div
@@ -131,32 +145,25 @@ function ModRow({
       } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
     >
       {selecting ? (
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={checked}
-          aria-label={t("mods.row.select")}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle(e.shiftKey);
+        <span
+          className="flex shrink-0"
+          onClickCapture={(e) => {
+            checkboxShift.current = e.shiftKey;
           }}
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
-            checked ? "border-accent bg-accent text-accent-ink" : "border-line-strong text-transparent hover:border-accent"
-          }`}
         >
-          <Check size={14} />
-        </button>
+          <Checkbox checked={checked} onChange={() => onToggle(checkboxShift.current)} label={t("mods.row.select")} />
+        </span>
       ) : (
-        <button
+        <IconButton
           {...attributes}
           {...listeners}
-          aria-label={t("mods.row.move", { name: mod.name })}
+          label={t("mods.row.move", { name: mod.name })}
           disabled={!draggable}
-          className="cursor-grab text-dim hover:text-muted active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-20"
+          className="cursor-grab active:cursor-grabbing disabled:cursor-not-allowed"
           onClick={(e) => e.stopPropagation()}
         >
           <GripVertical size={16} />
-        </button>
+        </IconButton>
       )}
       <span className="w-7 text-right font-mono text-xs text-dim">{String(mod.priority).padStart(2, "0")}</span>
       <Toggle
@@ -168,7 +175,7 @@ function ModRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className={`truncate font-medium ${mod.enabled ? "text-text" : ""}`}>{mod.name}</span>
-          {mod.version && <span className="shrink-0 font-mono text-[11px] text-dim">v{mod.version.replace(/^v/i, "")}</span>}
+          {mod.version && <span className="shrink-0 font-mono text-xs text-dim">v{mod.version.replace(/^v/i, "")}</span>}
         </div>
         <div className="truncate text-xs text-dim">
           {mod.author ? t("mods.row.byAuthor", { author: mod.author }) : (mod.archiveName ?? t("mods.row.manual"))}
@@ -182,7 +189,10 @@ function ModRow({
           </Badge>
         )}
         {mod.needsSetup && (
-          <button
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-5! px-0!"
             onClick={(e) => {
               e.stopPropagation();
               setOptionsFor(mod.id);
@@ -191,7 +201,7 @@ function ModRow({
             <Badge tone="accent" title={t("mods.row.needsSetup")}>
               <Settings2 size={11} /> {t("mods.badge.options")}
             </Badge>
-          </button>
+          </Button>
         )}
         {mod.update?.available && (
           <Badge tone="info" title={t("mods.row.newVersion", { v: mod.update.latestVersion ?? "" })}>
@@ -219,13 +229,13 @@ function ModRow({
           </Badge>
         )}
         {mod.enabled && mod.conflicts.wins > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-[11px] text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
+          <span className="flex items-center gap-0.5 font-mono text-xs text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
             <ArrowUpCircle size={13} />
             {mod.conflicts.wins}
           </span>
         )}
         {mod.enabled && mod.conflicts.loses > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-[11px] text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
+          <span className="flex items-center gap-0.5 font-mono text-xs text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
             <ArrowDownCircle size={13} />
             {mod.conflicts.loses}
           </span>
@@ -236,9 +246,9 @@ function ModRow({
           </Badge>
         ))}
       </div>
-      <button
+      <IconButton
         type="button"
-        aria-label={t("mods.row.menu", { name: mod.name })}
+        label={t("mods.row.menu", { name: mod.name })}
         aria-haspopup="menu"
         onClick={(e) => {
           e.stopPropagation();
@@ -252,10 +262,10 @@ function ModRow({
           const box = e.currentTarget.getBoundingClientRect();
           onMenu(box.left, box.bottom + 4);
         }}
-        className="-mr-1 shrink-0 rounded p-1 text-dim opacity-0 transition-opacity hover:bg-hover hover:text-text focus:opacity-100 group-hover:opacity-100"
+        className="-mr-1 opacity-0 focus:opacity-100 group-hover:opacity-100"
       >
         <MoreVertical size={15} />
-      </button>
+      </IconButton>
     </div>
   );
 }
@@ -669,7 +679,10 @@ export function ModsPage() {
   return (
     <div className="flex h-full">
       <section className="flex min-w-0 flex-1 flex-col">
-        <div className="flex flex-wrap items-center gap-2 px-5 pb-3 pt-4">
+        <div className="px-5 pt-4">
+          <PageHeader title={t("shell.nav.mods")} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
           <Button variant="primary" icon={<FilePlus2 size={16} />} onClick={addFiles}>
             {t("mods.action.add")}
           </Button>
@@ -710,32 +723,25 @@ export function ModsPage() {
           >
             {selecting ? t("common.action.done") : t("common.action.select")}
           </Button>
-          <div className="relative ml-auto w-64">
-            <Search size={15} className="pointer-events-none absolute left-3 top-2.5 text-dim" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("mods.search.placeholder")}
-              aria-label={t("mods.search.placeholder")}
-              className="h-9 w-full rounded-md border border-line-strong bg-bg pl-9 pr-3 text-sm placeholder:text-dim focus:border-accent focus:outline-none"
-            />
-          </div>
+          <Input
+            className="ml-auto w-64"
+            size="md"
+            leadingIcon={<Search size={15} />}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("mods.search.placeholder")}
+            aria-label={t("mods.search.placeholder")}
+          />
         </div>
 
         <div className="flex items-center gap-1 px-5 pb-3">
           {filters
             .filter((f) => f.id !== "updates" || state.nexusEnabled)
             .map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setFilter(f.id)}
-                className={`h-7 rounded-full px-3 text-xs transition-colors ${
-                  filter === f.id ? "bg-accent text-accent-ink font-semibold" : "text-muted hover:bg-hover hover:text-text"
-                }`}
-              >
+              <PillFilter key={f.id} active={filter === f.id} onClick={() => setFilter(f.id)}>
                 {t(f.label)}
                 {f.id === "updates" && updates > 0 && <span className="ml-1 font-mono">{updates}</span>}
-              </button>
+              </PillFilter>
             ))}
           <span className="ml-auto text-xs text-dim">
             {t("mods.summary.active", { n: active, total: mods.length })}
@@ -744,7 +750,7 @@ export function ModsPage() {
         </div>
 
         {selecting && (
-          <div className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs">
+          <Panel className="mx-5 mb-3 flex flex-wrap items-center gap-2 px-3! py-2! text-xs">
             <span className="font-medium">{t("mods.selection.count", { n: checked.size })}</span>
             <Button size="sm" variant="ghost" onClick={selectAllVisible}>
               {t("mods.selection.selectAll")}
@@ -766,7 +772,7 @@ export function ModsPage() {
                 {t("common.action.done")}
               </Button>
             </div>
-          </div>
+          </Panel>
         )}
 
         {state.asiPlugins > 0 && !state.asiLoader && (
@@ -901,6 +907,7 @@ export function ModsPage() {
         <Menu
           x={menu.x}
           y={menu.y}
+          size="sm"
           heading={menu.ids.length > 1 ? tp("mods.menu.selected", menu.ids.length) : menu.mod.name}
           items={menuItems(menu)}
           onClose={() => setMenu(null)}
@@ -925,7 +932,7 @@ export function Banner({
     danger: "border-danger/30 bg-danger-soft",
   }[tone];
   return (
-    <div className={`mx-5 mb-3 flex items-center gap-3 rounded-md border px-3.5 py-2.5 text-[13px] leading-snug ${cls}`}>
+    <div className={`mx-5 mb-3 flex items-center gap-3 rounded-md border px-3.5 py-2.5 text-sm leading-snug ${cls}`}>
       <AlertTriangle size={16} className={tone === "info" ? "text-info" : tone === "danger" ? "text-danger" : "text-accent"} />
       <p className="flex-1">{children}</p>
       {action}
