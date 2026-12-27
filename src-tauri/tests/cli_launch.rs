@@ -940,6 +940,28 @@ fn vfs_run_recovery_waits_for_a_live_child_after_parent_death() {
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 
+#[test]
+fn vfs_finish_clears_a_stale_lock_without_a_run_file() {
+    let fixture = launch_fixture("gog");
+    let lock = fixture.data.join("staging/lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, b"stale").unwrap();
+    assert!(lock.is_file(), "fixture must start with a stale lock");
+
+    let output = run_fixture(&fixture, &["vfs", "finish"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "vfs finish must clear a stale lock\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !lock.exists(),
+        "vfs finish must remove the stale staging lock: {stdout}{stderr}"
+    );
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
 fn open_pty_pair() -> (std::fs::File, std::fs::File) {
     use std::os::unix::io::FromRawFd;
     unsafe {

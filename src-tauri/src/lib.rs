@@ -4220,9 +4220,11 @@ pub fn run_cli() -> Result<()> {
                 }
                 "finish" => {
                     let _operation = staging.lock_operation()?;
-                    let had_run = staging.status()?.running;
-                    if had_run {
+                    let status = staging.status()?;
+                    if status.running || status.stale_lock {
                         staging.recover_pending_locked()?;
+                    }
+                    if status.running {
                         clear_deployment(&mut core)?;
                     }
                     let report = vfs::session::finish(&core.paths.data, &core.paths.overwrite)?;
