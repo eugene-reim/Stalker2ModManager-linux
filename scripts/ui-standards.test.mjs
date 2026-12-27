@@ -1,0 +1,291 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+// Shared primitive owners are allowed to contain the raw controls and exact
+// scale classes that implement the standardized primitives.
+const PRIMITIVE_OWNERS = new Set([
+  "src/components/ui.tsx",
+  "src/components/Select.tsx",
+  "src/components/Menu.tsx",
+]);
+
+// Files migrated in later packages stay grandfathered until their task removes
+// them from this set.
+export const GRANDFATHERED = new Set([
+  "src/components/Shell.tsx",
+  "src/pages/ModsPage.tsx",
+  "src/pages/ModDetail.tsx",
+  "src/components/ModFileTree.tsx",
+  "src/pages/SettingsPage.tsx",
+  "src/pages/OptionsDialog.tsx",
+  "src/pages/AutosortDialog.tsx",
+  "src/pages/KeybindsPage.tsx",
+  "src/pages/SetupScreen.tsx",
+  "src/components/About.tsx",
+  "src/pages/TweaksPage.tsx",
+  "src/components/MangoHudPanel.tsx",
+  "src/pages/McmPage.tsx",
+  "src/pages/DownloadsPage.tsx",
+  "src/pages/ConflictsPage.tsx",
+  "src/pages/OverwritePage.tsx",
+  "src/pages/ToolsPage.tsx",
+  "src/components/KeyCapture.tsx",
+]);
+
+// Documented exceptions that remain after their file leaves GRANDFATHERED.
+export const ALLOWED_EXCEPTIONS = [
+  {
+    file: "src/components/ModFileTree.tsx",
+    pattern: /<button\b/,
+    reason: "tree-row expand buttons keep custom indentation and row click handling",
+  },
+  {
+    file: "src/components/Shell.tsx",
+    pattern: /font-display text-2xl|shell\.app\.name/,
+    reason: "Shell brand wordmark and app name keep their existing brand typography",
+  },
+  {
+    file: "src/pages/TweaksPage.tsx",
+    pattern: /<input\b[\s\S]*?\btype="range"/,
+    reason: "range sliders cannot use the text Input primitive",
+  },
+];
+
+const RAW_CONTROL_PATTERN = /<(input|textarea|select|button)\b/g;
+const OFF_SCALE_TEXT_PATTERNS = [
+  "text-[10.5px]",
+  "text-[11px]",
+  "text-[11.5px]",
+  "text-[12px]",
+  "text-[13px]",
+  "text-[14px]",
+  "text-[15px]",
+  "text-[22px]",
+  "font-display text-2xl",
+  "text-4xl",
+];
+
+function extractTag(content, start) {
+  let quote = null;
+  let braces = 0;
+  for (let index = start; index < content.length; index++) {
+    const char = content[index];
+    if (quote) {
+      if (char === "\\") {
+        index++;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") {
+      braces++;
+      continue;
+    }
+    if (char === "}") {
+      if (braces > 0) braces--;
+      continue;
+    }
+    if (char === ">" && braces === 0) return content.slice(start, index + 1);
+  }
+  return content.slice(start);
+}
+
+function lineStarts(content) {
+  const starts = [0];
+  for (let index = 0; index < content.length; index++) {
+    if (content[index] === "\n") starts.push(index + 1);
+  }
+  return starts;
+}
+
+function lineNumberAt(starts, index) {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (starts[middle] <= index) low = middle + 1;
+    else high = middle - 1;
+  }
+  return high + 1;
+}
+
+function scanSource(file, content) {
+  const violations = [];
+  const starts = lineStarts(content);
+  const rawControl = new RegExp(RAW_CONTROL_PATTERN.source, "g");
+  let match;
+  while ((match = rawControl.exec(content))) {
+    const tag = extractTag(content, match.index);
+    violations.push({
+      file,
+      line: lineNumberAt(starts, match.index),
+      rule: "raw-control",
+      match: `<${match[1]}`,
+      context: tag,
+    });
+  }
+  const lines = content.split("\n");
+  lines.forEach((line, index) => {
+    const lineNumber = index + 1;
+    for (const pattern of OFF_SCALE_TEXT_PATTERNS) {
+      if (line.includes(pattern)) {
+        violations.push({ file, line: lineNumber, rule: "off-scale-text", match: pattern, context: line });
+      }
+    }
+    if (line.includes("rounded-lg border") && line.includes("bg-panel")) {
+      violations.push({ file, line: lineNumber, rule: "duplicated-panel", match: "rounded-lg border + bg-panel", context: line });
+    }
+  });
+  return violations;
+}
+
+export function findViolations(contentByFile, options = {}) {
+  const grandfathered = options.grandfathered ?? GRANDFATHERED;
+  const exceptions = options.exceptions ?? ALLOWED_EXCEPTIONS;
+  const violations = [];
+  for (const [file, content] of contentByFile) {
+    if (PRIMITIVE_OWNERS.has(file) || grandfathered.has(file)) continue;
+    for (const violation of scanSource(file, String(content))) {
+      const exempt = exceptions.some(
+        (exception) => exception.file === file && exception.pattern.test(violation.context),
+      );
+      if (exempt) continue;
+      violations.push({
+        file: violation.file,
+        line: violation.line,
+        rule: violation.rule,
+        match: violation.match,
+      });
+    }
+  }
+  return violations;
+}
+
+function exportedBlock(source, name) {
+  const marker = `export function ${name}`;
+  const start = source.indexOf(marker);
+  assert.ok(start !== -1, `ui.tsx must export ${name}`);
+  const rest = source.slice(start + 1);
+  const next = rest.search(/\nexport (function|const|interface|type) /);
+  return next === -1 ? source.slice(start) : source.slice(start, start + 1 + next);
+}
+
+test("shared primitives export the standardized component set", () => {
+  const source = readFileSync("src/components/ui.tsx", "utf8");
+  const names = [
+    "PageHeader",
+    "SubsectionTitle",
+    "Panel",
+    "CardButton",
+    "TextButton",
+    "Tabs",
+    "PillFilter",
+    "Textarea",
+    "NavItem",
+    "Radio",
+    "Overlay",
+  ];
+  for (const name of names) {
+    assert.match(source, new RegExp(`export function ${name}\\b`), `ui.tsx must export ${name}`);
+  }
+});
+
+test("control primitives use only sm/md canonical sizes", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+
+  const iconButton = exportedBlock(ui, "IconButton");
+  assert.match(iconButton, /h-7 w-7/);
+  assert.match(iconButton, /h-9 w-9/);
+
+  const input = exportedBlock(ui, "Input");
+  assert.match(input, /h-7/);
+  assert.match(input, /h-9/);
+  assert.match(input, /text-xs/);
+  assert.match(input, /text-sm/);
+  assert.doesNotMatch(input, /text-\[/);
+
+  const field = exportedBlock(ui, "Field");
+  assert.match(field, /text-sm/);
+  assert.doesNotMatch(field, /text-\[13px\]/);
+
+  const empty = exportedBlock(ui, "Empty");
+  assert.match(empty, /text-xl/);
+  assert.doesNotMatch(empty, /text-2xl/);
+
+  const select = readFileSync("src/components/Select.tsx", "utf8");
+  assert.match(select, /sm:\s*"[^"]*h-7[^"]*text-xs[^"]*"/);
+
+  const menu = readFileSync("src/components/Menu.tsx", "utf8");
+  assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
+  assert.match(menu, /size = "md"/);
+  assert.match(menu, /h-7/);
+  assert.match(menu, /h-8/);
+  assert.doesNotMatch(menu, /text-\[/);
+});
+
+test("keyboard and overlay contracts preserved", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+
+  const tabs = exportedBlock(ui, "Tabs");
+  assert.match(tabs, /role="tablist"/);
+  assert.match(tabs, /role="tab"/);
+
+  const modal = exportedBlock(ui, "Modal");
+  assert.match(modal, /keydown/);
+  assert.match(modal, /Escape/);
+  assert.match(modal, /<Overlay z=\{40\}/);
+
+  const overlay = exportedBlock(ui, "Overlay");
+  assert.match(overlay, /"z-40"/);
+  assert.match(overlay, /"z-50"/);
+
+  const css = readFileSync("src/styles.css", "utf8");
+  assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+});
+
+test("source guard flags raw controls and off-scale sizes outside primitives", () => {
+  const offending = [
+    '    <input value={name} onChange={(e) => setName(e.target.value)} />',
+    "    <textarea value={notes} />",
+    "    <select value={kind} />",
+    "    <button onClick={() => save()}>Save</button>",
+    '    <div className="text-[13px] font-display text-2xl text-4xl">Heading</div>',
+    '    <div className="rounded-lg border border-line bg-panel p-4">Panel</div>',
+  ].join("\n");
+  const violations = findViolations(new Map([["src/pages/Example.tsx", offending]]));
+  assert.equal(violations.filter((v) => v.rule === "raw-control").length, 4);
+  assert.equal(violations.filter((v) => v.rule === "off-scale-text").length, 3);
+  assert.equal(violations.filter((v) => v.rule === "duplicated-panel").length, 1);
+
+  const skipped = new Map([
+    [
+      "src/components/ui.tsx",
+      '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
+    ],
+    ["src/pages/ModsPage.tsx", '<button className="text-[13px]">x</button>'],
+    ["src/components/ModFileTree.tsx", '<button className="flex w-full">row</button>'],
+    [
+      "src/pages/TweaksPage.tsx",
+      '<input\n type="range"\n value={value}\n onChange={(e) => set(e.target.value)}\n />',
+    ],
+    [
+      "src/components/Shell.tsx",
+      '<div className="font-display text-2xl font-bold">S2MM</div>\n<div className="label-caps text-[10.5px]">{t("shell.app.name")}</div>',
+    ],
+  ]);
+  assert.deepEqual(findViolations(skipped), []);
+
+  const files = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
+    .split("\n")
+    .filter((file) => file.endsWith(".tsx"));
+  const contentByFile = new Map(files.map((file) => [file, readFileSync(file, "utf8")]));
+  const real = findViolations(contentByFile);
+  assert.deepEqual(real, [], `UI standard violations: ${JSON.stringify(real)}`);
+});

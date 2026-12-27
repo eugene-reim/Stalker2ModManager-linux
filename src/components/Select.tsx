@@ -41,7 +41,7 @@ export function Select({
   const [open, setOpen] = useState(false);
   const current = options.find((option) => option.value === value);
   const sizes = {
-    sm: "h-7 rounded-md pl-2 pr-1.5 text-[11px]",
+    sm: "h-7 rounded-md pl-2 pr-1.5 text-xs",
     md: "h-9 rounded-md pl-2.5 pr-2 text-sm",
   } as const;
 
@@ -86,6 +86,7 @@ export function Select({
           y={rect.bottom + 4}
           align={align}
           role="listbox"
+          size={size}
           minWidth={rect.width}
           items={items}
           ignore={trigger.current}

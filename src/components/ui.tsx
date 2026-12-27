@@ -1,4 +1,11 @@
-import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import {
+  useEffect,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type TextareaHTMLAttributes,
+} from "react";
 import { Check, Minus, X } from "lucide-react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { locale, t, type MessageKey } from "../i18n";
@@ -41,12 +48,19 @@ export function Button({
   );
 }
 
-export function IconButton({ label, children, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+export function IconButton({
+  label,
+  size = "sm",
+  children,
+  className = "",
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md" }) {
+  const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
   return (
     <button
       aria-label={label}
       title={label}
-      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
+      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
       {...rest}
     >
       {children}
@@ -142,11 +156,47 @@ export function Badge({ tone = "neutral", children, title }: { tone?: Tone; chil
   );
 }
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  const { className = "", ...rest } = props;
-  return (
+export function Input({
+  size = "md",
+  leadingIcon,
+  className = "",
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: "sm" | "md"; leadingIcon?: ReactNode }) {
+  const sizes = {
+    sm: { height: "h-7", padding: "px-2", iconPadding: "pl-7 pr-2", text: "text-xs", icon: "left-2" },
+    md: { height: "h-9", padding: "px-3", iconPadding: "pl-9 pr-3", text: "text-sm", icon: "left-3" },
+  } as const;
+  const current = sizes[size];
+  const input = (
     <input
-      className={`h-9 w-full rounded-md border border-line-strong bg-bg px-3 text-sm text-text placeholder:text-dim focus:border-accent focus:outline-none ${className}`}
+      className={`${current.height} w-full rounded-md border border-line-strong bg-bg ${
+        leadingIcon ? current.iconPadding : current.padding
+      } ${current.text} text-text placeholder:text-dim focus:border-accent focus:outline-none ${className}`}
+      {...rest}
+    />
+  );
+  if (!leadingIcon) return input;
+  return (
+    <div className="relative">
+      <span
+        className={`pointer-events-none absolute ${current.icon} top-1/2 -translate-y-1/2 text-dim [&_svg]:h-3.5 [&_svg]:w-3.5`}
+      >
+        {leadingIcon}
+      </span>
+      {input}
+    </div>
+  );
+}
+
+export function Textarea({
+  size = "md",
+  className = "",
+  ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { size?: "sm" | "md" }) {
+  const sz = size === "sm" ? "px-2 py-1.5 text-xs" : "px-3 py-2 text-sm";
+  return (
+    <textarea
+      className={`w-full rounded-md border border-line-strong bg-bg text-text placeholder:text-dim focus:border-accent focus:outline-none ${sz} ${className}`}
       {...rest}
     />
   );
@@ -155,7 +205,7 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[13px] font-medium text-text">{label}</span>
+      <span className="mb-1.5 block text-sm font-medium text-text">{label}</span>
       {children}
       {hint && <span className="mt-1.5 block text-xs leading-relaxed text-muted">{hint}</span>}
     </label>
@@ -167,6 +217,204 @@ export function SectionTitle({ children, right }: { children: ReactNode; right?:
     <div className="mb-3 flex items-center justify-between gap-3">
       <h2 className="label-caps text-[15px] text-muted">{children}</h2>
       {right}
+    </div>
+  );
+}
+
+export function SubsectionTitle({
+  children,
+  right,
+  className = "",
+}: {
+  children: ReactNode;
+  right?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`mb-2 flex items-center justify-between gap-3 ${className}`}>
+      <h3 className="label-caps text-xs text-dim">{children}</h3>
+      {right}
+    </div>
+  );
+}
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+  leading,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  leading?: ReactNode;
+}) {
+  return (
+    <header className="mb-5 flex items-start justify-between gap-4">
+      {leading}
+      <div className="min-w-0 flex-1">
+        <h1 className="font-display text-3xl font-semibold tracking-wide text-text">{title}</h1>
+        {description && <p className="mt-1 text-sm text-muted">{description}</p>}
+      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </header>
+  );
+}
+
+export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <div className={`rounded-lg border border-line bg-panel p-4 ${className}`}>{children}</div>;
+}
+
+export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      className={`rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function TextButton({
+  size = "md",
+  className = "",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { size?: "sm" | "md" }) {
+  return (
+    <button
+      type="button"
+      className={`text-accent hover:underline disabled:opacity-40 disabled:no-underline ${
+        size === "sm" ? "text-xs" : "text-sm"
+      } ${className}`}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Tabs({
+  tabs,
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  tabs: { key: string; label: ReactNode }[];
+  value: string;
+  onChange: (key: string) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <div role="tablist" aria-label={ariaLabel} className="flex items-center gap-1 border-b border-line">
+      {tabs.map((tab) => (
+        <button
+          key={tab.key}
+          type="button"
+          role="tab"
+          aria-selected={value === tab.key}
+          onClick={() => onChange(tab.key)}
+          className={`border-b-2 px-2.5 pb-2.5 pt-1 text-sm transition-colors ${
+            value === tab.key ? "border-accent text-text" : "border-transparent text-muted hover:text-text"
+          }`}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function PillFilter({
+  active = false,
+  className = "",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors ${
+        active ? "bg-accent text-accent-ink font-semibold" : "text-muted hover:bg-hover hover:text-text"
+      } ${className}`}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function NavItem({
+  active = false,
+  icon,
+  trailing,
+  className = "",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean; icon?: ReactNode; trailing?: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-current={active ? "page" : undefined}
+      className={`relative flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm transition-colors ${
+        active ? "bg-raised text-text" : "text-muted hover:bg-hover/60 hover:text-text"
+      } ${className}`}
+      {...rest}
+    >
+      {active && <span className="absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent" />}
+      {icon && <span className={active ? "text-accent" : undefined}>{icon}</span>}
+      <span className="flex-1">{children}</span>
+      {trailing}
+    </button>
+  );
+}
+
+export function Radio({
+  checked,
+  onChange,
+  disabled,
+  label,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  label?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={typeof label === "string" ? label : undefined}
+      title={typeof label === "string" ? label : undefined}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(!checked);
+      }}
+      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors disabled:opacity-40 ${
+        checked
+          ? "border-accent/70 bg-accent-soft text-accent"
+          : "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40"
+      }`}
+    >
+      {checked && <span className="h-2 w-2 rounded-full bg-current" />}
+    </button>
+  );
+}
+
+export function Overlay({
+  z = 50,
+  className = "",
+  children,
+  ...rest
+}: HTMLAttributes<HTMLDivElement> & { z?: 40 | 50 }) {
+  const zClass = z === 40 ? "z-40" : "z-50";
+  return (
+    <div className={`fixed inset-0 flex items-center justify-center bg-black/60 ${zClass} ${className}`} {...rest}>
+      {children}
     </div>
   );
 }
@@ -190,7 +438,7 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6" onMouseDown={onClose}>
+    <Overlay z={40} className="p-6" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -206,7 +454,7 @@ export function Modal({
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -232,7 +480,7 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   return (
     <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
       <div className="mb-4 text-dim">{icon}</div>
-      <h3 className="font-display text-2xl font-semibold tracking-wide text-text">{title}</h3>
+      <h3 className="font-display text-xl font-semibold tracking-wide text-text">{title}</h3>
       {children && <div className="mt-2 max-w-md text-sm leading-relaxed text-muted">{children}</div>}
     </div>
   );
