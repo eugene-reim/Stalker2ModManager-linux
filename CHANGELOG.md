@@ -6,6 +6,10 @@ All notable changes to the Linux build of S2MM.
 
 ### Added
 
+- MangoHud overlay toggle and configurable overlay settings (presets, grouped
+  metrics, appearance, optional FPS limit and extra lines) with its own
+  `<data>/mangohud.conf` config file, without touching the system MangoHud
+  config.
 - MO2-style virtual filesystem for overlay runs (Settings → Launch, Linux).
   A small `LD_PRELOAD` shim intercepts the game's libc file calls and resolves
   paths below the game folder as Overwrite > merged mod layer > real folder.
