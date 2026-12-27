@@ -188,27 +188,45 @@ fn matching_prefix(target: &str, rel: &str, allow_equal: bool) -> Option<String>
     Some(target_parts[..rel_parts.len()].join("/"))
 }
 
+fn whiteouted_under(marker_root: &Path, rel: &str) -> bool {
+    let mut current = marker_root.to_path_buf();
+    for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
+        current.push(segment);
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
 fn resolve_virtual_file(
     plan: &Plan,
     overwrite: &Path,
     game: &GameInfo,
     rel: &str,
 ) -> Option<String> {
+    let markers = overwrite.join(".s2mm-whiteout");
+    if whiteouted_under(&markers, rel) {
+        return None;
+    }
     for file in &plan.files {
         if let Some(target) = sanitize_target(&file.target) {
-            if target.eq_ignore_ascii_case(rel) {
+            if target.eq_ignore_ascii_case(rel) && !whiteouted_under(&markers, &target) {
                 return Some(target);
             }
         }
     }
     if let Some(actual) = find_existing_rel(overwrite, rel) {
-        if overwrite.join(&actual).is_file() {
+        if !whiteouted_under(&markers, &actual) && overwrite.join(&actual).is_file() {
             return Some(actual);
         }
     }
     let root = game.root();
     if let Some(actual) = find_existing_rel(&root, rel) {
-        if root.join(&actual).is_file() {
+        if !whiteouted_under(&markers, &actual) && root.join(&actual).is_file() {
             return Some(actual);
         }
     }
@@ -221,28 +239,36 @@ fn resolve_virtual_dir(
     game: &GameInfo,
     rel: &str,
 ) -> Option<String> {
+    let markers = overwrite.join(".s2mm-whiteout");
+    if whiteouted_under(&markers, rel) {
+        return None;
+    }
     for dir in &plan.dirs {
         if let Some(target) = sanitize_target(&dir.target) {
             if let Some(prefix) = matching_prefix(&target, rel, true) {
-                return Some(prefix);
+                if !whiteouted_under(&markers, &prefix) {
+                    return Some(prefix);
+                }
             }
         }
     }
     for file in &plan.files {
         if let Some(target) = sanitize_target(&file.target) {
             if let Some(prefix) = matching_prefix(&target, rel, false) {
-                return Some(prefix);
+                if !whiteouted_under(&markers, &prefix) {
+                    return Some(prefix);
+                }
             }
         }
     }
     if let Some(actual) = find_existing_rel(overwrite, rel) {
-        if overwrite.join(&actual).is_dir() {
+        if !whiteouted_under(&markers, &actual) && overwrite.join(&actual).is_dir() {
             return Some(actual);
         }
     }
     let root = game.root();
     if let Some(actual) = find_existing_rel(&root, rel) {
-        if root.join(&actual).is_dir() {
+        if !whiteouted_under(&markers, &actual) && root.join(&actual).is_dir() {
             return Some(actual);
         }
     }
@@ -309,20 +335,27 @@ fn resolve_program(tool: &Tool, game: &GameInfo, plan: &Plan, overwrite: &Path) 
     }
     let expanded = expand_path(raw);
     if expanded.is_absolute() {
-        if expanded.is_file() {
-            if !is_supported(&expanded) {
-                return Err(unsupported_extension());
-            }
-            return Ok(expanded);
-        }
         if let Some(rel) = game_relative_absolute(&expanded, game) {
             let rel = relative_game_path(&rel)?;
             if !is_supported(Path::new(&rel)) {
                 return Err(unsupported_extension());
             }
+            if whiteouted_under(&overwrite.join(".s2mm-whiteout"), &rel) {
+                return Err(program_not_found(expanded.display()));
+            }
+            if expanded.is_file() {
+                return Ok(expanded);
+            }
             if let Some(actual) = resolve_virtual_file(plan, overwrite, game, &rel) {
                 return Ok(crate::util::join_rel(&game.root(), &actual));
             }
+            return Err(program_not_found(expanded.display()));
+        }
+        if expanded.is_file() {
+            if !is_supported(&expanded) {
+                return Err(unsupported_extension());
+            }
+            return Ok(expanded);
         }
         return Err(program_not_found(expanded.display()));
     }
@@ -352,14 +385,21 @@ fn resolve_work_dir(
     };
     let expanded = expand_path(raw);
     if expanded.is_absolute() {
-        if expanded.is_dir() {
-            return Ok(Some(expanded));
-        }
         if let Some(rel) = game_relative_absolute(&expanded, game) {
             let rel = relative_game_path(&rel)?;
+            if whiteouted_under(&overwrite.join(".s2mm-whiteout"), &rel) {
+                return Err(working_dir_not_found(expanded.display()));
+            }
+            if expanded.is_dir() {
+                return Ok(Some(expanded));
+            }
             if let Some(actual) = resolve_virtual_dir(plan, overwrite, game, &rel) {
                 return Ok(Some(crate::util::join_rel(&game.root(), &actual)));
             }
+            return Err(working_dir_not_found(expanded.display()));
+        }
+        if expanded.is_dir() {
+            return Ok(Some(expanded));
         }
         return Err(working_dir_not_found(expanded.display()));
     }
@@ -395,7 +435,6 @@ pub fn command(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn command_with_umu(
     tool: &Tool,
     game: &GameInfo,
@@ -899,6 +938,123 @@ mod tests {
             .get_program(),
             "sh"
         );
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_rejects_whiteouted_virtual_program_and_work_dir() {
+        let f = fixture("whiteout");
+        let whiteout = f.overwrite.join(".s2mm-whiteout");
+        let mark = |rel: &str| {
+            let marker = whiteout.join(rel);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(marker, b"").unwrap();
+        };
+
+        let real_dir = f.game_root.join("Stalker2/Real Tools");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let real_program = real_dir.join("real.sh");
+        std::fs::write(&real_program, "#!/bin/sh\nexit 0\n").unwrap();
+        mark("Stalker2/Real Tools/real.sh");
+
+        let hidden_dir = f.game_root.join("Stalker2/Hidden Tool");
+        std::fs::create_dir_all(&hidden_dir).unwrap();
+        std::fs::write(hidden_dir.join("run.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+        mark("Stalker2/Hidden Tool");
+
+        let plan_target = "Stalker2/Tools/plan.sh";
+        let plan_source = f.base.join("mods/plan/plan.sh");
+        std::fs::create_dir_all(plan_source.parent().unwrap()).unwrap();
+        std::fs::write(&plan_source, "#!/bin/sh\nexit 0\n").unwrap();
+        mark(plan_target);
+        let plan = plan_file(plan_target, &plan_source);
+
+        let overlay_target = "Stalker2/Tools/overlay.sh";
+        let overlay_path = f.overwrite.join(overlay_target);
+        std::fs::create_dir_all(overlay_path.parent().unwrap()).unwrap();
+        std::fs::write(&overlay_path, "#!/bin/sh\nexit 0\n").unwrap();
+        mark(overlay_target);
+
+        let tool = |path: &str, work_dir: Option<&str>| Tool {
+            id: "whiteout".into(),
+            name: "Whiteout".into(),
+            path: path.into(),
+            args: String::new(),
+            work_dir: work_dir.map(str::to_string),
+        };
+
+        for (label, configured) in [
+            ("relative", "Stalker2/Real Tools/real.sh".to_string()),
+            ("absolute", real_program.to_string_lossy().into_owned()),
+        ] {
+            let error = command(
+                &tool(&configured, None),
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &Plan::default(),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} whiteouted program must be rejected"));
+            assert!(
+                error.to_string().contains("Program file not found"),
+                "{label} whiteouted program error: {error:#}"
+            );
+        }
+
+        let error = command(
+            &tool("Stalker2/Hidden Tool/run.sh", Some("Stalker2/Hidden Tool")),
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .err()
+        .expect("ancestor whiteout must reject a program inside the hidden directory");
+        assert!(
+            error.to_string().contains("Program file not found"),
+            "ancestor whiteout program error: {error:#}"
+        );
+
+        let plain = f.base.join("run.sh");
+        std::fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
+        let error = command(
+            &tool(&plain.to_string_lossy(), Some("Stalker2/Hidden Tool")),
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &Plan::default(),
+        )
+        .err()
+        .expect("whiteouted working directory must be rejected");
+        assert!(
+            error.to_string().contains("Working directory not found"),
+            "whiteouted working directory error: {error:#}"
+        );
+
+        for (label, configured) in [
+            ("plan", "Stalker2/Tools/plan.sh".to_string()),
+            ("overwrite", "Stalker2/Tools/overlay.sh".to_string()),
+        ] {
+            let error = command(
+                &tool(&configured, None),
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &plan,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} whiteouted program must be rejected"));
+            assert!(
+                error.to_string().contains("Program file not found"),
+                "{label} whiteouted program error: {error:#}"
+            );
+        }
+
         std::fs::remove_dir_all(&f.base).unwrap();
     }
 

@@ -918,6 +918,34 @@ fn spawn_tool_session(
     result
 }
 
+fn finish_failed_vfs_run(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let cleanup = staging
+        .finish_run_locked(&game.root())
+        .and_then(|_| clear_deployment(c));
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup_error) => {
+            error.context(format!("VFS cleanup also failed: {cleanup_error:#}"))
+        }
+    }
+}
+
+fn open_tool_watched_lock(
+    c: &mut Core,
+    game: &GameInfo,
+    staging: &staging::state::Staging,
+) -> Result<std::fs::File> {
+    match std::fs::File::open(&staging.paths.lock) {
+        Ok(watched) => Ok(watched),
+        Err(error) => Err(finish_failed_vfs_run(c, game, staging, error.into())),
+    }
+}
+
 #[tauri::command]
 async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<StateView> {
     let app_core = core.inner().clone();
@@ -951,7 +979,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
         }
         let result = (|| -> Result<StateView> {
             begin_tool_vfs_run(c, &game, &staging, &tool)?;
-            let watched = std::fs::File::open(&staging.paths.lock)?;
+            let watched = open_tool_watched_lock(c, &game, &staging)?;
             let child = spawn_tool_session(c, &game, &staging, command, &tool)?;
             drop(operation);
             let state = c.state_view();
@@ -3438,12 +3466,15 @@ static VFS_RUN_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
 static VFS_RUN_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn forward_vfs_run_signal(signal: libc::c_int) {
-    VFS_RUN_SIGNAL.store(signal, Ordering::SeqCst);
-    let pgid = VFS_RUN_CHILD_PGID.load(Ordering::SeqCst);
-    if pgid > 0 {
-        unsafe {
+    unsafe {
+        let errno = libc::__errno_location();
+        let saved = *errno;
+        VFS_RUN_SIGNAL.store(signal, Ordering::SeqCst);
+        let pgid = VFS_RUN_CHILD_PGID.load(Ordering::SeqCst);
+        if pgid > 0 {
             libc::kill(-pgid, signal);
         }
+        *errno = saved;
     }
 }
 
@@ -3487,6 +3518,139 @@ impl Drop for VfsRunSignalGuard {
     }
 }
 
+struct VfsRunGate {
+    read_fd: libc::c_int,
+    write_fd: libc::c_int,
+}
+
+impl VfsRunGate {
+    fn new() -> Result<Self> {
+        let mut fds = [-1; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("create VFS run gate pipe");
+        }
+        Ok(Self { read_fd: fds[0], write_fd: fds[1] })
+    }
+
+    fn child_read_fd(&self) -> libc::c_int {
+        self.read_fd
+    }
+
+    fn close_read_end(&mut self) {
+        if self.read_fd >= 0 {
+            unsafe {
+                libc::close(self.read_fd);
+            }
+            self.read_fd = -1;
+        }
+    }
+
+    fn release(&mut self) {
+        self.close_read_end();
+        if self.write_fd >= 0 {
+            let fd = self.write_fd;
+            self.write_fd = -1;
+            let go = b"g\n";
+            unsafe {
+                let _ = libc::write(fd, go.as_ptr() as *const libc::c_void, go.len());
+                libc::close(fd);
+            }
+        }
+    }
+}
+
+impl Drop for VfsRunGate {
+    fn drop(&mut self) {
+        self.close_read_end();
+        if self.write_fd >= 0 {
+            unsafe {
+                libc::close(self.write_fd);
+            }
+        }
+    }
+}
+
+fn bind_vfs_run_wrapper_command(
+    spec: &launcher::LaunchSpec,
+    gate: &VfsRunGate,
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let read_fd = gate.child_read_fd();
+    let script = format!("IFS= read -r _ <&{read_fd} || exit 125\nexec \"$@\" {read_fd}<&-");
+    let mut command = util::external_command("/bin/sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .args(&spec.argv)
+        .current_dir(&spec.cwd)
+        .envs(&spec.env)
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .process_group(0);
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(read_fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+struct VfsRunTerminalGuard {
+    fd: libc::c_int,
+    original_pgrp: libc::pid_t,
+}
+
+fn with_sigttou_blocked<T>(f: impl FnOnce() -> T) -> T {
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        libc::sigaddset(&mut blocked, libc::SIGTTOU);
+        libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous);
+        let result = f();
+        libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        result
+    }
+}
+
+impl VfsRunTerminalGuard {
+    fn hand_off(child_pgid: libc::pid_t) -> Result<Option<Self>> {
+        let fd = libc::STDIN_FILENO;
+        unsafe {
+            if libc::isatty(fd) != 1 {
+                return Ok(None);
+            }
+            let terminal_session = libc::tcgetsid(fd);
+            if terminal_session < 0 || terminal_session != libc::getsid(0) {
+                return Ok(None);
+            }
+            let original_pgrp = libc::tcgetpgrp(fd);
+            if original_pgrp < 0 {
+                return Ok(None);
+            }
+            let handed = with_sigttou_blocked(|| libc::tcsetpgrp(fd, child_pgid));
+            if handed != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("hand the terminal to the VFS run process");
+            }
+            Ok(Some(Self { fd, original_pgrp }))
+        }
+    }
+}
+
+impl Drop for VfsRunTerminalGuard {
+    fn drop(&mut self) {
+        with_sigttou_blocked(|| unsafe {
+            libc::tcsetpgrp(self.fd, self.original_pgrp);
+        });
+    }
+}
+
 fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec) -> Result<()> {
     let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
     let operation = staging.lock_operation()?;
@@ -3496,31 +3660,24 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
     begin_vfs_run(core, game, &staging)?;
     let watched = match std::fs::File::open(&staging.paths.lock) {
         Ok(file) => file,
-        Err(error) => {
-            return match staging.finish_run_locked(&game.root()) {
-                Ok(_) => Err(error.into()),
-                Err(cleanup_error) => Err(anyhow::Error::new(error)
-                    .context(format!("VFS cleanup also failed: {cleanup_error:#}"))),
-            };
-        }
+        Err(error) => return Err(finish_failed_vfs_run(core, game, &staging, error.into())),
     };
     let execution = (|| -> Result<ExitStatus> {
-        let mut command = spec.command();
-        command
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit());
+        staging
+            .record_session(
+                staging::state::RunKind::Tool,
+                None,
+                Some("s2mm vfs run".into()),
+                None,
+            )
+            .context("record the VFS run state")?;
+        let mut gate = VfsRunGate::new()?;
+        let mut command = bind_vfs_run_wrapper_command(spec, &gate);
         let mut child = command
             .spawn()
             .with_context(|| format!("Could not start {}", spec.argv[0]))?;
+        gate.close_read_end();
         let pgid = child.id() as i32;
-        VFS_RUN_CHILD_PGID.store(pgid, Ordering::SeqCst);
-        let pending = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
-        if pending > 0 {
-            unsafe {
-                libc::kill(-pgid, pending);
-            }
-        }
         if let Err(error) = staging.record_session(
             staging::state::RunKind::Tool,
             None,
@@ -3531,23 +3688,40 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
                 libc::kill(-pgid, libc::SIGKILL);
             }
             let _ = child.wait();
-            VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
             return Err(error.context("record the VFS run process"));
         }
-        match child.wait() {
-            Ok(status) => {
-                VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
-                Ok(status)
+        VFS_RUN_CHILD_PGID.store(pgid, Ordering::SeqCst);
+        let pending = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+        if pending > 0 {
+            unsafe {
+                libc::kill(-pgid, pending);
             }
+        }
+        let terminal = match VfsRunTerminalGuard::hand_off(pgid) {
+            Ok(guard) => guard,
             Err(error) => {
                 unsafe {
                     libc::kill(-pgid, libc::SIGKILL);
                 }
                 let _ = child.wait();
                 VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+                return Err(error);
+            }
+        };
+        gate.release();
+        let result = match child.wait() {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                let _ = child.wait();
                 Err(error).with_context(|| format!("Could not wait for {}", spec.argv[0]))
             }
-        }
+        };
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        drop(terminal);
+        result
     })();
     let cleanup = (|| -> Result<()> {
         if staging.finish_watched_run_locked(&game.root(), &watched)?.is_some() {
@@ -5371,6 +5545,70 @@ exit 0
         assert!(deployment.files.is_empty());
         assert_eq!(f.snapshot(), before);
         std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_lock_open_failure_finishes_vfs_run() {
+        let mut f = VfsToolFixture::new("lock-open-fail");
+        let before = f.snapshot();
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        std::fs::remove_file(&f.staging.paths.lock).unwrap();
+        let error = open_tool_watched_lock(&mut f.core, &f.game, &f.staging)
+            .expect_err("missing lock file must fail");
+        assert!(
+            format!("{error:#}").contains("No such file or directory"),
+            "original open error must be preserved: {error:#}"
+        );
+        assert!(!f.staging.paths.run.exists(), "run state must be cleared");
+        assert!(!f.staging.paths.lock.exists(), "lock must be cleared");
+        assert!(
+            !vfs::session::VfsSession::path(&f.core.paths.data).exists(),
+            "VFS session must be cleared"
+        );
+        assert!(!f.staging.paths.manifest.exists());
+        assert!(!f.staging.paths.baseline.exists());
+        assert_eq!(f.snapshot(), before);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_tool_lock_open_failure_preserves_cleanup_error() {
+        let mut f = VfsToolFixture::new("lock-open-cleanup-fail");
+        begin_tool_vfs_run(&mut f.core, &f.game, &f.staging, &f.tool).unwrap();
+        std::fs::remove_file(&f.staging.paths.lock).unwrap();
+        std::fs::remove_file(&f.staging.paths.run).unwrap();
+        let error = open_tool_watched_lock(&mut f.core, &f.game, &f.staging)
+            .expect_err("missing lock file must fail");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("No such file or directory"),
+            "original open error must be preserved: {text}"
+        );
+        assert!(
+            text.contains("VFS cleanup also failed"),
+            "cleanup error must be preserved: {text}"
+        );
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn vfs_run_signal_forwarding_preserves_errno() {
+        let saved_pgid = VFS_RUN_CHILD_PGID.swap(0, Ordering::SeqCst);
+        let saved_signal = VFS_RUN_SIGNAL.swap(0, Ordering::SeqCst);
+        VFS_RUN_CHILD_PGID.store(i32::MAX, Ordering::SeqCst);
+        let preserved = unsafe {
+            *libc::__errno_location() = 12345;
+            forward_vfs_run_signal(libc::SIGTERM);
+            *libc::__errno_location()
+        };
+        let recorded = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+        VFS_RUN_CHILD_PGID.store(saved_pgid, Ordering::SeqCst);
+        VFS_RUN_SIGNAL.store(saved_signal, Ordering::SeqCst);
+        assert_eq!(
+            preserved, 12345,
+            "signal forwarding must restore the interrupted errno"
+        );
+        assert_eq!(recorded, libc::SIGTERM);
     }
 
     #[test]
