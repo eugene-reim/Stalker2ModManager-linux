@@ -139,6 +139,52 @@ fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
     compile_c_probe_arch(dir, name, source, &[])
 }
 
+// Test-only LD_PRELOAD library that fails every truncation entry point with
+// EIO. Define both legacy and 64-bit symbol names because the symbol selected
+// depends on the libc headers and target architecture. Preload the shim before
+// this library: direct calls such as ftruncate resolve through global scope,
+// while the shim's dlsym(RTLD_NEXT, "truncate") only searches libraries after it.
+fn truncate_fault_lib(dir: &Path, name: &str) -> PathBuf {
+    compile_c_probe_arch(
+        dir,
+        name,
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+int ftruncate(int fd, off_t length) {
+    (void)fd;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int ftruncate64(int fd, off64_t length) {
+    (void)fd;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int truncate(const char *path, off_t length) {
+    (void)path;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+
+int truncate64(const char *path, off64_t length) {
+    (void)path;
+    (void)length;
+    errno = EIO;
+    return -1;
+}
+"#,
+        &["-shared", "-fPIC"],
+    )
+}
+
 #[test]
 fn relative_enumeration_with_symlinked_root_includes_virtual_layer() {
     let dir = temp("symlink");
@@ -1202,6 +1248,7 @@ fn stdio_recreate_and_renameat_update_layer_source() {
         let src = mods.join(rel);
         write(&src, old);
         let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
         fs::hard_link(&src, &dst).unwrap();
         rename_before.push(fs::metadata(&src).unwrap().ino());
     }
@@ -1485,21 +1532,7 @@ fn failed_stdio_recreate_truncate_keeps_whiteout() {
     let before_root = tree(&root);
     let before_layer = tree(&layer);
     shim(&dir);
-    let fault = compile_c_probe_arch(
-        &dir,
-        "ftruncate_fail",
-        r#"#include <errno.h>
-#include <sys/types.h>
-#include <unistd.h>
-int ftruncate(int fd, off_t length) {
-    (void)fd;
-    (void)length;
-    errno = EIO;
-    return -1;
-}
-"#,
-        &["-shared", "-fPIC"],
-    );
+    let fault = truncate_fault_lib(&dir, "ftruncate_fail");
     let probe = compile_c_probe(
         &dir,
         "truncate_fail_probe",
@@ -1557,7 +1590,7 @@ int main(int argc, char **argv) {
 }
 "#,
     );
-    let preload = format!("{}:{}", fault.display(), dir.join("vfs.so").display());
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
     let output = Command::new(&probe)
         .arg(&root)
         .env("LD_PRELOAD", preload)
@@ -1577,6 +1610,198 @@ int main(int argc, char **argv) {
         assert!(
             upper.join(".s2mm-whiteout").join(rel).is_file(),
             "failed recreate truncate cleared the whiteout for {rel}"
+        );
+    }
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn failed_readonly_recreate_truncate_keeps_whiteout_and_closes_fd() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("truncate-ro-fail");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    let cases = [
+        ("open-ro-fail.txt", "open-ro-fail-old"),
+        ("openat-ro-fail.txt", "openat-ro-fail-old"),
+        ("openat-rel-ro-fail.txt", "openat-rel-ro-fail-old"),
+    ];
+    let mut before = Vec::new();
+    for (rel, old) in cases {
+        let src = mods.join(rel);
+        write(&src, old);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        before.push(fs::metadata(&src).unwrap().ino());
+    }
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+    let fault = truncate_fault_lib(&dir, "truncate_ro_fail");
+    let probe = compile_c_probe(
+        &dir,
+        "truncate_ro_fail_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "truncate_ro_fail_probe: %s\n", stage);
+    return 1;
+}
+
+static int hide(const char *path) {
+    if (unlink(path) != 0) return -1;
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return -1;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+static int still_hidden(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+static int open_fd_count(void) {
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir) return -1;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+static int expect_failure(const char *stage, int fd, int err, int before_fds) {
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "truncate_ro_fail_probe: %s unexpectedly succeeded\n", stage);
+        return 1;
+    }
+    if (err != EIO) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s errno=%d\n", stage, err);
+        return 1;
+    }
+    int after_fds = open_fd_count();
+    if (after_fds < 0) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s count fds after\n", stage);
+        return 1;
+    }
+    if (after_fds != before_fds) {
+        fprintf(stderr, "truncate_ro_fail_probe: %s leaked fd (%d -> %d)\n",
+                stage, before_fds, after_fds);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/open-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide open-ro-fail");
+    int before_fds = open_fd_count();
+    if (before_fds < 0) return fail("count fds open");
+    errno = 0;
+    int fd = open(p, O_RDONLY | O_CREAT, 0644);
+    int err = errno;
+    if (expect_failure("open RO recreate", fd, err, before_fds) != 0) return 1;
+    if (!still_hidden(p)) return fail("open cleared whiteout");
+
+    snprintf(p, sizeof p, "%s/openat-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide openat-ro-fail");
+    before_fds = open_fd_count();
+    if (before_fds < 0) return fail("count fds openat");
+    errno = 0;
+    fd = openat(AT_FDCWD, p, O_RDONLY | O_CREAT, 0644);
+    err = errno;
+    if (expect_failure("openat abs RO recreate", fd, err, before_fds) != 0) return 1;
+    if (!still_hidden(p)) return fail("openat abs cleared whiteout");
+
+    snprintf(p, sizeof p, "%s/openat-rel-ro-fail.txt", root);
+    if (hide(p) != 0) return fail("hide openat-rel-ro-fail");
+    int dfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open root dirfd openat-rel-ro-fail");
+    before_fds = open_fd_count();
+    if (before_fds < 0) {
+        close(dfd);
+        return fail("count fds openat rel");
+    }
+    errno = 0;
+    fd = openat(dfd, "openat-rel-ro-fail.txt", O_RDONLY | O_CREAT, 0644);
+    err = errno;
+    if (expect_failure("openat rel RO recreate", fd, err, before_fds) != 0) {
+        close(dfd);
+        return 1;
+    }
+    if (!still_hidden(p)) {
+        close(dfd);
+        return fail("openat rel cleared whiteout");
+    }
+    close(dfd);
+    return 0;
+}
+"#,
+    );
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    for (i, (rel, old)) in cases.iter().enumerate() {
+        assert_eq!(
+            fs::read_to_string(mods.join(rel)).unwrap(),
+            *old,
+            "mod source changed by failed read-only recreate for {rel}"
+        );
+        assert_eq!(
+            fs::read_to_string(layer.join(rel)).unwrap(),
+            *old,
+            "layer link changed by failed read-only recreate for {rel}"
+        );
+        assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
+        assert_eq!(
+            fs::metadata(layer.join(rel)).unwrap().ino(),
+            before[i],
+            "layer entry inode changed for {rel}"
+        );
+        assert_eq!(
+            fs::metadata(mods.join(rel)).unwrap().len(),
+            old.len() as u64
+        );
+        assert!(!upper.join(rel).exists());
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "failed read-only recreate truncate cleared the whiteout for {rel}"
         );
     }
     assert_eq!(tree(&root), before_root);
