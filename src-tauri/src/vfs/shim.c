@@ -428,6 +428,19 @@ static int build_abs(int dirfd, const char *path, char *out) {
     return len >= 0 && len < PMAX ? 0 : -1;
 }
 
+// Empty *at paths carry AT_EMPTY_PATH/fd semantics, and relative paths from a
+// non-directory dirfd must fail with ENOTDIR. Preserve the raw syscall for both
+// instead of translating a synthetic textual path through the virtual view.
+static int at_raw_passthrough(int dirfd, const char *path) {
+    if (!path || !*path) return 1;
+    if (path[0] != '/' && dirfd != AT_FDCWD) {
+        struct stat st;
+        if (fstat(dirfd, &st) != 0) return 1;
+        if (!S_ISDIR(st.st_mode)) return 1;
+    }
+    return 0;
+}
+
 // Wine can address the game through a drive mapping (for example Proton's
 // S: Steam library drive) that was created after S2MM_VFS_ALIAS was built.
 // Resolve the `.../dosdevices/<letter>:` prefix so new paths still match.
@@ -476,103 +489,135 @@ static int has_internal_component(const char *rel) {
     return 0;
 }
 
+// Match results distinguish paths outside the VFS from paths that matched a
+// virtual/backing prefix but were rejected because they name shim internals.
+// Rejected paths must fail instead of falling through to raw syscalls.
+enum { VFS_NO_MATCH = 0, VFS_MATCH = 1, VFS_REJECTED = -1 };
+
 static int match_virtual_prefix(const char *norm, const char *prefix, int allow_empty,
                                 const char **rel) {
-    if (!prefix || !*prefix) return 0;
+    if (!prefix || !*prefix) return VFS_NO_MATCH;
     const char *candidate;
-    if (!match_prefix(norm, prefix, &candidate)) return 0;
-    if (!allow_empty && !*candidate) return 0;
-    if (has_internal_component(candidate)) return 0;
+    if (!match_prefix(norm, prefix, &candidate)) return VFS_NO_MATCH;
+    if (!allow_empty && !*candidate) return VFS_NO_MATCH;
+    if (has_internal_component(candidate)) return VFS_REJECTED;
     *rel = candidate;
-    return 1;
+    return VFS_MATCH;
 }
 
-static int match_backing_prefix(const char *norm, const char *prefix, int allow_files,
+static int match_backing_prefix(const char *norm, const char *prefix, int allow_empty,
                                 const char **rel) {
-    if (!prefix || !*prefix) return 0;
+    if (!prefix || !*prefix) return VFS_NO_MATCH;
     const char *candidate;
-    if (!match_prefix(norm, prefix, &candidate)) return 0;
-    if (!*candidate) return 0;
-    if (has_internal_component(candidate)) return 0;
-    if (!allow_files) {
-        struct stat64 st;
-        if (!r_stat64 || r_stat64(norm, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (!match_prefix(norm, prefix, &candidate)) return VFS_NO_MATCH;
+    if (!*candidate) {
+        // Direct absolute backing roots stay physical. A backing root reached
+        // through a relative/dirfd path maps to the virtual root so parent
+        // traversal from a layer/Overwrite directory keeps merged semantics.
+        if (!allow_empty) return VFS_NO_MATCH;
+        *rel = candidate;
+        return VFS_MATCH;
     }
+    if (has_internal_component(candidate)) return VFS_REJECTED;
     *rel = candidate;
-    return 1;
+    return VFS_MATCH;
 }
 
-// Returns 1 for a path inside the virtual root. `rel` points into `norm`.
+// Returns VFS_MATCH for a path inside the virtual root, VFS_REJECTED for a
+// matched path naming shim internals, or VFS_NO_MATCH for a host path outside
+// the VFS. `rel` points into `norm`.
 // `force_backing` is set for paths derived from a relative path or directory
 // descriptor (fchdir/getcwd, openat, ...), where host layer/Overwrite paths
-// must map back to the virtual namespace. Direct absolute paths only map
-// backing directories, so explicit host file checks stay physical.
+// (including the backing roots themselves) must map back to the virtual
+// namespace. Direct absolute paths map every backing file/directory/symlink
+// below the roots, but direct backing root paths stay physical.
 static int virtual_rel_with(const char *path, char *norm, const char **rel, int force_backing) {
     ensure_init();
-    if (!g_enabled || !path || !*path) return 0;
+    if (!g_enabled || !path || !*path) return VFS_NO_MATCH;
     char abs[PMAX];
     const char *candidate = path;
     int relative = path[0] != '/';
     // Wine enumerates a directory with opendir(".") after fchdir.
     if (relative) {
-        if (build_abs(AT_FDCWD, path, abs) != 0) return 0;
+        if (build_abs(AT_FDCWD, path, abs) != 0) return VFS_NO_MATCH;
         candidate = abs;
     }
-    if (!normalize_path(candidate, norm, PMAX)) return 0;
-    if (match_virtual_prefix(norm, g_root, 1, rel)) {
+    if (!normalize_path(candidate, norm, PMAX)) return VFS_NO_MATCH;
+    int m;
+    m = match_virtual_prefix(norm, g_root, 1, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("V %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
-    if (match_virtual_prefix(norm, g_physical_root, 1, rel)) {
+    m = match_virtual_prefix(norm, g_physical_root, 1, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("P %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
     for (int i = 0; i < g_alias_count; i++) {
-        if (match_virtual_prefix(norm, g_aliases[i], 1, rel)) {
+        m = match_virtual_prefix(norm, g_aliases[i], 1, rel);
+        if (m == VFS_REJECTED) return VFS_REJECTED;
+        if (m == VFS_MATCH) {
             vlog("A %s -> %s\n", candidate, *rel);
-            return 1;
+            return VFS_MATCH;
         }
     }
     char resolved[PMAX];
     if (resolve_drive_alias(norm, resolved)) {
         snprintf(norm, PMAX, "%s", resolved);
-        if (match_virtual_prefix(norm, g_root, 1, rel)) {
+        m = match_virtual_prefix(norm, g_root, 1, rel);
+        if (m == VFS_REJECTED) return VFS_REJECTED;
+        if (m == VFS_MATCH) {
             vlog("D %s -> %s\n", candidate, *rel);
-            return 1;
+            return VFS_MATCH;
         }
-        if (match_virtual_prefix(norm, g_physical_root, 1, rel)) {
+        m = match_virtual_prefix(norm, g_physical_root, 1, rel);
+        if (m == VFS_REJECTED) return VFS_REJECTED;
+        if (m == VFS_MATCH) {
             vlog("D %s -> %s\n", candidate, *rel);
-            return 1;
+            return VFS_MATCH;
         }
         for (int i = 0; i < g_alias_count; i++) {
-            if (match_virtual_prefix(norm, g_aliases[i], 1, rel)) {
+            m = match_virtual_prefix(norm, g_aliases[i], 1, rel);
+            if (m == VFS_REJECTED) return VFS_REJECTED;
+            if (m == VFS_MATCH) {
                 vlog("D %s -> %s\n", candidate, *rel);
-                return 1;
+                return VFS_MATCH;
             }
         }
     }
     // Directory descriptors opened through the VFS point at host layer or
-    // Overwrite paths (base > layer > upper for real directories). Map those
-    // back into the virtual namespace so fchdir(".") and *at() calls still use
-    // the merged view. The backing roots themselves are not virtual paths.
-    int allow_files = force_backing || relative;
-    if (match_backing_prefix(norm, g_layer, allow_files, rel)) {
+    // Overwrite paths (base > layer > upper for real directories). Map every
+    // backing path back into the virtual namespace so fchdir("."), *at() calls
+    // and realpath()/getcwd()-derived paths use the merged view and whiteouts.
+    int allow_backing_root = force_backing || relative;
+    m = match_backing_prefix(norm, g_layer, allow_backing_root, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("L %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
-    if (match_backing_prefix(norm, g_layer_real, allow_files, rel)) {
+    m = match_backing_prefix(norm, g_layer_real, allow_backing_root, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("L %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
-    if (match_backing_prefix(norm, g_upper, allow_files, rel)) {
+    m = match_backing_prefix(norm, g_upper, allow_backing_root, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("U %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
-    if (match_backing_prefix(norm, g_upper_real, allow_files, rel)) {
+    m = match_backing_prefix(norm, g_upper_real, allow_backing_root, rel);
+    if (m == VFS_REJECTED) return VFS_REJECTED;
+    if (m == VFS_MATCH) {
         vlog("U %s -> %s\n", candidate, *rel);
-        return 1;
+        return VFS_MATCH;
     }
-    return 0;
+    return VFS_NO_MATCH;
 }
 
 static int virtual_rel(const char *path, char *norm, const char **rel) {
@@ -845,9 +890,18 @@ static int mkdir_one(const char *rel) {
     return r_mkdir(path, 0755);
 }
 
+// Mutating the virtual root itself must be rejected rather than resolving to
+// g_upper (or any backing root) and operating on the store directory.
+static int reject_virtual_root(const char *rel) {
+    if (rel && *rel) return 0;
+    errno = EACCES;
+    return 1;
+}
+
 // Resolves a virtual path for writing; copies up base-game files.
 // `create` is nonzero for O_CREAT/mkdir-like operations.
 static int resolve_write(const char *rel, char *out, int create) {
+    if (reject_virtual_root(rel)) return -1;
     char up[PMAX], lay[PMAX], base[PMAX];
     join_path(up, g_upper, rel);
     join_path(lay, g_layer, rel);
@@ -921,7 +975,12 @@ static int exists_any(const char *rel) {
 static int reject_existing_exclusive(const char *path) {
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return 0;
+    int st = virtual_rel(path, norm, &rel);
+    if (st < 0) {
+        errno = ENOENT;
+        return 1;
+    }
+    if (st == 0) return 0;
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     if (!exists_any(relbuf)) return 0;
@@ -1115,7 +1174,12 @@ static int is_write_flags(int flags) {
 static int resolve_call_path(const char *path, char *resolved, int write, int create) {
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) {
+    int st = virtual_rel(path, norm, &rel);
+    if (st < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (st == 0) {
         snprintf(resolved, PMAX, "%s", path);
         return 0;
     }
@@ -1218,7 +1282,8 @@ int openat(int dirfd, const char *path, int flags, ...) {
         va_end(ap);
     }
     ensure_init();
-    if (!g_enabled || !path) return r_openat(dirfd, path, flags, mode);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_openat(dirfd, path, flags, mode);
     int write = is_write_flags(flags);
     int create = (flags & O_CREAT) != 0;
     int exclusive = create && (flags & O_EXCL) != 0;
@@ -1236,8 +1301,12 @@ int openat(int dirfd, const char *path, int flags, ...) {
     if (exclusive && reject_existing_exclusive(abs)) return -1;
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, 1))
-        return r_openat(dirfd, path, flags, mode);
+    int vst = virtual_rel_with(abs, norm, &rel, 1);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_openat(dirfd, path, flags, mode);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     if (exclusive && exists_any(relbuf)) {
@@ -1288,13 +1357,18 @@ int lstat64(const char *path, struct stat64 *st) { return stat64_common(path, st
 
 static int fstatat_common(int dirfd, const char *path, struct stat *st, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_fstatat(dirfd, path, st, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_fstatat(dirfd, path, st, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_fstatat(dirfd, path, st, flags);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_fstatat(dirfd, path, st, flags);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_fstatat(dirfd, path, st, flags);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
@@ -1308,13 +1382,19 @@ int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
 
 int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *st) {
     ensure_init();
-    if (!g_enabled || !path || !r_statx) return r_statx(dirfd, path, flags, mask, st);
+    if (!g_enabled || !path || !r_statx || at_raw_passthrough(dirfd, path))
+        return r_statx(dirfd, path, flags, mask, st);
     char abs[PMAX];
-    if (build_abs(dirfd, path, abs) != 0) return r_statx(dirfd, path, flags, mask, st);
+    if (build_abs(dirfd, path, abs) != 0)
+        return r_statx(dirfd, path, flags, mask, st);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_statx(dirfd, path, flags, mask, st);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_statx(dirfd, path, flags, mask, st);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
@@ -1323,13 +1403,18 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
 }
 static int fstatat64_common(int dirfd, const char *path, struct stat64 *st, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_fstatat64(dirfd, path, st, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_fstatat64(dirfd, path, st, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_fstatat64(dirfd, path, st, flags);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_fstatat64(dirfd, path, st, flags);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_fstatat64(dirfd, path, st, flags);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
@@ -1351,13 +1436,18 @@ int access(const char *path, int mode) {
 
 int faccessat(int dirfd, const char *path, int mode, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_faccessat(dirfd, path, mode, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_faccessat(dirfd, path, mode, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_faccessat(dirfd, path, mode, flags);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_faccessat(dirfd, path, mode, flags);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_faccessat(dirfd, path, mode, flags);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
@@ -1373,7 +1463,12 @@ DIR *opendir(const char *path) {
     if (!g_enabled) return r_opendir(path);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_opendir(path);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return NULL;
+    }
+    if (vst == 0) return r_opendir(path);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     if (whiteouted(relbuf)) {
@@ -1397,7 +1492,12 @@ DIR *fdopendir(int fd) {
     if (fd_path(fd, p) != 0) return r_fdopendir(fd);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(p, norm, &rel, 1)) return r_fdopendir(fd);
+    int vst = virtual_rel_with(p, norm, &rel, 1);
+    if (vst < 0) {
+        errno = ENOENT;
+        return NULL;
+    }
+    if (vst == 0) return r_fdopendir(fd);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     DIR *d = r_fdopendir(fd);
@@ -1411,14 +1511,23 @@ struct dirent *readdir(DIR *dir) {
     if (!g_enabled) return r_readdir(dir);
     pthread_mutex_lock(&g_vdir_lock);
     struct vdir *v = vdir_find(dir);
-    pthread_mutex_unlock(&g_vdir_lock);
-    if (!v) return r_readdir(dir);
+    if (!v) {
+        pthread_mutex_unlock(&g_vdir_lock);
+        return r_readdir(dir);
+    }
     if (!v->built) vdir_build(v);
-    if (v->index >= v->count) return NULL;
+    if (v->index >= v->count) {
+        pthread_mutex_unlock(&g_vdir_lock);
+        return NULL;
+    }
     struct ventry *e = &v->entries[v->index];
     ino64_t ino = vdir_entry_ino(v, e);
-    if (vdir_child_name(v, &v->de, e->name, e->type, ino) != 0) return NULL;
+    if (vdir_child_name(v, &v->de, e->name, e->type, ino) != 0) {
+        pthread_mutex_unlock(&g_vdir_lock);
+        return NULL;
+    }
     v->index++;
+    pthread_mutex_unlock(&g_vdir_lock);
     return &v->de;
 }
 
@@ -1427,14 +1536,20 @@ struct dirent64 *readdir64(DIR *dir) {
     if (!g_enabled) return r_readdir64(dir);
     pthread_mutex_lock(&g_vdir_lock);
     struct vdir *v = vdir_find(dir);
-    pthread_mutex_unlock(&g_vdir_lock);
-    if (!v) return r_readdir64(dir);
+    if (!v) {
+        pthread_mutex_unlock(&g_vdir_lock);
+        return r_readdir64(dir);
+    }
     if (!v->built) vdir_build(v);
-    if (v->index >= v->count) return NULL;
+    if (v->index >= v->count) {
+        pthread_mutex_unlock(&g_vdir_lock);
+        return NULL;
+    }
     struct ventry *e = &v->entries[v->index];
     ino64_t ino = vdir_entry_ino(v, e);
     v->index++;
     vdir_child_name64(v, &v->de64, e->name, e->type, ino);
+    pthread_mutex_unlock(&g_vdir_lock);
     return &v->de64;
 }
 
@@ -1490,6 +1605,7 @@ void seekdir(DIR *dir, long pos) {
 }
 
 static int mkdir_rel(const char *rel, mode_t mode) {
+    if (reject_virtual_root(rel)) return -1;
     if (exists_any(rel)) {
         errno = EEXIST;
         return -1;
@@ -1507,7 +1623,12 @@ int mkdir(const char *path, mode_t mode) {
     if (!g_enabled) return r_mkdir(path, mode);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_mkdir(path, mode);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_mkdir(path, mode);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return mkdir_rel(relbuf, mode);
@@ -1515,13 +1636,18 @@ int mkdir(const char *path, mode_t mode) {
 
 int mkdirat(int dirfd, const char *path, mode_t mode) {
     ensure_init();
-    if (!g_enabled || !path) return r_mkdirat(dirfd, path, mode);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_mkdirat(dirfd, path, mode);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_mkdirat(dirfd, path, mode);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_mkdirat(dirfd, path, mode);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_mkdirat(dirfd, path, mode);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return mkdir_rel(relbuf, mode);
@@ -1540,6 +1666,7 @@ static int same_file(const char *a, const char *b) {
 }
 
 static int unlink_common(const char *rel, int is_dir) {
+    if (reject_virtual_root(rel)) return -1;
     char up[PMAX];
     join_path(up, g_upper, rel);
     struct stat64 st;
@@ -1563,7 +1690,12 @@ int unlink(const char *path) {
     if (!g_enabled) return r_unlink(path);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_unlink(path);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_unlink(path);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return unlink_common(relbuf, 0);
@@ -1571,13 +1703,18 @@ int unlink(const char *path) {
 
 int unlinkat(int dirfd, const char *path, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_unlinkat(dirfd, path, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_unlinkat(dirfd, path, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_unlinkat(dirfd, path, flags);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_unlinkat(dirfd, path, flags);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_unlinkat(dirfd, path, flags);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return unlink_common(relbuf, (flags & AT_REMOVEDIR) != 0);
@@ -1588,7 +1725,12 @@ int rmdir(const char *path) {
     if (!g_enabled) return r_rmdir(path);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_rmdir(path);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_rmdir(path);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return unlink_common(relbuf, 1);
@@ -1596,8 +1738,9 @@ int rmdir(const char *path) {
 
 static int rename_internal(const char *src, const char *dst) {
     // src/dst are virtual relative paths.
+    if (reject_virtual_root(src) || reject_virtual_root(dst)) return -1;
     char up_dst[PMAX];
-    resolve_write(dst, up_dst, 1);
+    if (resolve_write(dst, up_dst, 1) != 0) return -1;
     char up_src[PMAX];
     join_path(up_src, g_upper, src);
     struct stat64 st;
@@ -1658,6 +1801,10 @@ int rename(const char *src, const char *dst) {
     const char *r1 = NULL, *r2 = NULL;
     int v1 = virtual_rel(src, n1, &r1);
     int v2 = virtual_rel(dst, n2, &r2);
+    if (v1 < 0 || v2 < 0) {
+        errno = ENOENT;
+        return -1;
+    }
     if (!v1 && !v2) return r_rename(src, dst);
     if (!v1 || !v2) {
         errno = EXDEV;
@@ -1671,7 +1818,9 @@ int rename(const char *src, const char *dst) {
 
 int renameat(int olddir, const char *src, int newdir, const char *dst) {
     ensure_init();
-    if (!g_enabled || !src || !dst) return r_renameat(olddir, src, newdir, dst);
+    if (!g_enabled || !src || !dst ||
+        at_raw_passthrough(olddir, src) || at_raw_passthrough(newdir, dst))
+        return r_renameat(olddir, src, newdir, dst);
     char a[PMAX], b[PMAX];
     if (build_abs(olddir, src, a) != 0 || build_abs(newdir, dst, b) != 0)
         return r_renameat(olddir, src, newdir, dst);
@@ -1679,7 +1828,11 @@ int renameat(int olddir, const char *src, int newdir, const char *dst) {
     const char *r1 = NULL, *r2 = NULL;
     int v1 = virtual_rel_with(a, n1, &r1, src[0] != '/');
     int v2 = virtual_rel_with(b, n2, &r2, dst[0] != '/');
-    if (!v1 && !v2) return r_rename(a, b);
+    if (v1 < 0 || v2 < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!v1 && !v2) return r_renameat(olddir, src, newdir, dst);
     if (!v1 || !v2) {
         errno = EXDEV;
         return -1;
@@ -1699,8 +1852,9 @@ int renameat2(int olddir, const char *src, int newdir, const char *dst, unsigned
 }
 
 static int link_rel(const char *a, const char *b) {
+    if (reject_virtual_root(a) || reject_virtual_root(b)) return -1;
     char src_path[PMAX], dst_up[PMAX];
-    resolve_write(a, src_path, 0);
+    if (resolve_write(a, src_path, 0) != 0) return -1;
     if (!path_under(src_path, g_upper)) {
         char copy[PMAX];
         join_path(copy, g_upper, a);
@@ -1719,8 +1873,14 @@ int link(const char *src, const char *dst) {
     if (!g_enabled) return r_link(src, dst);
     char n1[PMAX], n2[PMAX];
     const char *r1 = NULL, *r2 = NULL;
-    if (!virtual_rel(src, n1, &r1)) return r_link(src, dst);
-    if (!virtual_rel(dst, n2, &r2)) {
+    int v1 = virtual_rel(src, n1, &r1);
+    int v2 = virtual_rel(dst, n2, &r2);
+    if (v1 < 0 || v2 < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!v1 && !v2) return r_link(src, dst);
+    if (!v1 || !v2) {
         errno = EXDEV;
         return -1;
     }
@@ -1732,7 +1892,8 @@ int link(const char *src, const char *dst) {
 
 int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) {
     ensure_init();
-    if (!g_enabled || !src || !dst)
+    if (!g_enabled || !src || !dst ||
+        at_raw_passthrough(olddir, src) || at_raw_passthrough(newdir, dst))
         return r_linkat(olddir, src, newdir, dst, flags);
     char a[PMAX], b[PMAX];
     if (build_abs(olddir, src, a) != 0 || build_abs(newdir, dst, b) != 0)
@@ -1741,7 +1902,11 @@ int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) 
     const char *r1 = NULL, *r2 = NULL;
     int v1 = virtual_rel_with(a, n1, &r1, src[0] != '/');
     int v2 = virtual_rel_with(b, n2, &r2, dst[0] != '/');
-    if (!v1 && !v2) return r_link(a, b);
+    if (v1 < 0 || v2 < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!v1 && !v2) return r_linkat(olddir, src, newdir, dst, flags);
     if (!v1 || !v2) {
         errno = EXDEV;
         return -1;
@@ -1753,6 +1918,7 @@ int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) 
 }
 
 static int symlink_rel(const char *target, const char *rel) {
+    if (reject_virtual_root(rel)) return -1;
     char up[PMAX];
     join_path(up, g_upper, rel);
     mkdirs_for(up);
@@ -1766,7 +1932,12 @@ int symlink(const char *target, const char *path) {
     if (!g_enabled) return r_symlink(target, path);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_symlink(target, path);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_symlink(target, path);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return symlink_rel(target, relbuf);
@@ -1774,13 +1945,18 @@ int symlink(const char *target, const char *path) {
 
 int symlinkat(const char *target, int dirfd, const char *path) {
     ensure_init();
-    if (!g_enabled || !path) return r_symlinkat(target, dirfd, path);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_symlinkat(target, dirfd, path);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_symlinkat(target, dirfd, path);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_symlinkat(target, dirfd, path);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_symlinkat(target, dirfd, path);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     return symlink_rel(target, relbuf);
@@ -1796,13 +1972,18 @@ ssize_t readlink(const char *path, char *buf, size_t size) {
 
 ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
     ensure_init();
-    if (!g_enabled || !path) return r_readlinkat(dirfd, path, buf, size);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_readlinkat(dirfd, path, buf, size);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_readlinkat(dirfd, path, buf, size);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(abs, norm, &rel, path[0] != '/'))
-        return r_readlinkat(dirfd, path, buf, size);
+    int vst = virtual_rel_with(abs, norm, &rel, path[0] != '/');
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_readlinkat(dirfd, path, buf, size);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char resolved[PMAX];
@@ -1813,7 +1994,12 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
 static int meta_resolve_force(const char *path, char *out, int force_backing) {
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel_with(path, norm, &rel, force_backing)) {
+    int st = virtual_rel_with(path, norm, &rel, force_backing);
+    if (st < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (st == 0) {
         snprintf(out, PMAX, "%s", path);
         return 0;
     }
@@ -1837,7 +2023,8 @@ int chmod(const char *path, mode_t mode) {
 
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_fchmodat(dirfd, path, mode, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_fchmodat(dirfd, path, mode, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_fchmodat(dirfd, path, mode, flags);
     char out[PMAX];
@@ -1863,7 +2050,8 @@ int lchown(const char *path, uid_t uid, gid_t gid) {
 
 int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_fchownat(dirfd, path, uid, gid, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_fchownat(dirfd, path, uid, gid, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_fchownat(dirfd, path, uid, gid, flags);
     char out[PMAX];
@@ -1876,11 +2064,16 @@ int truncate(const char *path, off_t len) {
     if (!g_enabled) return r_truncate(path, len);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_truncate(path, len);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_truncate(path, len);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char out[PMAX];
-    resolve_write(relbuf, out, 0);
+    if (resolve_write(relbuf, out, 0) != 0) return -1;
     return r_truncate(out, len);
 }
 
@@ -1889,17 +2082,23 @@ int truncate64(const char *path, __off64_t len) {
     if (!g_enabled) return r_truncate64(path, len);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_truncate64(path, len);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (vst == 0) return r_truncate64(path, len);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char out[PMAX];
-    resolve_write(relbuf, out, 0);
+    if (resolve_write(relbuf, out, 0) != 0) return -1;
     return r_truncate64(out, len);
 }
 
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
     ensure_init();
-    if (!g_enabled || !path) return r_utimensat(dirfd, path, times, flags);
+    if (!g_enabled || !path || at_raw_passthrough(dirfd, path))
+        return r_utimensat(dirfd, path, times, flags);
     char abs[PMAX];
     if (build_abs(dirfd, path, abs) != 0) return r_utimensat(dirfd, path, times, flags);
     char out[PMAX];
@@ -1912,7 +2111,12 @@ char *realpath(const char *path, char *resolved) {
     if (!g_enabled) return r_realpath(path, resolved);
     char norm[PMAX];
     const char *rel = NULL;
-    if (!virtual_rel(path, norm, &rel)) return r_realpath(path, resolved);
+    int vst = virtual_rel(path, norm, &rel);
+    if (vst < 0) {
+        errno = ENOENT;
+        return NULL;
+    }
+    if (vst == 0) return r_realpath(path, resolved);
     char relbuf[PMAX];
     snprintf(relbuf, sizeof relbuf, "%s", rel);
     char out[PMAX];
