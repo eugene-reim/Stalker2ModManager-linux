@@ -41,8 +41,9 @@ The default empty `Page 1` remains on the canvas and is not used.
 `design/tokens.json` is a curated snapshot of the Doop token export with a
 clear machine-readable schema:
 
-- `meta`: canvas id, URL, page ids, export date, export method, token count
-  and schema note.
+- `schemaVersion`: snapshot schema version (`1`).
+- `meta`: source (`Doop`), canvas id, URL, page ids, export date, export
+  method, token count and schema note.
 - `color.primitives`: verbatim Doop color tokens (29) with exact CSS variable
   names, types, values and descriptions.
 - `color.semantic`: role map from semantic role names to those Doop variables.
@@ -87,11 +88,13 @@ Elevation rules:
 
 - Menus and popovers: `overlay` surface, 1px border (`border-strong`, or
   `border-control` when the backdrop is elevated/overlay), popover shadow
-  `0 4px 12px var(--color-shadow-popover)`.
+  `0 var(--space-4) var(--space-12) var(--color-shadow-popover)` (4px offset,
+  12px blur).
 - Modals and dialogs: `overlay` surface, 1px border (`border-strong`, or
   `border-control` over elevated/overlay), two-layer shadow
-  `0 16px 40px var(--color-shadow), 0 2px 8px var(--color-shadow-soft)`, with
-  an actual `--color-scrim` layer behind the modal at 64% over the app canvas.
+  `0 var(--space-16) var(--space-40) var(--color-shadow), 0 var(--space-2) var(--space-8) var(--color-shadow-soft)`
+  (16px offset/40px blur and 2px offset/8px blur layers), with an actual
+  `--color-scrim` layer behind the modal at 64% over the app canvas.
 - Inline panels: `surface` with `border-subtle` dividers for separations, no
   heavy outlines.
 - Menus, popovers and modals must read as elevated layers (surface + border +
@@ -223,15 +226,17 @@ Typography tokens include `--text-caption-size/line`, `--text-body-size/line`,
 
 Elevation recipes:
 
-- `Elevation/Menu Popover`: `0 4px 12px var(--color-shadow-popover)` on
-  `overlay` with 1px border.
-- `Elevation/Modal`: `0 16px 40px var(--color-shadow), 0 2px 8px var(--color-shadow-soft)`
-  on `overlay` with 1px border and `--color-scrim` at 64% behind.
+- `Elevation/Menu Popover`: `0 var(--space-4) var(--space-12) var(--color-shadow-popover)`
+  (4px offset, 12px blur) on `overlay` with 1px border.
+- `Elevation/Modal`: `0 var(--space-16) var(--space-40) var(--color-shadow), 0 var(--space-2) var(--space-8) var(--color-shadow-soft)`
+  (16px offset/40px blur and 2px offset/8px blur layers) on `overlay` with
+  1px border and `--color-scrim` at 64% behind.
 - `Focus/Ring`: 2px accent focus ring `0 0 0 var(--focus-ring-width) var(--color-focus-ring)`.
 
 Numeric shadow offsets and blur use spacing tokens; shadow colors use the
 shadow color tokens. Doop has no dedicated shadow token type, so recipes are
-composed this way and recorded in `design/tokens.json` under `effects`.
+composed this way and recorded in `design/tokens.json` under `effects` with
+the same token references (and documented resolved pixel equivalents).
 
 ## Component usage
 
@@ -286,8 +291,8 @@ and DropOverlay. Screens compose them through Doop component instances only.
   guide `s2mm-design-system`.
 - Deferred component API gaps are tracked in GitHub issue #129: MenuItem
   icon/danger props, Button icon/split support (including SplitButton with
-  joined radii/divider), Modal width prop/variant, and generic
-  Button/Input/Textarea icon APIs. Screens use truthful token-only frame CSS
+  joined radii/divider), Modal width prop/variant, and generic Button/Input
+  icon APIs. Screens use truthful token-only frame CSS
   workarounds where needed until Stage B or the API follow-up resolves them.
 
 ## Token sync workflow
