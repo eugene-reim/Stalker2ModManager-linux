@@ -3,21 +3,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
+import { Button, Field, Input, Panel, PageHeader, SectionTitle, TextButton, Toggle, platformLabel } from "../components/ui";
 import { Select } from "../components/Select";
 import { AboutSection } from "../components/About";
 import { MangoHudPanel } from "../components/MangoHudPanel";
 import type { DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
-
-function Section({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
-  return (
-    <section className="mt-8" id={id}>
-      <h2 className="label-caps mb-3 text-[15px] text-muted">{title}</h2>
-      <div className="space-y-5 rounded-lg border border-line bg-panel px-5 py-5">{children}</div>
-    </section>
-  );
-}
 
 function Row({ label, desc, children }: { label: string; desc?: ReactNode; children: ReactNode }) {
   return (
@@ -147,342 +138,367 @@ export function SettingsPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-8 py-7 pb-16">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("settings.title")}</h1>
+        <PageHeader title={t("settings.title")} />
 
-        <Section title={t("settings.section.language")}>
-          <Row label={t("settings.language.label")} desc={t("settings.language.hint")}>
-            <Select
-              align="end"
-              ariaLabel={t("settings.section.language")}
-              value={s.language}
-              onChange={(value) => save({ language: value })}
-              options={[{ value: "auto", label: t("common.label.auto") }, ...LANGUAGES.map((l) => ({ value: l.id, label: l.label }))]}
-            />
-          </Row>
-        </Section>
-
-        <Section title={t("settings.section.game")}>
-          <Field label={t("settings.game.folder")}>
-            <div className="flex gap-2">
-              <Input readOnly value={game?.path ?? ""} className="font-mono text-xs" />
-              <Button icon={<FolderSearch size={15} />} onClick={browseGame}>
-                {t("common.action.change")}
-              </Button>
-              <Button
-                variant="ghost"
-                icon={<FolderOpen size={15} />}
-                onClick={() => run(() => api.openLocation("game"))}
-                aria-label={t("shell.topbar.openGameFolder")}
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.language")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Row label={t("settings.language.label")} desc={t("settings.language.hint")}>
+              <Select
+                align="end"
+                ariaLabel={t("settings.section.language")}
+                value={s.language}
+                onChange={(value) => save({ language: value })}
+                options={[{ value: "auto", label: t("common.label.auto") }, ...LANGUAGES.map((l) => ({ value: l.id, label: l.label }))]}
               />
-            </div>
-          </Field>
-          {detected.filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase()).length > 0 && (
-            <div className="text-xs text-muted">
-              {t("settings.game.otherInstalls")}{" "}
-              {detected
-                .filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase())
-                .map((d) => (
-                  <button
-                    key={d.path}
-                    className="mr-3 text-accent hover:underline"
-                    onClick={async () => {
-                      const next = await run(() => api.setGamePath(d.path, d.platform));
-                      if (next) setState(next);
-                    }}
-                  >
-                    {t(platformLabel[d.platform])} ({d.path})
-                  </button>
-                ))}
-            </div>
-          )}
-          <Row label={t("settings.game.platform")} desc={t("settings.game.platformHint")}>
-            <Select
-              align="end"
-              ariaLabel={t("settings.game.platform")}
-              value={s.platform}
-              onChange={(value) => save({ platform: value as Settings["platform"] })}
-              options={Object.entries(platformLabel).map(([key, label]) => ({
-                value: key,
-                label: key === "unknown" ? t("common.label.auto") : t(label),
-              }))}
-            />
-          </Row>
-          {game && (
-            <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-xs">
-              <dt className="text-dim">{t("settings.game.modsFolder")}</dt>
-              <dd className="font-mono text-muted">{game.modsDir}</dd>
-              <dt className="text-dim">UE4SS</dt>
-              <dd className="text-muted">
-                {game.ue4ssInstalled ? t("settings.game.ue4ssInstalled", { dir: game.ue4ssModsDir }) : t("settings.game.ue4ssMissing")}
-              </dd>
-              {game.build && (
-                <>
-                  <dt className="text-dim">{t("settings.game.steamBuild")}</dt>
-                  <dd className="font-mono text-muted">{game.build}</dd>
-                </>
-              )}
-            </dl>
-          )}
-          <Field label={t("settings.game.configDir")} hint={t("settings.game.configDirHint", { dir: game?.configDir ?? "–" })}>
-            <div className="flex gap-2">
-              <Input
-                value={configDir}
-                onChange={(e) => setConfigDir(e.target.value)}
-                placeholder={t("common.label.auto")}
-                className="font-mono text-xs"
-              />
-              <Button disabled={configDir === (s.configDir ?? "")} onClick={() => save({ configDir: configDir.trim() || null })}>
-                {t("common.action.accept")}
-              </Button>
-            </div>
-          </Field>
-        </Section>
-
-        <Section title={t("settings.section.launch")} id="launch-settings">
-          <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
-            <Select
-              align="end"
-              ariaLabel={t("settings.launch.method")}
-              value={s.launchMethod}
-              onChange={(value) => save({ launchMethod: value as Settings["launchMethod"] })}
-              options={[
-                { value: "auto", label: t("common.label.auto") },
-                { value: "proton", label: t("settings.launch.proton") },
-              ]}
-            />
-          </Row>
-          <>
-            {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
-            {(
-              [
-                { field: "exe", label: t("settings.launch.profileExe") },
-                { field: "prefix", label: t("settings.launch.profilePrefix"), hint: t("settings.launch.profilePrefixHint") },
-                { field: "runner", label: t("settings.launch.profileRunner"), hint: t("settings.launch.profileRunnerHint") },
-              ] as const
-            ).map(({ field, label, ...info }) => (
-              <Field key={field} label={label} hint={"hint" in info ? info.hint : undefined}>
-                <div className="flex gap-2">
-                  <Input
-                    aria-label={label}
-                    value={launchProfile[field]}
-                    onChange={(e) => setLaunchProfile({ ...launchProfile, [field]: e.target.value })}
-                    list={field === "runner" ? "proton-runners" : undefined}
-                    className="min-w-0 flex-1 font-mono text-xs"
-                  />
-                  <Button icon={<FolderOpen size={15} />} onClick={() => browseProfilePath(field, label)}>
-                    {t("common.action.select")}
-                  </Button>
-                </div>
-              </Field>
-            ))}
-            <datalist id="proton-runners">
-              {protonRunners.map((path) => (
-                <option key={path} value={path} />
-              ))}
-            </datalist>
-            <Button
-              disabled={!game?.valid || Object.values(launchProfile).some((path) => !path.trim())}
-              onClick={async () => {
-                const { exe, prefix, runner } = launchProfile;
-                const next = await run(() => api.saveLaunchProfile({ exe: exe.trim(), prefix: prefix.trim(), runner: runner.trim() }));
-                if (next) setState(next);
-              }}
-            >
-              {t("settings.launch.saveProfile")}
-            </Button>
-            <Row label={t("settings.launch.lutrisGame")} desc={lutrisError ?? t("settings.launch.lutrisHint")}>
-              <Button size="sm" disabled={!game?.valid || lutrisLoading} onClick={loadLutris}>
-                {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.findLutris")}
-              </Button>
             </Row>
-            {lutrisGames.length > 0 && (
-              <div className="flex items-center gap-2">
-                <Select
-                  className="min-w-0 flex-1"
-                  ariaLabel={t("settings.launch.lutrisGame")}
-                  value={lutrisId}
-                  onChange={setLutrisId}
-                  placeholder={t("settings.launch.chooseGame")}
-                  options={lutrisGames.map((entry) => ({
-                    value: String(entry.id),
-                    label: `${entry.name}${entry.runner ? ` (${entry.runner})` : ""}`,
-                  }))}
-                />
-                <Button
-                  disabled={!lutrisId}
-                  onClick={async () => {
-                    const next = await run(() => api.importLaunchProfile(Number(lutrisId)));
-                    if (next) setState(next);
-                  }}
-                >
-                  {t(savedProfile?.lutrisId === Number(lutrisId) ? "settings.launch.reimport" : "settings.launch.import")}
+          </Panel>
+        </section>
+
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.game")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Field label={t("settings.game.folder")}>
+              <div className="flex gap-2">
+                <Input readOnly value={game?.path ?? ""} className="font-mono" />
+                <Button icon={<FolderSearch size={15} />} onClick={browseGame}>
+                  {t("common.action.change")}
                 </Button>
+                <Button
+                  variant="ghost"
+                  icon={<FolderOpen size={15} />}
+                  onClick={() => run(() => api.openLocation("game"))}
+                  aria-label={t("shell.topbar.openGameFolder")}
+                />
               </div>
-            )}
-          </>
-          <Field label={t("settings.launch.args")} hint={t("settings.launch.argsHint")}>
-            <div className="flex gap-2">
-              <Input value={args} onChange={(e) => setArgs(e.target.value)} className="font-mono text-xs" />
-              <Button disabled={args === s.launchArgs} onClick={() => save({ launchArgs: args })}>
-                {t("common.action.accept")}
-              </Button>
-            </div>
-          </Field>
-        </Section>
-
-        <Section title={t("settings.section.mangohud")}>
-          <MangoHudPanel
-            settings={s.mangohud}
-            onSave={(patch) =>
-              save((base) => ({ ...base, mangohud: { ...base.mangohud, ...patch } }))
-            }
-          />
-        </Section>
-
-        <Section title={t("settings.section.installation")}>
-          <Row label={t("settings.install.preserve")} desc={t("settings.install.preserveHint")}>
-            <Toggle
-              label={t("settings.install.preserveToggle")}
-              checked={s.preserveStructure}
-              onChange={(v) => save({ preserveStructure: v })}
-            />
-          </Row>
-          {!s.preserveStructure && (
-            <Row label={t("settings.install.pSuffix")} desc={t("settings.install.pSuffixHint")}>
-              <Toggle label={t("settings.install.pSuffixToggle")} checked={s.addPSuffix} onChange={(v) => save({ addPSuffix: v })} />
-            </Row>
-          )}
-        </Section>
-
-        <Section title={t("settings.section.nexus")}>
-          {!state.nexusEnabled ? (
-            <p className="text-[13px] leading-relaxed text-muted">{t("settings.nexus.disabled")}</p>
-          ) : (
-            <>
-              {state.nexusUser || s.nexusApiKey ? (
-                <Row
-                  label={
-                    state.nexusUser ? t("settings.nexus.connectedAs", { name: state.nexusUser.name }) : t("settings.nexus.apiKeySaved")
-                  }
-                  desc={
-                    state.nexusUser
-                      ? state.nexusUser.isPremium
-                        ? t("settings.nexus.premium")
-                        : t("settings.nexus.free")
-                      : t("settings.nexus.keyPending")
-                  }
-                >
-                  <Button
-                    variant="ghost"
-                    icon={<LogOut size={15} />}
-                    onClick={async () => {
-                      const next = await run(() => api.nexusLogout());
-                      if (next) setState(next);
-                    }}
-                  >
-                    {t("common.action.signOut")}
-                  </Button>
-                </Row>
-              ) : (
-                <Field
-                  label={t("settings.nexus.apiKeyLabel")}
-                  hint={
-                    <>
-                      <button
-                        className="text-accent hover:underline"
-                        onClick={() => run(() => api.openUrl("https://www.nexusmods.com/users/myaccount?tab=api%20access"))}
-                      >
-                        {t("settings.nexus.apiKeyLink")} <ExternalLink size={11} className="inline" />
-                      </button>{" "}
-                      {t("settings.nexus.apiKeyHint")}
-                    </>
-                  }
-                >
-                  <div className="flex gap-2">
-                    <Input
-                      type="password"
-                      value={key}
-                      onChange={(e) => setKey(e.target.value)}
-                      placeholder={t("settings.nexus.apiKeyPlaceholder")}
-                      className="font-mono text-xs"
-                    />
-                    <Button
-                      variant="primary"
-                      icon={<KeyRound size={15} />}
-                      disabled={key.trim().length < 10}
+            </Field>
+            {detected.filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase()).length > 0 && (
+              <div className="text-xs text-muted">
+                {t("settings.game.otherInstalls")}{" "}
+                {detected
+                  .filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase())
+                  .map((d) => (
+                    <TextButton
+                      key={d.path}
+                      size="sm"
+                      className="mr-3"
                       onClick={async () => {
-                        const next = await run(() => api.nexusLogin(key), { busy: t("settings.nexus.checkingKey") });
-                        if (next) {
-                          setState(next);
-                          setKey("");
-                          toast("success", t("settings.nexus.connectedToast", { name: next.nexusUser?.name ?? "" }));
-                        }
+                        const next = await run(() => api.setGamePath(d.path, d.platform));
+                        if (next) setState(next);
                       }}
                     >
-                      {t("settings.nexus.connect")}
+                      {t(platformLabel[d.platform])} ({d.path})
+                    </TextButton>
+                  ))}
+              </div>
+            )}
+            <Row label={t("settings.game.platform")} desc={t("settings.game.platformHint")}>
+              <Select
+                align="end"
+                ariaLabel={t("settings.game.platform")}
+                value={s.platform}
+                onChange={(value) => save({ platform: value as Settings["platform"] })}
+                options={Object.entries(platformLabel).map(([key, label]) => ({
+                  value: key,
+                  label: key === "unknown" ? t("common.label.auto") : t(label),
+                }))}
+              />
+            </Row>
+            {game && (
+              <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-xs">
+                <dt className="text-dim">{t("settings.game.modsFolder")}</dt>
+                <dd className="font-mono text-muted">{game.modsDir}</dd>
+                <dt className="text-dim">UE4SS</dt>
+                <dd className="text-muted">
+                  {game.ue4ssInstalled ? t("settings.game.ue4ssInstalled", { dir: game.ue4ssModsDir }) : t("settings.game.ue4ssMissing")}
+                </dd>
+                {game.build && (
+                  <>
+                    <dt className="text-dim">{t("settings.game.steamBuild")}</dt>
+                    <dd className="font-mono text-muted">{game.build}</dd>
+                  </>
+                )}
+              </dl>
+            )}
+            <Field label={t("settings.game.configDir")} hint={t("settings.game.configDirHint", { dir: game?.configDir ?? "–" })}>
+              <div className="flex gap-2">
+                <Input
+                  value={configDir}
+                  onChange={(e) => setConfigDir(e.target.value)}
+                  placeholder={t("common.label.auto")}
+                  className="font-mono"
+                />
+                <Button disabled={configDir === (s.configDir ?? "")} onClick={() => save({ configDir: configDir.trim() || null })}>
+                  {t("common.action.accept")}
+                </Button>
+              </div>
+            </Field>
+          </Panel>
+        </section>
+
+        <section className="mt-8" id="launch-settings">
+          <SectionTitle>{t("settings.section.launch")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
+              <Select
+                align="end"
+                ariaLabel={t("settings.launch.method")}
+                value={s.launchMethod}
+                onChange={(value) => save({ launchMethod: value as Settings["launchMethod"] })}
+                options={[
+                  { value: "auto", label: t("common.label.auto") },
+                  { value: "proton", label: t("settings.launch.proton") },
+                ]}
+              />
+            </Row>
+            <>
+              {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
+              {(
+                [
+                  { field: "exe", label: t("settings.launch.profileExe") },
+                  { field: "prefix", label: t("settings.launch.profilePrefix"), hint: t("settings.launch.profilePrefixHint") },
+                  { field: "runner", label: t("settings.launch.profileRunner"), hint: t("settings.launch.profileRunnerHint") },
+                ] as const
+              ).map(({ field, label, ...info }) => (
+                <Field key={field} label={label} hint={"hint" in info ? info.hint : undefined}>
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label={label}
+                      value={launchProfile[field]}
+                      onChange={(e) => setLaunchProfile({ ...launchProfile, [field]: e.target.value })}
+                      list={field === "runner" ? "proton-runners" : undefined}
+                      className="min-w-0 flex-1 font-mono"
+                    />
+                    <Button icon={<FolderOpen size={15} />} onClick={() => browseProfilePath(field, label)}>
+                      {t("common.action.select")}
                     </Button>
                   </div>
                 </Field>
-              )}
-              <Row label={t("settings.nexus.nxmLabel")} desc={t("settings.nexus.nxmHint")}>
-                <Toggle label={t("settings.nexus.nxmToggle")} checked={s.nxmHandler} onChange={(v) => save({ nxmHandler: v })} />
-              </Row>
-              <Row label={t("settings.nexus.autoInstall")}>
-                <Toggle
-                  label={t("settings.nexus.autoInstallToggle")}
-                  checked={s.autoInstallDownloads}
-                  onChange={(v) => save({ autoInstallDownloads: v })}
-                />
-              </Row>
-              <Row label={t("settings.nexus.checkOnStart")}>
-                <Toggle
-                  label={t("settings.nexus.checkOnStartToggle")}
-                  checked={s.checkUpdatesOnStart}
-                  onChange={(v) => save({ checkUpdatesOnStart: v })}
-                />
-              </Row>
-            </>
-          )}
-        </Section>
-
-        <Section title={t("settings.section.data")}>
-          <Row label={t("settings.data.folder")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
-            <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>
-              {t("common.action.open")}
-            </Button>
-          </Row>
-          <Row
-            label={t("settings.data.library")}
-            desc={
-              <span className="font-mono break-all">
-                {state.libraryDir}
-                {!customLibrary && <span className="text-dim"> · {t("common.label.default")}</span>}
-              </span>
-            }
-          >
-            <div className="flex items-center gap-2">
-              <Button icon={<FolderSearch size={15} />} onClick={changeLibrary}>
-                {t("common.action.change")}
+              ))}
+              <datalist id="proton-runners">
+                {protonRunners.map((path) => (
+                  <option key={path} value={path} />
+                ))}
+              </datalist>
+              <Button
+                disabled={!game?.valid || Object.values(launchProfile).some((path) => !path.trim())}
+                onClick={async () => {
+                  const { exe, prefix, runner } = launchProfile;
+                  const next = await run(() => api.saveLaunchProfile({ exe: exe.trim(), prefix: prefix.trim(), runner: runner.trim() }));
+                  if (next) setState(next);
+                }}
+              >
+                {t("settings.launch.saveProfile")}
               </Button>
-              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>
+              <Row label={t("settings.launch.lutrisGame")} desc={lutrisError ?? t("settings.launch.lutrisHint")}>
+                <Button size="sm" disabled={!game?.valid || lutrisLoading} onClick={loadLutris}>
+                  {lutrisLoading ? t("settings.launch.searching") : t("settings.launch.findLutris")}
+                </Button>
+              </Row>
+              {lutrisGames.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <Select
+                    className="min-w-0 flex-1"
+                    ariaLabel={t("settings.launch.lutrisGame")}
+                    value={lutrisId}
+                    onChange={setLutrisId}
+                    placeholder={t("settings.launch.chooseGame")}
+                    options={lutrisGames.map((entry) => ({
+                      value: String(entry.id),
+                      label: `${entry.name}${entry.runner ? ` (${entry.runner})` : ""}`,
+                    }))}
+                  />
+                  <Button
+                    disabled={!lutrisId}
+                    onClick={async () => {
+                      const next = await run(() => api.importLaunchProfile(Number(lutrisId)));
+                      if (next) setState(next);
+                    }}
+                  >
+                    {t(savedProfile?.lutrisId === Number(lutrisId) ? "settings.launch.reimport" : "settings.launch.import")}
+                  </Button>
+                </div>
+              )}
+            </>
+            <Field label={t("settings.launch.args")} hint={t("settings.launch.argsHint")}>
+              <div className="flex gap-2">
+                <Input value={args} onChange={(e) => setArgs(e.target.value)} className="font-mono" />
+                <Button disabled={args === s.launchArgs} onClick={() => save({ launchArgs: args })}>
+                  {t("common.action.accept")}
+                </Button>
+              </div>
+            </Field>
+          </Panel>
+        </section>
+
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.mangohud")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <MangoHudPanel
+              settings={s.mangohud}
+              onSave={(patch) =>
+                save((base) => ({ ...base, mangohud: { ...base.mangohud, ...patch } }))
+              }
+            />
+          </Panel>
+        </section>
+
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.installation")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Row label={t("settings.install.preserve")} desc={t("settings.install.preserveHint")}>
+              <Toggle
+                label={t("settings.install.preserveToggle")}
+                checked={s.preserveStructure}
+                onChange={(v) => save({ preserveStructure: v })}
+              />
+            </Row>
+            {!s.preserveStructure && (
+              <Row label={t("settings.install.pSuffix")} desc={t("settings.install.pSuffixHint")}>
+                <Toggle label={t("settings.install.pSuffixToggle")} checked={s.addPSuffix} onChange={(v) => save({ addPSuffix: v })} />
+              </Row>
+            )}
+          </Panel>
+        </section>
+
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.nexus")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            {!state.nexusEnabled ? (
+              <p className="text-sm leading-relaxed text-muted">{t("settings.nexus.disabled")}</p>
+            ) : (
+              <>
+                {state.nexusUser || s.nexusApiKey ? (
+                  <Row
+                    label={
+                      state.nexusUser ? t("settings.nexus.connectedAs", { name: state.nexusUser.name }) : t("settings.nexus.apiKeySaved")
+                    }
+                    desc={
+                      state.nexusUser
+                        ? state.nexusUser.isPremium
+                          ? t("settings.nexus.premium")
+                          : t("settings.nexus.free")
+                        : t("settings.nexus.keyPending")
+                    }
+                  >
+                    <Button
+                      variant="ghost"
+                      icon={<LogOut size={15} />}
+                      onClick={async () => {
+                        const next = await run(() => api.nexusLogout());
+                        if (next) setState(next);
+                      }}
+                    >
+                      {t("common.action.signOut")}
+                    </Button>
+                  </Row>
+                ) : (
+                  <Field
+                    label={t("settings.nexus.apiKeyLabel")}
+                    hint={
+                      <>
+                        <TextButton
+                          size="sm"
+                          onClick={() => run(() => api.openUrl("https://www.nexusmods.com/users/myaccount?tab=api%20access"))}
+                        >
+                          {t("settings.nexus.apiKeyLink")} <ExternalLink size={11} className="inline" />
+                        </TextButton>{" "}
+                        {t("settings.nexus.apiKeyHint")}
+                      </>
+                    }
+                  >
+                    <div className="flex gap-2">
+                      <Input
+                        type="password"
+                        value={key}
+                        onChange={(e) => setKey(e.target.value)}
+                        placeholder={t("settings.nexus.apiKeyPlaceholder")}
+                        className="font-mono"
+                      />
+                      <Button
+                        variant="primary"
+                        icon={<KeyRound size={15} />}
+                        disabled={key.trim().length < 10}
+                        onClick={async () => {
+                          const next = await run(() => api.nexusLogin(key), { busy: t("settings.nexus.checkingKey") });
+                          if (next) {
+                            setState(next);
+                            setKey("");
+                            toast("success", t("settings.nexus.connectedToast", { name: next.nexusUser?.name ?? "" }));
+                          }
+                        }}
+                      >
+                        {t("settings.nexus.connect")}
+                      </Button>
+                    </div>
+                  </Field>
+                )}
+                <Row label={t("settings.nexus.nxmLabel")} desc={t("settings.nexus.nxmHint")}>
+                  <Toggle label={t("settings.nexus.nxmToggle")} checked={s.nxmHandler} onChange={(v) => save({ nxmHandler: v })} />
+                </Row>
+                <Row label={t("settings.nexus.autoInstall")}>
+                  <Toggle
+                    label={t("settings.nexus.autoInstallToggle")}
+                    checked={s.autoInstallDownloads}
+                    onChange={(v) => save({ autoInstallDownloads: v })}
+                  />
+                </Row>
+                <Row label={t("settings.nexus.checkOnStart")}>
+                  <Toggle
+                    label={t("settings.nexus.checkOnStartToggle")}
+                    checked={s.checkUpdatesOnStart}
+                    onChange={(v) => save({ checkUpdatesOnStart: v })}
+                  />
+                </Row>
+              </>
+            )}
+          </Panel>
+        </section>
+
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.data")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Row label={t("settings.data.folder")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
+              <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>
                 {t("common.action.open")}
               </Button>
-              {customLibrary && (
-                <Button variant="ghost" onClick={resetLibrary}>
-                  {t("common.label.default")}
+            </Row>
+            <Row
+              label={t("settings.data.library")}
+              desc={
+                <span className="font-mono break-all">
+                  {state.libraryDir}
+                  {!customLibrary && <span className="text-dim"> · {t("common.label.default")}</span>}
+                </span>
+              }
+            >
+              <div className="flex items-center gap-2">
+                <Button icon={<FolderSearch size={15} />} onClick={changeLibrary}>
+                  {t("common.action.change")}
                 </Button>
-              )}
-            </div>
-          </Row>
-          <p className="text-xs leading-relaxed text-dim">{t("settings.data.libraryHint")}</p>
-          <p className="text-xs leading-relaxed text-dim">
-            {t("settings.data.portableBefore")} <code className="font-mono">portable.txt</code> {t("settings.data.portableAfter")}
-          </p>
-        </Section>
+                <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("library"))}>
+                  {t("common.action.open")}
+                </Button>
+                {customLibrary && (
+                  <Button variant="ghost" onClick={resetLibrary}>
+                    {t("common.label.default")}
+                  </Button>
+                )}
+              </div>
+            </Row>
+            <p className="text-xs leading-relaxed text-dim">{t("settings.data.libraryHint")}</p>
+            <p className="text-xs leading-relaxed text-dim">
+              {t("settings.data.portableBefore")} <code className="font-mono">portable.txt</code> {t("settings.data.portableAfter")}
+            </p>
+          </Panel>
+        </section>
 
-        <Section title={t("settings.section.about")}>
-          <AboutSection />
-        </Section>
+        <section className="mt-8">
+          <SectionTitle>{t("settings.section.about")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <AboutSection />
+          </Panel>
+        </section>
       </div>
     </div>
   );

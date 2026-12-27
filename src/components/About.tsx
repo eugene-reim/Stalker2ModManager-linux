@@ -4,7 +4,7 @@ import { ExternalLink, ScrollText } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { t, type MessageKey } from "../i18n";
-import { Button, Modal } from "./ui";
+import { Button, Modal, SubsectionTitle, TextButton } from "./ui";
 
 export const REPO_URL = "https://github.com/eugene-reim/Stalker2ModManager-linux";
 
@@ -34,7 +34,7 @@ export function AboutSection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3 text-[13px]">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="font-mono text-muted">S2MM v{state.appVersion}</span>
         <span className="text-dim">·</span>
         <span className="text-muted">{t("about.license")}</span>
@@ -53,13 +53,11 @@ export function AboutSection() {
       </div>
 
       <div>
-        <h3 className="label-caps mb-2 text-xs text-dim">{t("about.credits.title")}</h3>
-        <ul className="space-y-1.5 text-[13px]">
+        <SubsectionTitle>{t("about.credits.title")}</SubsectionTitle>
+        <ul className="space-y-1.5 text-sm">
           {CREDITS.map((c) => (
             <li key={c.name}>
-              <button className="text-accent hover:underline" onClick={() => run(() => api.openUrl(c.url))}>
-                {c.name}
-              </button>
+              <TextButton onClick={() => run(() => api.openUrl(c.url))}>{c.name}</TextButton>
               <span className="text-muted"> – {t(c.what)}</span>
             </li>
           ))}
@@ -70,7 +68,7 @@ export function AboutSection() {
 
       {notices !== null && (
         <Modal title={t("about.notices.title")} onClose={() => setNotices(null)} width="max-w-4xl">
-          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-muted">{notices}</pre>
+          <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 text-muted">{notices}</pre>
         </Modal>
       )}
     </div>

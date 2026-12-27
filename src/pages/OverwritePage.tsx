@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Archive, Eraser, FileArchive, Merge } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Empty, Input, confirmDialog } from "../components/ui";
+import { Button, Empty, Input, PageHeader, Panel, confirmDialog } from "../components/ui";
 import { Select } from "../components/Select";
 import { t } from "../i18n";
 
@@ -50,16 +50,22 @@ export function OverwritePage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-line px-6 py-4">
-        <div>
-          <h1 className="font-display text-2xl font-semibold tracking-wide">{t("overwrite.page.title")}</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted">{t("overwrite.page.description")}</p>
-          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</p>
+        <div className="min-w-0 flex-1 [&>header]:mb-0">
+          <PageHeader
+            title={t("overwrite.page.title")}
+            description={
+              <span className="block max-w-3xl">
+                <span className="block">{t("overwrite.page.description")}</span>
+                <span className="mt-1 block text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</span>
+              </span>
+            }
+          />
         </div>
         <span className="font-mono text-sm text-dim">{files.length}</span>
       </div>
 
       <div className="grid gap-4 border-b border-line px-6 py-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-line bg-panel p-4">
+        <Panel>
           <div className="mb-2 flex items-center gap-2 text-sm font-medium">
             <Archive size={16} className="text-accent" />
             {t("overwrite.create.title")}
@@ -70,9 +76,9 @@ export function OverwritePage() {
               {t("common.action.create")}
             </Button>
           </div>
-        </div>
+        </Panel>
 
-        <div className="rounded-lg border border-line bg-panel p-4">
+        <Panel>
           <div className="mb-2 flex items-center gap-2 text-sm font-medium">
             <Merge size={16} className="text-accent" />
             {t("overwrite.sync.title")}
@@ -90,7 +96,7 @@ export function OverwritePage() {
               {t("common.action.sync")}
             </Button>
           </div>
-        </div>
+        </Panel>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
@@ -99,16 +105,18 @@ export function OverwritePage() {
             {t("overwrite.empty.description")}
           </Empty>
         ) : (
-          <ul className="divide-y divide-line rounded-lg border border-line bg-panel">
-            {files.map((file) => (
-              <li key={file} className="flex items-center gap-3 px-4 py-2.5 font-mono text-xs">
-                <FileArchive size={14} className="shrink-0 text-dim" />
-                <span className="min-w-0 flex-1 truncate" title={file}>
-                  {file}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <Panel className="p-0!">
+            <ul className="divide-y divide-line">
+              {files.map((file) => (
+                <li key={file} className="flex items-center gap-3 px-4 py-2.5 font-mono text-xs">
+                  <FileArchive size={14} className="shrink-0 text-dim" />
+                  <span className="min-w-0 flex-1 truncate" title={file}>
+                    {file}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Panel>
         )}
       </div>
 

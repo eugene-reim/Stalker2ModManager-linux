@@ -1,0 +1,491 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+// Shared primitive owners are allowed to contain the raw controls and exact
+// scale classes that implement the standardized primitives.
+const PRIMITIVE_OWNERS = new Set([
+  "src/components/ui.tsx",
+  "src/components/Select.tsx",
+  "src/components/Menu.tsx",
+]);
+
+// All screens are migrated; keep this set empty so raw controls cannot return.
+export const GRANDFATHERED = new Set();
+
+// Documented exceptions that remain after migration.
+export const ALLOWED_EXCEPTIONS = [
+  {
+    file: "src/components/ModFileTree.tsx",
+    pattern: /<button\b/,
+    reason: "tree-row expand buttons keep custom indentation and row click handling",
+  },
+  {
+    file: "src/components/Shell.tsx",
+    pattern: /font-display text-2xl|shell\.app\.name/,
+    reason: "Shell brand wordmark and app name keep their existing brand typography",
+  },
+  {
+    file: "src/pages/TweaksPage.tsx",
+    pattern: /<input\b[\s\S]*?\btype="range"/,
+    reason: "range sliders cannot use the text Input primitive",
+  },
+];
+
+const RAW_CONTROL_PATTERN = /<(input|textarea|select|button)\b/g;
+const OFF_SCALE_TEXT_PATTERNS = [
+  "text-[10.5px]",
+  "text-[11px]",
+  "text-[11.5px]",
+  "text-[12px]",
+  "text-[13px]",
+  "text-[14px]",
+  "text-[15px]",
+  "text-[22px]",
+  "font-display text-2xl",
+  "text-4xl",
+];
+
+function extractTag(content, start) {
+  let quote = null;
+  let braces = 0;
+  for (let index = start; index < content.length; index++) {
+    const char = content[index];
+    if (quote) {
+      if (char === "\\") {
+        index++;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") {
+      braces++;
+      continue;
+    }
+    if (char === "}") {
+      if (braces > 0) braces--;
+      continue;
+    }
+    if (char === ">" && braces === 0) return content.slice(start, index + 1);
+  }
+  return content.slice(start);
+}
+
+function lineStarts(content) {
+  const starts = [0];
+  for (let index = 0; index < content.length; index++) {
+    if (content[index] === "\n") starts.push(index + 1);
+  }
+  return starts;
+}
+
+function lineNumberAt(starts, index) {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (starts[middle] <= index) low = middle + 1;
+    else high = middle - 1;
+  }
+  return high + 1;
+}
+
+function scanSource(file, content) {
+  const violations = [];
+  const starts = lineStarts(content);
+  const rawControl = new RegExp(RAW_CONTROL_PATTERN.source, "g");
+  let match;
+  while ((match = rawControl.exec(content))) {
+    const tag = extractTag(content, match.index);
+    violations.push({
+      file,
+      line: lineNumberAt(starts, match.index),
+      rule: "raw-control",
+      match: `<${match[1]}`,
+      context: tag,
+    });
+  }
+  const tagPattern = /<[A-Za-z][\w.-]*\b/g;
+  let tagMatch;
+  while ((tagMatch = tagPattern.exec(content))) {
+    const tag = extractTag(content, tagMatch.index);
+    if (tag.includes("rounded-lg border") && tag.includes("bg-panel")) {
+      violations.push({
+        file,
+        line: lineNumberAt(starts, tagMatch.index),
+        rule: "duplicated-panel",
+        match: "rounded-lg border + bg-panel",
+        context: tag,
+      });
+    }
+  }
+  const lines = content.split("\n");
+  lines.forEach((line, index) => {
+    const lineNumber = index + 1;
+    for (const pattern of OFF_SCALE_TEXT_PATTERNS) {
+      if (line.includes(pattern)) {
+        violations.push({ file, line: lineNumber, rule: "off-scale-text", match: pattern, context: line });
+      }
+    }
+  });
+  return violations;
+}
+
+export function findViolations(contentByFile, options = {}) {
+  const grandfathered = options.grandfathered ?? GRANDFATHERED;
+  const exceptions = options.exceptions ?? ALLOWED_EXCEPTIONS;
+  const violations = [];
+  for (const [file, content] of contentByFile) {
+    if (PRIMITIVE_OWNERS.has(file) || grandfathered.has(file)) continue;
+    for (const violation of scanSource(file, String(content))) {
+      const exempt = exceptions.some(
+        (exception) => exception.file === file && exception.pattern.test(violation.context),
+      );
+      if (exempt) continue;
+      violations.push({
+        file: violation.file,
+        line: violation.line,
+        rule: violation.rule,
+        match: violation.match,
+      });
+    }
+  }
+  return violations;
+}
+
+function exportedBlock(source, name) {
+  const marker = `export function ${name}`;
+  const start = source.indexOf(marker);
+  assert.ok(start !== -1, `ui.tsx must export ${name}`);
+  const rest = source.slice(start + 1);
+  const next = rest.search(/\nexport (function|const|interface|type) /);
+  return next === -1 ? source.slice(start) : source.slice(start, start + 1 + next);
+}
+
+function assertIncludes(source, values, label) {
+  for (const value of values) {
+    assert.ok(source.includes(value), `${label} must include ${JSON.stringify(value)}`);
+  }
+}
+
+test("shared primitives export the standardized component set", () => {
+  const source = readFileSync("src/components/ui.tsx", "utf8");
+  const names = [
+    "PageHeader",
+    "SubsectionTitle",
+    "Panel",
+    "CardButton",
+    "TextButton",
+    "Tabs",
+    "PillFilter",
+    "Textarea",
+    "NavItem",
+    "Radio",
+    "Overlay",
+  ];
+  for (const name of names) {
+    assert.match(source, new RegExp(`export function ${name}\\b`), `ui.tsx must export ${name}`);
+  }
+
+  assertIncludes(
+    exportedBlock(source, "PageHeader"),
+    [
+      "mb-5 flex items-start justify-between gap-4",
+      "font-display text-3xl font-semibold tracking-wide text-text",
+      "mt-1 text-sm text-muted",
+      "flex shrink-0 items-center gap-2",
+    ],
+    "PageHeader",
+  );
+  assertIncludes(
+    exportedBlock(source, "SubsectionTitle"),
+    ["mb-2 flex items-center justify-between gap-3", "label-caps text-xs text-dim"],
+    "SubsectionTitle",
+  );
+  assertIncludes(exportedBlock(source, "Panel"), ["rounded-lg border border-line bg-panel p-4"], "Panel");
+  assertIncludes(
+    exportedBlock(source, "CardButton"),
+    ["rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40"],
+    "CardButton",
+  );
+  assertIncludes(
+    exportedBlock(source, "TextButton"),
+    [
+      'tone = "accent"',
+      'tone?: "accent" | "ok" | "danger"',
+      "text-accent",
+      "text-ok",
+      "text-danger",
+      "hover:underline disabled:opacity-40 disabled:no-underline",
+      "text-xs",
+      "text-sm",
+    ],
+    "TextButton",
+  );
+  const tabs = exportedBlock(source, "Tabs");
+  assert.match(tabs, /aria-selected=/);
+  assertIncludes(
+    tabs,
+    [
+      "flex items-center gap-1 border-b border-line",
+      "border-b-2 px-2.5 pb-2.5 pt-1 text-sm",
+      "border-accent text-text",
+      "border-transparent text-muted hover:text-text",
+    ],
+    "Tabs",
+  );
+  assertIncludes(
+    exportedBlock(source, "PillFilter"),
+    [
+      "inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors",
+      "bg-accent text-accent-ink font-semibold",
+      "text-muted hover:bg-hover hover:text-text",
+    ],
+    "PillFilter",
+  );
+  assertIncludes(
+    exportedBlock(source, "NavItem"),
+    [
+      "flex h-10 w-full items-center gap-2.5 px-3 text-sm",
+      "bg-raised text-text",
+      "text-muted hover:bg-hover/60 hover:text-text",
+      "absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent",
+    ],
+    "NavItem",
+  );
+  const radio = exportedBlock(source, "Radio");
+  assert.match(radio, /<input\b/);
+  assert.match(radio, /type="radio"/);
+  assert.match(radio, /name=\{name\}/);
+  assert.match(radio, /value=\{value\}/);
+  assert.match(radio, /checked=\{checked\}/);
+  assert.match(radio, /disabled=\{disabled\}/);
+  assert.match(radio, /onChange=\{/);
+  assert.match(radio, /label\?: string/);
+  assert.match(radio, /aria-label=\{label\}/);
+  assert.match(radio, /aria-describedby=\{describedBy\}/);
+  assert.doesNotMatch(radio, /role="radio"/);
+  assertIncludes(
+    radio,
+    [
+      "mt-0.5",
+      "h-[18px] w-[18px]",
+      "rounded-full",
+      "appearance-none",
+      "border-accent/70 bg-accent-soft text-accent",
+      "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40",
+      "disabled:opacity-40",
+      "radial-gradient",
+    ],
+    "Radio",
+  );
+  assertIncludes(
+    exportedBlock(source, "Overlay"),
+    ["fixed inset-0 flex items-center justify-center bg-black/60", '"z-40"', '"z-50"'],
+    "Overlay",
+  );
+  assertIncludes(
+    exportedBlock(source, "Textarea"),
+    [
+      "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs",
+      "rounded-md border border-line-strong bg-bg px-3 py-2 text-sm",
+    ],
+    "Textarea",
+  );
+});
+
+test("control primitives use only sm/md canonical sizes", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+
+  const iconButton = exportedBlock(ui, "IconButton");
+  assert.match(iconButton, /h-7 w-7/);
+  assert.match(iconButton, /h-9 w-9/);
+  assertIncludes(
+    iconButton,
+    ['tone = "muted"', 'tone?: "muted" | "dim"', "text-muted", "text-dim"],
+    "IconButton tone",
+  );
+
+  const input = exportedBlock(ui, "Input");
+  assert.match(input, /h-7/);
+  assert.match(input, /h-9/);
+  assert.match(input, /text-xs/);
+  assert.match(input, /text-sm/);
+  assert.doesNotMatch(input, /text-\[/);
+  assertIncludes(
+    input,
+    [
+      "h-7 px-2 text-xs",
+      "h-9 px-3 text-sm",
+      "pl-7",
+      "pl-9",
+      "left-2",
+      "left-3",
+      "[&_svg]:h-3.5",
+      "[&_svg]:w-3.5",
+      "relative ${className}",
+    ],
+    "Input",
+  );
+
+  const field = exportedBlock(ui, "Field");
+  assert.match(field, /text-sm/);
+  assert.doesNotMatch(field, /text-\[13px\]/);
+  assertIncludes(field, ["mb-1.5 block text-sm font-medium text-text"], "Field");
+
+  const empty = exportedBlock(ui, "Empty");
+  assert.match(empty, /text-xl/);
+  assert.doesNotMatch(empty, /text-2xl/);
+  assertIncludes(empty, ["font-display text-xl font-semibold tracking-wide text-text"], "Empty");
+
+  const select = readFileSync("src/components/Select.tsx", "utf8");
+  assert.match(select, /sm:\s*"h-7 rounded-md pl-2 pr-1\.5 text-xs"/);
+  assert.match(select, /<Menu[\s\S]*?\bsize=\{size\}[\s\S]*?\/>/);
+
+  const menu = readFileSync("src/components/Menu.tsx", "utf8");
+  assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
+  assert.match(menu, /size = "md"/);
+  assertIncludes(menu, ["py-0.5 text-xs", "py-1 text-sm", "h-7 px-2 text-xs", "h-8 px-2.5 text-sm"], "Menu");
+  assert.doesNotMatch(menu, /text-\[/);
+});
+
+test("keyboard and overlay contracts preserved", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+
+  const tabs = exportedBlock(ui, "Tabs");
+  assert.match(tabs, /role="tablist"/);
+  assert.match(tabs, /role="tab"/);
+
+  const modal = exportedBlock(ui, "Modal");
+  assert.match(modal, /keydown/);
+  assert.match(modal, /Escape/);
+  assert.match(modal, /<Overlay z=\{40\}/);
+
+  const overlay = exportedBlock(ui, "Overlay");
+  assert.match(overlay, /"z-40"/);
+  assert.match(overlay, /"z-50"/);
+
+  const css = readFileSync("src/styles.css", "utf8");
+  assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+
+  const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
+  assert.match(options, /<fieldset\b/);
+  assert.match(options, /<label\b[\s\S]*?<Radio\b/);
+  assert.doesNotMatch(options, /role="radio"/);
+  assert.match(options, /g\.kind === "atMostOne"/);
+  assert.match(options, /g\.kind === "all"/);
+  const radioTag = options.match(/<Radio\b[\s\S]*?\/>/)?.[0] ?? "";
+  assertIncludes(
+    radioTag,
+    [
+      "name={g.id}",
+      "value={o.id}",
+      "checked={checked}",
+      "disabled={g.kind === \"all\"}",
+      "aria-describedby={descriptionId}",
+      "onClick={() => {",
+    ],
+    "OptionsDialog Radio",
+  );
+  const checkboxTag = options.match(/<Checkbox\b[\s\S]*?\/>/)?.[0] ?? "";
+  assertIncludes(
+    checkboxTag,
+    [
+      "checked={checked}",
+      "disabled={g.kind === \"all\"}",
+      "label={o.name}",
+      "aria-describedby={descriptionId}",
+    ],
+    "OptionsDialog Checkbox",
+  );
+  assert.match(options, /id=\{descriptionId\}/);
+});
+
+test("source guard flags raw controls and off-scale sizes outside primitives", () => {
+  assert.equal(GRANDFATHERED.size, 0, "all screens must be migrated out of GRANDFATHERED");
+  const offending = [
+    '    <input value={name} onChange={(e) => setName(e.target.value)} />',
+    "    <textarea value={notes} />",
+    "    <select value={kind} />",
+    "    <button onClick={() => save()}>Save</button>",
+    '    <div className="text-[13px] font-display text-2xl text-4xl">Heading</div>',
+    '    <div className="rounded-lg border border-line bg-panel p-4">Panel</div>',
+  ].join("\n");
+  const violations = findViolations(new Map([["src/pages/Example.tsx", offending]]));
+  assert.equal(violations.filter((v) => v.rule === "raw-control").length, 4);
+  assert.equal(violations.filter((v) => v.rule === "off-scale-text").length, 3);
+  assert.equal(violations.filter((v) => v.rule === "duplicated-panel").length, 1);
+
+  const multilinePanel = new Map([
+    [
+      "src/pages/ExampleMultiline.tsx",
+      [
+        "    <div",
+        "      className={`mt-4 rounded-lg border border-line ${",
+        '        active ? "border-accent bg-raised" : "bg-panel"',
+        "      }`}",
+        "    >",
+        "      content",
+        "    </div>",
+      ].join("\n"),
+    ],
+  ]);
+  const multilineViolations = findViolations(multilinePanel);
+  assert.equal(multilineViolations.filter((v) => v.rule === "duplicated-panel").length, 1);
+
+  const separateTags = new Map([
+    [
+      "src/pages/ExampleSeparate.tsx",
+      '<div className="rounded-lg border border-line"></div>\n<div className="bg-panel"></div>',
+    ],
+  ]);
+  assert.deepEqual(findViolations(separateTags), []);
+
+  const skipped = new Map([
+    [
+      "src/components/ui.tsx",
+      '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
+    ],
+    ["src/pages/FutureScreen.tsx", '<button className="text-[13px]">x</button>'],
+  ]);
+  assert.deepEqual(findViolations(skipped, { grandfathered: new Set(["src/pages/FutureScreen.tsx"]) }), []);
+
+  const exceptionFixtures = new Map([
+    ["src/components/ModFileTree.tsx", '<button className="flex w-full">row</button>'],
+    [
+      "src/pages/TweaksPage.tsx",
+      '<input\n type="range"\n value={value}\n onChange={(e) => set(e.target.value)}\n />',
+    ],
+    [
+      "src/components/Shell.tsx",
+      '<div className="font-display text-2xl font-bold">S2MM</div>\n<div className="label-caps text-[10.5px]">{t("shell.app.name")}</div>',
+    ],
+  ]);
+  assert.deepEqual(findViolations(exceptionFixtures, { grandfathered: new Set() }), []);
+
+  const caught = new Map([
+    [
+      "src/pages/TweaksPage.tsx",
+      '<input type="number" value={count} onChange={(e) => setCount(e.target.value)} />',
+    ],
+    ["src/components/Shell.tsx", '<span className="text-[13px]">detail</span>'],
+  ]);
+  const caughtViolations = findViolations(caught, { grandfathered: new Set() });
+  assert.deepEqual(
+    caughtViolations.map((violation) => violation.rule).sort(),
+    ["off-scale-text", "raw-control"],
+  );
+
+  const files = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
+    .split("\n")
+    .filter((file) => file.endsWith(".tsx"));
+  const contentByFile = new Map(files.map((file) => [file, readFileSync(file, "utf8")]));
+  const real = findViolations(contentByFile);
+  assert.deepEqual(real, [], `UI standard violations: ${JSON.stringify(real)}`);
+});

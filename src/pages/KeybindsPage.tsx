@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { comboId } from "../keys";
 import { KeyCapture, KeyChip } from "../components/KeyCapture";
-import { Badge, Empty, IconButton } from "../components/ui";
+import { Badge, Checkbox, Empty, IconButton, Input, PageHeader, Panel, SectionTitle } from "../components/ui";
 import type { Binding } from "../types";
 import { t, tp, type MessageKey } from "../i18n";
 
@@ -64,31 +64,29 @@ export function KeybindsPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-8 py-7">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.keybinds")}</h1>
-        <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-          {t("keybinds.intro.before")}
-          <code className="font-mono text-text">RegisterKeyBind</code>
-          {t("keybinds.intro.after")}
-        </p>
+        <PageHeader
+          title={t("shell.nav.keybinds")}
+          description={
+            <>
+              {t("keybinds.intro.before")}
+              <code className="font-mono text-text">RegisterKeyBind</code>
+              {t("keybinds.intro.after")}
+            </>
+          }
+        />
 
         <div className="mt-5 flex items-center gap-3">
-          <div className="relative w-72">
-            <Search size={15} className="pointer-events-none absolute left-3 top-2.5 text-dim" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("keybinds.search.placeholder")}
-              aria-label={t("keybinds.search.label")}
-              className="h-9 w-full rounded-md border border-line-strong bg-bg pl-9 pr-3 text-sm placeholder:text-dim focus:border-accent focus:outline-none"
-            />
-          </div>
+          <Input
+            className="w-72"
+            size="md"
+            leadingIcon={<Search size={15} />}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("keybinds.search.placeholder")}
+            aria-label={t("keybinds.search.label")}
+          />
           <label className="flex items-center gap-2 text-sm text-muted">
-            <input
-              type="checkbox"
-              checked={onlyActive}
-              onChange={(e) => setOnlyActive(e.target.checked)}
-              className="accent-[var(--color-accent)]"
-            />
+            <Checkbox checked={onlyActive} onChange={setOnlyActive} label={t("keybinds.onlyActive")} />
             {t("keybinds.onlyActive")}
           </label>
           {modConflicts > 0 && (
@@ -109,11 +107,15 @@ export function KeybindsPage() {
         <div className="mt-6 space-y-6">
           {groups.map(([mod, items]) => (
             <section key={mod}>
-              <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">
+              <SectionTitle>
                 {mod}
-                {items[0].source === "game" && <span className="text-xs font-normal text-dim">{t("keybinds.conflictOnly")}</span>}
-              </h2>
-              <div className="divide-y divide-line rounded-lg border border-line bg-panel">
+                {items[0].source === "game" && (
+                  <span className="ml-2 font-sans text-xs font-normal normal-case tracking-normal text-dim">
+                    {t("keybinds.conflictOnly")}
+                  </span>
+                )}
+              </SectionTitle>
+              <Panel className="divide-y divide-line p-0!">
                 {items.map((b) => {
                   const clash = conflicts.get(comboId(b.key, b.modifiers));
                   const others = clash?.filter((o) => o.id !== b.id) ?? [];
@@ -122,7 +124,7 @@ export function KeybindsPage() {
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm">{b.action}</div>
                         {b.file && b.source !== "mcm" && (
-                          <div className="truncate font-mono text-[10.5px] text-dim">
+                          <div className="truncate font-mono text-xs text-dim">
                             {b.file}:{b.line}
                           </div>
                         )}
@@ -144,7 +146,7 @@ export function KeybindsPage() {
                     </div>
                   );
                 })}
-              </div>
+              </Panel>
             </section>
           ))}
         </div>

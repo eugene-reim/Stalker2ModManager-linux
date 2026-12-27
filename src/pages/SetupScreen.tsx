@@ -4,7 +4,7 @@ import { FolderSearch, HardDrive } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Logo } from "../components/Shell";
-import { Button, platformLabel } from "../components/ui";
+import { Button, CardButton, PageHeader, Panel, platformLabel } from "../components/ui";
 import { LANGUAGES, t, type Lang } from "../i18n";
 import type { DetectedInstall, Platform } from "../types";
 
@@ -103,25 +103,19 @@ export function SetupScreen() {
         </div>
         {needsLanguage ? (
           <>
-            <h1 className="font-display text-4xl font-semibold tracking-wide">{t("setup.language.title")}</h1>
-            <p className="mt-3 text-[15px] leading-relaxed text-muted">{t("setup.language.hint")}</p>
+            <PageHeader title={t("setup.language.title")} description={t("setup.language.hint")} />
             {errorAlert}
             <div className="mt-8 grid gap-2">
               {LANGUAGES.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  onClick={() => chooseLanguage(l.id)}
-                  className="flex w-full items-center rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:border-accent/60 hover:bg-raised"
-                >
+                <CardButton key={l.id} onClick={() => chooseLanguage(l.id)} className="flex w-full items-center hover:border-accent/60">
                   <span className="font-medium">{l.label}</span>
-                </button>
+                </CardButton>
               ))}
             </div>
           </>
         ) : (
           <>
-            <h1 className="font-display text-4xl font-semibold tracking-wide">{t("setup.found.title")}</h1>
+            <PageHeader title={t("setup.found.title")} />
             {state.game && !state.game.valid && (
               <p className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">
                 {t("setup.pathInvalid")}
@@ -132,27 +126,24 @@ export function SetupScreen() {
               {state.detected.map((d) => {
                 const active = selected?.path === d.path;
                 return (
-                  <button
+                  <CardButton
                     key={d.path}
-                    type="button"
                     aria-pressed={active}
                     onClick={() => select(d)}
-                    className={`flex w-full items-center gap-4 rounded-lg border px-4 py-3.5 text-left transition-colors ${
-                      active ? "border-accent bg-raised" : "border-line-strong bg-panel hover:border-accent/60 hover:bg-raised"
-                    }`}
+                    className={`flex w-full items-center gap-4 ${active ? "border-accent! bg-raised!" : "hover:border-accent/60"}`}
                   >
                     <HardDrive size={20} className="text-accent" />
                     <div className="min-w-0 flex-1">
                       <div className="font-medium">{t("setup.gameName")}</div>
                       <div className="mt-0.5 text-sm text-muted">{t(platformLabel[d.platform])}</div>
                     </div>
-                  </button>
+                  </CardButton>
                 );
               })}
               {state.detected.length === 0 && (
-                <p className="rounded-lg border border-line bg-panel px-4 py-3.5 text-sm text-muted">
-                  {t("setup.noneFound")}
-                </p>
+                <Panel className="px-4! py-3.5!">
+                  <p className="text-sm text-muted">{t("setup.noneFound")}</p>
+                </Panel>
               )}
               {selectedManual && selected && (
                 <div

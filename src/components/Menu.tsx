@@ -29,6 +29,7 @@ export function Menu({
   y,
   align = "start",
   role = "menu",
+  size = "md",
   minWidth,
   items,
   heading,
@@ -41,6 +42,7 @@ export function Menu({
   y: number;
   align?: "start" | "end";
   role?: "menu" | "listbox";
+  size?: "sm" | "md";
   minWidth?: number;
   items: MenuItem[];
   heading?: string;
@@ -52,6 +54,10 @@ export function Menu({
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
+  const classes =
+    size === "sm"
+      ? { container: "py-0.5 text-xs", row: "h-7 px-2 text-xs" }
+      : { container: "py-1 text-sm", row: "h-8 px-2.5 text-sm" };
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const enabled = items.flatMap((item, index) => (item.disabled ? [] : [index]));
   const [active, setActive] = useState<number | null>(enabled[0] ?? null);
@@ -161,10 +167,10 @@ export function Menu({
       // Inline because the global `:focus-visible` rule in styles.css is
       // unlayered and therefore outranks Tailwind's outline utilities.
       style={{ left: position?.left ?? 0, top: position?.top ?? 0, visibility: position ? "visible" : "hidden", minWidth, outline: "none" }}
-      className="fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(22rem,calc(100vw-16px))] overflow-y-auto rounded-md border border-line-strong bg-panel py-0.5 text-[13px] shadow-2xl"
+      className={`fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(22rem,calc(100vw-16px))] overflow-y-auto rounded-md border border-line-strong bg-panel ${classes.container} shadow-2xl`}
     >
       {heading && (
-        <div className="truncate px-3 pb-1 pt-1 font-display text-[10.5px] uppercase tracking-[0.06em] text-dim" title={heading}>
+        <div className="truncate px-3 pb-1 pt-1 font-display text-xs uppercase tracking-[0.06em] text-dim" title={heading}>
           {heading}
         </div>
       )}
@@ -180,7 +186,7 @@ export function Menu({
             title={item.disabled ? item.hint : undefined}
             onMouseEnter={() => !item.disabled && setActive(index)}
             onClick={() => select(item)}
-            className={`mx-1 flex select-none items-center gap-2 rounded px-2 py-1 ${
+            className={`mx-1 flex select-none items-center gap-2 rounded ${classes.row} ${
               item.disabled
                 ? "cursor-default text-dim"
                 : item.danger

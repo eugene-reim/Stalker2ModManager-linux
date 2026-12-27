@@ -411,7 +411,7 @@ export function UnmappedTree({
           {file.forced && <Badge tone="accent">{t("common.state.willInstall")}</Badge>}
         </div>
         <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 12 + 44 }}>
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim" title={file.target}>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={file.target}>
             → {file.target}
           </span>
           <IconButton label={t("common.action.changePath")} onClick={() => onEditFile(file)}>
@@ -468,7 +468,7 @@ export function UnmappedTree({
           </div>
           {dir && (
             <div className={`flex items-center gap-1.5 ${dir.forced ? "" : "opacity-60"}`} style={{ paddingLeft: depth * 12 + 22 }}>
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-dim" title={dir.target}>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={dir.target}>
                 → {dir.target}
               </span>
               <IconButton label={t("common.action.changeTarget")} onClick={() => onEditDir(dir)}>
