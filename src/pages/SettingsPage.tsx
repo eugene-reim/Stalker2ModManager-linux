@@ -97,16 +97,20 @@ export function SettingsPage() {
   const steamPlatform = (game?.platform ?? s.platform) === "steam";
   const customLibrary = !!s.libraryDir;
 
-  const save = (patch: Partial<Settings>) => {
+  const save = (patch: Partial<Settings> | ((base: Settings) => Settings)): Promise<boolean> => {
     const task = saveQueueRef.current.then(async () => {
       const base = latestSettingsRef.current ?? s;
-      const next = await run(() => api.saveSettings({ ...base, ...patch }));
-      if (next) {
-        latestSettingsRef.current = next.settings;
-        setState(next);
-      }
+      const nextSettings = typeof patch === "function" ? patch(base) : { ...base, ...patch };
+      const next = await run(() => api.saveSettings(nextSettings));
+      if (!next) return false;
+      latestSettingsRef.current = next.settings;
+      setState(next);
+      return true;
     });
-    saveQueueRef.current = task.catch(() => {});
+    saveQueueRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    );
     return task;
   };
 
@@ -333,7 +337,12 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.mangohud")}>
-          <MangoHudPanel settings={s.mangohud} onSave={(mangohud) => save({ mangohud })} />
+          <MangoHudPanel
+            settings={s.mangohud}
+            onSave={(patch) =>
+              save((base) => ({ ...base, mangohud: { ...base.mangohud, ...patch } }))
+            }
+          />
         </Section>
 
         <Section title={t("settings.section.installation")}>

@@ -403,11 +403,7 @@ impl Default for Db {
             version: 1,
             settings: Settings::default(),
             mods: Vec::new(),
-            profiles: vec![Profile {
-                id: "default".into(),
-                name: "Default".into(),
-                mods: Vec::new(),
-            }],
+            profiles: vec![Profile { id: "default".into(), name: "Default".into(), mods: Vec::new() }],
             active_profile: "default".into(),
             tools: Vec::new(),
         }
@@ -455,14 +451,10 @@ impl Db {
         let ids: Vec<String> = self.mods.iter().map(|m| m.id.clone()).collect();
         for p in &mut self.profiles {
             let mut seen = std::collections::HashSet::new();
-            p.mods
-                .retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
+            p.mods.retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
             for id in &ids {
                 if !p.mods.iter().any(|e| &e.id == id) {
-                    p.mods.push(ProfileMod {
-                        id: id.clone(),
-                        enabled: false,
-                    });
+                    p.mods.push(ProfileMod { id: id.clone(), enabled: false });
                 }
             }
         }
@@ -470,9 +462,7 @@ impl Db {
             let stale = m.update.as_ref().is_some_and(|update| {
                 update.available
                     && match (&update.latest_version, &m.version) {
-                        (Some(latest), Some(current)) => {
-                            !crate::util::version_is_newer(latest, current)
-                        }
+                        (Some(latest), Some(current)) => !crate::util::version_is_newer(latest, current),
                         _ => false,
                     }
             });
@@ -522,12 +512,8 @@ mod tests {
 
     #[test]
     fn saves_proton_as_a_launch_method() {
-        let settings: Settings =
-            serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
-        assert_eq!(
-            serde_json::to_value(settings).unwrap()["launchMethod"],
-            "proton"
-        );
+        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
+        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
     }
 
     #[test]
@@ -541,13 +527,9 @@ mod tests {
 
     #[test]
     fn legacy_steam_launch_method_migrates_to_auto() {
-        let settings: Settings =
-            serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
+        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
         assert_eq!(settings.launch_method, LaunchMethod::Auto);
-        assert_eq!(
-            serde_json::to_value(settings).unwrap()["launchMethod"],
-            "auto"
-        );
+        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "auto");
     }
 
     #[test]

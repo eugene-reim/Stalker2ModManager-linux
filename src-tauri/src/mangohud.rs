@@ -135,9 +135,9 @@ pub fn apply_launch_env(
     env: &mut BTreeMap<String, String>,
     settings: &MangoHudSettings,
     config: &Path,
-) {
+) -> Vec<String> {
     if !settings.enabled {
-        return;
+        return Vec::new();
     }
     env.insert("MANGOHUD".into(), "1".into());
     env.insert(
@@ -145,6 +145,7 @@ pub fn apply_launch_env(
         config.to_string_lossy().into_owned(),
     );
     env.remove("MANGOHUD_CONFIG");
+    vec!["MANGOHUD_CONFIG".into()]
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -165,6 +166,20 @@ fn installed_with(path_env: Option<&OsStr>, candidates: &[PathBuf]) -> bool {
     candidates.iter().any(|candidate| candidate.is_file())
 }
 
+fn absolute_path(value: Option<&OsStr>) -> Option<PathBuf> {
+    let path = PathBuf::from(value?);
+    path.is_absolute().then_some(path)
+}
+
+fn mangohud_install_candidate(
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let base = absolute_path(xdg_data_home)
+        .or_else(|| absolute_path(home).map(|home| home.join(".local/share")))?;
+    Some(base.join("vulkan/implicit_layer.d/MangoHud.json"))
+}
+
 pub fn installed() -> bool {
     let path_env = std::env::var_os("PATH");
     let mut candidates = vec![
@@ -176,11 +191,10 @@ pub fn installed() -> bool {
         PathBuf::from("/usr/share/vulkan/implicit_layer.d/MangoHud.x86_64.json"),
         PathBuf::from("/etc/vulkan/implicit_layer.d/MangoHud.json"),
     ];
-    if let Some(base) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        candidates.push(base.join("vulkan/implicit_layer.d/MangoHud.json"));
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    if let Some(candidate) = mangohud_install_candidate(xdg_data_home.as_deref(), home.as_deref()) {
+        candidates.push(candidate);
     }
     installed_with(path_env.as_deref(), &candidates)
 }
@@ -188,16 +202,20 @@ pub fn installed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{MangoHudSettings, Settings};
-    use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use crate::model::Settings;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("s2mm-mangohud-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn option_lines<'a>(render: &'a str, name: &str) -> Vec<&'a str> {
+        render
+            .lines()
+            .filter(|line| *line == name || line.starts_with(&format!("{name}=")))
+            .collect()
     }
 
     #[test]
@@ -262,19 +280,18 @@ mod tests {
     fn render_config_disables_default_on_options_when_unchecked() {
         let defaults = MangoHudSettings::default();
         let render = render_config(&defaults);
-        for expected in [
-            "fps",
-            "frame_timing",
-            "fps_metrics=avg,0.01",
-            "gpu_stats",
-            "gpu_temp",
-            "cpu_stats",
-        ] {
-            assert!(
-                render.contains(expected),
-                "missing {expected} in:\n{render}"
+        for expected in ["fps", "frame_timing", "gpu_stats", "gpu_temp", "cpu_stats"] {
+            assert_eq!(
+                option_lines(&render, expected),
+                vec![expected],
+                "unexpected {expected} lines in:\n{render}"
             );
         }
+        assert_eq!(
+            option_lines(&render, "fps_metrics"),
+            vec!["fps_metrics=avg,0.01"],
+            "unexpected fps_metrics lines in:\n{render}"
+        );
 
         let unchecked = MangoHudSettings {
             fps: false,
@@ -293,13 +310,15 @@ mod tests {
             "cpu_stats=0",
             "gpu_temp=0",
         ] {
-            assert!(
-                render.contains(expected),
-                "missing {expected} in:\n{render}"
+            let name = expected.trim_end_matches("=0");
+            assert_eq!(
+                option_lines(&render, name),
+                vec![expected],
+                "unexpected {name} lines in:\n{render}"
             );
         }
         assert!(
-            !render.contains("fps_metrics="),
+            option_lines(&render, "fps_metrics").is_empty(),
             "unexpected fps_metrics in:\n{render}"
         );
 
@@ -390,18 +409,35 @@ mod tests {
             low_0_1_percent: false,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("fps_metrics=avg,0.01"));
-        assert!(!render_config(&settings).contains("0.001"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "fps_metrics"),
+            vec!["fps_metrics=avg,0.01"],
+            "unexpected fps_metrics lines in:\n{render}"
+        );
 
         settings.low_0_1_percent = true;
-        assert!(render_config(&settings).contains("fps_metrics=avg,0.01,0.001"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "fps_metrics"),
+            vec!["fps_metrics=avg,0.01,0.001"],
+            "unexpected fps_metrics lines in:\n{render}"
+        );
 
         settings.low_1_percent = false;
-        assert!(render_config(&settings).contains("fps_metrics=avg,0.001"));
-        assert!(!render_config(&settings).contains("fps_metrics=avg,0.01,"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "fps_metrics"),
+            vec!["fps_metrics=avg,0.001"],
+            "unexpected fps_metrics lines in:\n{render}"
+        );
 
         settings.low_0_1_percent = false;
-        assert!(!render_config(&settings).contains("fps_metrics="));
+        let render = render_config(&settings);
+        assert!(
+            option_lines(&render, "fps_metrics").is_empty(),
+            "unexpected fps_metrics in:\n{render}"
+        );
     }
 
     #[test]
@@ -552,7 +588,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        apply_launch_env(
+        let removed = apply_launch_env(
             &mut env,
             &settings,
             std::path::Path::new("/data/mangohud.conf"),
@@ -564,6 +600,7 @@ mod tests {
         );
         assert!(!env.contains_key("MANGOHUD_CONFIG"));
         assert_eq!(env.get("KEEP").map(String::as_str), Some("1"));
+        assert_eq!(removed, vec!["MANGOHUD_CONFIG".to_string()]);
     }
 
     #[test]
@@ -574,12 +611,13 @@ mod tests {
             ("KEEP".to_string(), "1".to_string()),
         ]);
         let before = env.clone();
-        apply_launch_env(
+        let removed = apply_launch_env(
             &mut env,
             &MangoHudSettings::default(),
             std::path::Path::new("/data/mangohud.conf"),
         );
         assert_eq!(env, before);
+        assert!(removed.is_empty());
     }
 
     #[test]
@@ -588,6 +626,10 @@ mod tests {
         let data = root.join("nested").join("data");
         let disabled = MangoHudSettings::default();
         assert_eq!(write_config_if_enabled(&data, &disabled).unwrap(), None);
+        assert!(
+            !data.exists(),
+            "disabled MangoHud must not create the data directory"
+        );
         assert!(!config_path(&data).exists());
 
         let enabled = MangoHudSettings {
@@ -599,6 +641,75 @@ mod tests {
         let content = std::fs::read_to_string(config_path(&data)).unwrap();
         assert_eq!(content, render_config(&enabled));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_config_if_enabled_reports_path_on_create_and_write_failure() {
+        let root = temp_dir("write-failure");
+        let enabled = MangoHudSettings {
+            enabled: true,
+            ..Default::default()
+        };
+
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        let error = write_config_if_enabled(&blocked, &enabled)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&blocked.display().to_string()),
+            "create error must include the path: {error}"
+        );
+
+        let data = root.join("data");
+        let path = config_path(&data);
+        std::fs::create_dir_all(&path).unwrap();
+        let error = write_config_if_enabled(&data, &enabled)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&path.display().to_string()),
+            "write error must include the path: {error}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_candidate_uses_only_absolute_xdg_bases() {
+        let expected_xdg = PathBuf::from("/xdg/vulkan/implicit_layer.d/MangoHud.json");
+        let expected_home =
+            PathBuf::from("/home/player/.local/share/vulkan/implicit_layer.d/MangoHud.json");
+        assert_eq!(
+            mangohud_install_candidate(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/player"))),
+            Some(expected_xdg)
+        );
+        assert_eq!(
+            mangohud_install_candidate(None, Some(OsStr::new("/home/player"))),
+            Some(expected_home.clone())
+        );
+        for invalid in ["", "relative/xdg", "./xdg"] {
+            assert_eq!(
+                mangohud_install_candidate(
+                    Some(OsStr::new(invalid)),
+                    Some(OsStr::new("/home/player"))
+                ),
+                Some(expected_home.clone()),
+                "invalid XDG_DATA_HOME={invalid:?} must fall back to HOME"
+            );
+        }
+        for invalid in ["", "relative/home", "./home"] {
+            assert_eq!(
+                mangohud_install_candidate(None, Some(OsStr::new(invalid))),
+                None,
+                "invalid HOME={invalid:?} must be skipped"
+            );
+            assert_eq!(
+                mangohud_install_candidate(Some(OsStr::new("relative")), Some(OsStr::new(invalid))),
+                None,
+                "invalid HOME={invalid:?} must be skipped"
+            );
+        }
+        assert_eq!(mangohud_install_candidate(None, None), None);
     }
 
     #[test]

@@ -9,15 +9,21 @@ status: accepted
 
 User request for issue #120: toggle and configure the MangoHud overlay from
 S2MM without touching the system MangoHud config. Upstream `src/config.cpp`
-shows that `MANGOHUD_CONFIGFILE` replaces the whole config search, while
-`MANGOHUD_CONFIG` overrides values from the file. Default-on options therefore
-need an explicit `=0` to turn them off.
+(flightlessmango/MangoHud commit `0778875d3d2660baaf5ad8cd48ad289f4be167b6`,
+checked 2026-12-27; see also `data/MangoHud.conf` and README) shows that
+`MANGOHUD_CONFIGFILE` replaces the whole config search, while `MANGOHUD_CONFIG`
+overrides values from the file. Default-on options therefore need an explicit
+`=0` to turn them off.
 
 ## Decision
 
-- S2MM generates its own `<data>/mangohud.conf` from typed settings and sets
-  `MANGOHUD=1` and `MANGOHUD_CONFIGFILE=<data>/mangohud.conf` on game launches.
-- Inherited `MANGOHUD_CONFIG` is removed from the game launch environment.
+- When MangoHud is enabled, S2MM generates its own `<data>/mangohud.conf` from
+  typed settings and sets `MANGOHUD=1` and
+  `MANGOHUD_CONFIGFILE=<data>/mangohud.conf` on game launches.
+- When MangoHud is enabled, inherited `MANGOHUD_CONFIG` is removed from the
+  game launch environment.
+- When MangoHud is disabled, launches add no MangoHud environment and write no
+  MangoHud configuration file or data directory.
 - S2MM never reads or writes system MangoHud configs (`~/.config/MangoHud`,
   `/etc/MangoHud.conf` or per-app configs).
 - Presets are UI shortcuts over the same typed settings; extra lines are

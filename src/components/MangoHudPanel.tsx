@@ -124,6 +124,27 @@ const POSITIONS: { value: string; label: MessageKey }[] = [
   { value: "bottom-right", label: "settings.mangohud.position.bottomRight" },
 ];
 
+function parseFontSizeDraft(text: string): number | null {
+  const trimmed = text.trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed)) return null;
+  return Math.min(48, Math.max(10, Math.round(parsed)));
+}
+
+function parseAlphaDraft(text: string): number | null {
+  const trimmed = text.trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed)) return null;
+  return Math.min(1, Math.max(0, parsed));
+}
+
+function parseFpsLimitDraft(text: string): number | null {
+  const trimmed = text.trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
 function CheckRow({
   label,
   hint,
@@ -136,38 +157,46 @@ function CheckRow({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-start gap-2.5">
-      <div className="mt-0.5 shrink-0">
+    <label className="flex cursor-pointer items-start gap-2.5">
+      <span className="mt-0.5 shrink-0">
         <Checkbox checked={checked} onChange={onChange} label={label} />
-      </div>
-      <div className="min-w-0">
-        <div className="text-[13px] font-medium leading-5">{label}</div>
-        <div className="text-xs leading-relaxed text-muted">{hint}</div>
-      </div>
-    </div>
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[13px] font-medium leading-5">{label}</span>
+        <span className="block text-xs leading-relaxed text-muted">{hint}</span>
+      </span>
+    </label>
   );
 }
 
-export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings; onSave: (next: MangoHudSettings) => Promise<void> }) {
+export function MangoHudPanel({
+  settings,
+  onSave,
+}: {
+  settings: MangoHudSettings;
+  onSave: (patch: Partial<MangoHudSettings>) => Promise<boolean>;
+}) {
   const [installed, setInstalled] = useState<boolean | null>(null);
   const [fontSize, setFontSize] = useState(String(settings.fontSize));
   const [alpha, setAlpha] = useState(String(settings.backgroundAlpha));
   const [fpsLimit, setFpsLimit] = useState(String(settings.fpsLimit));
   const [extra, setExtra] = useState(settings.extra);
   const pendingRef = useRef<MangoHudSettings>(settings);
+  const latestPropsRef = useRef<MangoHudSettings>(settings);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingCountRef = useRef(0);
+  const queuedPatchesRef = useRef<{ patch: Partial<MangoHudSettings> }[]>([]);
   const draftsRef = useRef({
     fontSize: String(settings.fontSize),
     alpha: String(settings.backgroundAlpha),
     fpsLimit: String(settings.fpsLimit),
     extra: settings.extra,
   });
-  const previousPropsRef = useRef({
-    fontSize: settings.fontSize,
-    backgroundAlpha: settings.backgroundAlpha,
-    fpsLimit: settings.fpsLimit,
-    extra: settings.extra,
+  const dirtyRef = useRef({
+    fontSize: false,
+    alpha: false,
+    fpsLimit: false,
+    extra: false,
   });
 
   useEffect(() => {
@@ -186,85 +215,142 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
   }, []);
 
   useEffect(() => {
+    latestPropsRef.current = settings;
     if (pendingCountRef.current === 0) pendingRef.current = settings;
   }, [settings]);
 
   useEffect(() => {
     const next = String(settings.fontSize);
-    if (draftsRef.current.fontSize === String(previousPropsRef.current.fontSize)) {
+    if (!dirtyRef.current.fontSize || draftsRef.current.fontSize === next) {
       draftsRef.current.fontSize = next;
       setFontSize(next);
+      if (dirtyRef.current.fontSize) dirtyRef.current.fontSize = false;
     }
-    previousPropsRef.current.fontSize = settings.fontSize;
   }, [settings.fontSize]);
 
   useEffect(() => {
     const next = String(settings.backgroundAlpha);
-    if (draftsRef.current.alpha === String(previousPropsRef.current.backgroundAlpha)) {
+    if (!dirtyRef.current.alpha || draftsRef.current.alpha === next) {
       draftsRef.current.alpha = next;
       setAlpha(next);
+      if (dirtyRef.current.alpha) dirtyRef.current.alpha = false;
     }
-    previousPropsRef.current.backgroundAlpha = settings.backgroundAlpha;
   }, [settings.backgroundAlpha]);
 
   useEffect(() => {
     const next = String(settings.fpsLimit);
-    if (draftsRef.current.fpsLimit === String(previousPropsRef.current.fpsLimit)) {
+    if (!dirtyRef.current.fpsLimit || draftsRef.current.fpsLimit === next) {
       draftsRef.current.fpsLimit = next;
       setFpsLimit(next);
+      if (dirtyRef.current.fpsLimit) dirtyRef.current.fpsLimit = false;
     }
-    previousPropsRef.current.fpsLimit = settings.fpsLimit;
   }, [settings.fpsLimit]);
 
   useEffect(() => {
-    if (draftsRef.current.extra === previousPropsRef.current.extra) {
+    if (!dirtyRef.current.extra || draftsRef.current.extra === settings.extra) {
       draftsRef.current.extra = settings.extra;
       setExtra(settings.extra);
+      if (dirtyRef.current.extra) dirtyRef.current.extra = false;
     }
-    previousPropsRef.current.extra = settings.extra;
   }, [settings.extra]);
 
   const flushDrafts = (): Partial<MangoHudSettings> => {
     const patch: Partial<MangoHudSettings> = {};
     const current = pendingRef.current;
-    const fontSizeText = draftsRef.current.fontSize.trim();
-    const fontSizeValue = Number(fontSizeText);
-    if (fontSizeText && Number.isFinite(fontSizeValue)) {
-      const next = Math.min(48, Math.max(10, Math.round(fontSizeValue)));
-      if (next !== current.fontSize) patch.fontSize = next;
+    const fontSizeValue = parseFontSizeDraft(draftsRef.current.fontSize);
+    if (fontSizeValue !== null && fontSizeValue !== current.fontSize) {
+      patch.fontSize = fontSizeValue;
     }
-    const alphaText = draftsRef.current.alpha.trim();
-    const alphaValue = Number(alphaText);
-    if (alphaText && Number.isFinite(alphaValue)) {
-      const next = Math.min(1, Math.max(0, alphaValue));
-      if (next !== current.backgroundAlpha) patch.backgroundAlpha = next;
+    const alphaValue = parseAlphaDraft(draftsRef.current.alpha);
+    if (alphaValue !== null && alphaValue !== current.backgroundAlpha) {
+      patch.backgroundAlpha = alphaValue;
     }
-    const fpsText = draftsRef.current.fpsLimit.trim();
-    const fpsValue = Number(fpsText);
-    if (fpsText && Number.isFinite(fpsValue) && Number.isInteger(fpsValue) && fpsValue >= 0) {
-      if (fpsValue !== current.fpsLimit) patch.fpsLimit = fpsValue;
+    const fpsValue = parseFpsLimitDraft(draftsRef.current.fpsLimit);
+    if (fpsValue !== null && fpsValue !== current.fpsLimit) {
+      patch.fpsLimit = fpsValue;
     }
     if (draftsRef.current.extra !== current.extra) patch.extra = draftsRef.current.extra;
     return patch;
   };
 
-  const enqueueSave = (next: MangoHudSettings) => {
+  const fieldHasPendingSave = (key: keyof MangoHudSettings) =>
+    queuedPatchesRef.current.some((entry) => key in entry.patch);
+
+  const restoreAfterFailure = (
+    failedPatch: Partial<MangoHudSettings>,
+    remainingPatches: Partial<MangoHudSettings>[],
+  ) => {
+    let restored: MangoHudSettings = { ...latestPropsRef.current };
+    for (const patch of remainingPatches) restored = { ...restored, ...patch };
+    pendingRef.current = restored;
+
+    if (
+      failedPatch.fontSize !== undefined &&
+      parseFontSizeDraft(draftsRef.current.fontSize) === failedPatch.fontSize
+    ) {
+      const value = String(latestPropsRef.current.fontSize);
+      draftsRef.current.fontSize = value;
+      setFontSize(value);
+      dirtyRef.current.fontSize = false;
+    }
+    if (
+      failedPatch.backgroundAlpha !== undefined &&
+      parseAlphaDraft(draftsRef.current.alpha) === failedPatch.backgroundAlpha
+    ) {
+      const value = String(latestPropsRef.current.backgroundAlpha);
+      draftsRef.current.alpha = value;
+      setAlpha(value);
+      dirtyRef.current.alpha = false;
+    }
+    if (
+      failedPatch.fpsLimit !== undefined &&
+      parseFpsLimitDraft(draftsRef.current.fpsLimit) === failedPatch.fpsLimit
+    ) {
+      const value = String(latestPropsRef.current.fpsLimit);
+      draftsRef.current.fpsLimit = value;
+      setFpsLimit(value);
+      dirtyRef.current.fpsLimit = false;
+    }
+    if (failedPatch.extra !== undefined && draftsRef.current.extra === failedPatch.extra) {
+      const value = latestPropsRef.current.extra;
+      draftsRef.current.extra = value;
+      setExtra(value);
+      dirtyRef.current.extra = false;
+    }
+  };
+
+  const enqueueSave = (patch: Partial<MangoHudSettings>, next: MangoHudSettings) => {
     pendingRef.current = next;
     pendingCountRef.current += 1;
-    const task = queueRef.current.then(() => onSave(next));
-    queueRef.current = task.then(
-      () => {
-        pendingCountRef.current -= 1;
-      },
-      () => {
-        pendingCountRef.current -= 1;
-      },
-    );
+    const entry = { patch };
+    queuedPatchesRef.current.push(entry);
+    queueRef.current = queueRef.current.then(async () => {
+      let saved = false;
+      try {
+        saved = await onSave(patch);
+      } catch {
+        saved = false;
+      }
+      queuedPatchesRef.current = queuedPatchesRef.current.filter((item) => item !== entry);
+      pendingCountRef.current -= 1;
+      if (!saved) {
+        restoreAfterFailure(
+          patch,
+          queuedPatchesRef.current.map((item) => item.patch),
+        );
+      }
+    });
   };
 
   const saveChange = (patch: Partial<MangoHudSettings>) => {
-    const next: MangoHudSettings = { ...pendingRef.current, ...flushDrafts(), ...patch };
-    enqueueSave(next);
+    const effectivePatch: Partial<MangoHudSettings> = { ...flushDrafts(), ...patch };
+    if (Object.keys(effectivePatch).length === 0) return;
+    const next: MangoHudSettings = { ...pendingRef.current, ...effectivePatch };
+    const changed = (Object.keys(effectivePatch) as (keyof MangoHudSettings)[]).some(
+      (key) => next[key] !== pendingRef.current[key],
+    );
+    if (!changed) return;
+    enqueueSave(effectivePatch, next);
   };
 
   const toggleBoolean = (key: "enabled" | "compact" | "horizontal" | "textOutline") => {
@@ -280,6 +366,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
   };
 
   const applyPreset = (metrics: Record<MetricKey, boolean>) => {
+    if (METRIC_KEYS.every((key) => pendingRef.current[key] === metrics[key])) return;
     const patch: Partial<MangoHudSettings> = {};
     for (const key of METRIC_KEYS) patch[key] = metrics[key];
     saveChange(patch);
@@ -289,77 +376,105 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
 
   const changeFontSize = (value: string) => {
     draftsRef.current.fontSize = value;
+    dirtyRef.current.fontSize = true;
     setFontSize(value);
   };
 
   const changeAlpha = (value: string) => {
     draftsRef.current.alpha = value;
+    dirtyRef.current.alpha = true;
     setAlpha(value);
   };
 
   const changeFpsLimit = (value: string) => {
     draftsRef.current.fpsLimit = value;
+    dirtyRef.current.fpsLimit = true;
     setFpsLimit(value);
   };
 
   const changeExtra = (value: string) => {
     draftsRef.current.extra = value;
+    dirtyRef.current.extra = true;
     setExtra(value);
   };
 
   const commitFontSize = () => {
-    const text = draftsRef.current.fontSize.trim();
-    const parsed = Number(text);
+    const parsed = parseFontSizeDraft(draftsRef.current.fontSize);
     const current = pendingRef.current.fontSize;
-    if (!text || !Number.isFinite(parsed)) {
+    if (parsed === null) {
       const reset = String(current);
       draftsRef.current.fontSize = reset;
       setFontSize(reset);
+      dirtyRef.current.fontSize =
+        String(latestPropsRef.current.fontSize) !== reset || fieldHasPendingSave("fontSize");
       return;
     }
-    const next = Math.min(48, Math.max(10, Math.round(parsed)));
-    const normalized = String(next);
+    const normalized = String(parsed);
     draftsRef.current.fontSize = normalized;
     setFontSize(normalized);
-    if (next !== current) saveChange({ fontSize: next });
+    if (parsed !== current) {
+      dirtyRef.current.fontSize = true;
+      saveChange({ fontSize: parsed });
+    } else {
+      dirtyRef.current.fontSize =
+        String(latestPropsRef.current.fontSize) !== normalized || fieldHasPendingSave("fontSize");
+    }
   };
 
   const commitAlpha = () => {
-    const text = draftsRef.current.alpha.trim();
-    const parsed = Number(text);
+    const parsed = parseAlphaDraft(draftsRef.current.alpha);
     const current = pendingRef.current.backgroundAlpha;
-    if (!text || !Number.isFinite(parsed)) {
+    if (parsed === null) {
       const reset = String(current);
       draftsRef.current.alpha = reset;
       setAlpha(reset);
+      dirtyRef.current.alpha =
+        String(latestPropsRef.current.backgroundAlpha) !== reset || fieldHasPendingSave("backgroundAlpha");
       return;
     }
-    const next = Math.min(1, Math.max(0, parsed));
-    const normalized = String(next);
+    const normalized = String(parsed);
     draftsRef.current.alpha = normalized;
     setAlpha(normalized);
-    if (next !== current) saveChange({ backgroundAlpha: next });
+    if (parsed !== current) {
+      dirtyRef.current.alpha = true;
+      saveChange({ backgroundAlpha: parsed });
+    } else {
+      dirtyRef.current.alpha =
+        String(latestPropsRef.current.backgroundAlpha) !== normalized ||
+        fieldHasPendingSave("backgroundAlpha");
+    }
   };
 
   const commitFpsLimit = () => {
-    const text = draftsRef.current.fpsLimit.trim();
-    const parsed = Number(text);
+    const parsed = parseFpsLimitDraft(draftsRef.current.fpsLimit);
     const current = pendingRef.current.fpsLimit;
-    if (!text || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+    if (parsed === null) {
       const reset = String(current);
       draftsRef.current.fpsLimit = reset;
       setFpsLimit(reset);
+      dirtyRef.current.fpsLimit =
+        String(latestPropsRef.current.fpsLimit) !== reset || fieldHasPendingSave("fpsLimit");
       return;
     }
     const normalized = String(parsed);
     draftsRef.current.fpsLimit = normalized;
     setFpsLimit(normalized);
-    if (parsed !== current) saveChange({ fpsLimit: parsed });
+    if (parsed !== current) {
+      dirtyRef.current.fpsLimit = true;
+      saveChange({ fpsLimit: parsed });
+    } else {
+      dirtyRef.current.fpsLimit =
+        String(latestPropsRef.current.fpsLimit) !== normalized || fieldHasPendingSave("fpsLimit");
+    }
   };
 
   const commitExtra = () => {
     if (draftsRef.current.extra !== pendingRef.current.extra) {
+      dirtyRef.current.extra = true;
       saveChange({ extra: draftsRef.current.extra });
+    } else {
+      dirtyRef.current.extra =
+        latestPropsRef.current.extra !== draftsRef.current.extra || fieldHasPendingSave("extra");
     }
   };
 

@@ -3503,7 +3503,7 @@ fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<l
     );
     env.insert("S2MM_VFS_LAYER".into(), layer.to_string_lossy().into_owned());
     env.insert("S2MM_VFS_ALIAS".into(), aliases);
-    Ok(launcher::LaunchSpec { argv, cwd, env })
+    Ok(launcher::LaunchSpec { argv, cwd, env, removed_env: Vec::new() })
 }
 
 static VFS_RUN_CHILD_PGID: AtomicI32 = AtomicI32::new(0);

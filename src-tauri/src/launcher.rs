@@ -200,12 +200,18 @@ pub struct LaunchSpec {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_env: Vec<String>,
 }
 
 impl LaunchSpec {
     pub fn command(&self) -> Command {
         let mut command = util::external_command(&self.argv[0]);
-        command.args(&self.argv[1..]).current_dir(&self.cwd).envs(&self.env).process_group(0);
+        command.args(&self.argv[1..]).current_dir(&self.cwd).envs(&self.env);
+        for name in &self.removed_env {
+            command.env_remove(name);
+        }
+        command.process_group(0);
         command
     }
 }
@@ -313,13 +319,14 @@ fn launch_spec_with_client_root(
     if let Some(paths) = &vfs_paths {
         apply_vfs_env(&mut env, profile, &prefix, game, paths, &[])?;
     }
+    let mut removed_env = Vec::new();
     if let Some((settings, data)) = mangohud {
-        crate::mangohud::apply_launch_env(&mut env, settings, &crate::mangohud::config_path(data));
+        removed_env = crate::mangohud::apply_launch_env(&mut env, settings, &crate::mangohud::config_path(data));
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
-    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env })
+    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env, removed_env })
 }
 
 pub fn tool_launch_spec(
@@ -416,6 +423,7 @@ fn tool_launch_spec_with_client_root(
         argv,
         cwd: work_dir,
         env,
+        removed_env: Vec::new(),
     })
 }
 
@@ -649,6 +657,7 @@ mod tests {
             assert_eq!(spec.env["MANGOHUD"], "1", "{platform:?}");
             assert_eq!(spec.env["MANGOHUD_CONFIGFILE"], "/data/mangohud.conf", "{platform:?}");
             assert!(!spec.env.contains_key("MANGOHUD_CONFIG"), "{platform:?}");
+            assert_eq!(spec.removed_env, vec!["MANGOHUD_CONFIG".to_string()], "{platform:?}");
             assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
         }
     }
@@ -674,7 +683,53 @@ mod tests {
             assert_eq!(spec.env["MANGOHUD_CONFIG"], "gpu_temp", "{platform:?}");
             assert!(!spec.env.contains_key("MANGOHUD_CONFIGFILE"), "{platform:?}");
             assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
+            assert!(spec.removed_env.is_empty(), "{platform:?}");
+            let command = spec.command();
+            assert!(
+                !command.get_envs().any(|(name, value)| name == "MANGOHUD_CONFIG" && value.is_none()),
+                "{platform:?}: disabled MangoHud must not add env removals"
+            );
+            assert!(
+                command.get_envs().any(|(name, value)| {
+                    name == "MANGOHUD_CONFIG" && value.and_then(|value| value.to_str()) == Some("gpu_temp")
+                }),
+                "{platform:?}: disabled MangoHud must preserve profile env"
+            );
         }
+    }
+
+    #[test]
+    fn launch_spec_command_removes_inherited_mangohud_config_when_enabled() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::new(),
+            ..GameProfile::default()
+        };
+        let settings = MangoHudSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let spec = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            "",
+            BTreeMap::new(),
+            None,
+            Some((&settings, Path::new("/data"))),
+        )
+        .unwrap();
+        assert_eq!(spec.removed_env, vec!["MANGOHUD_CONFIG".to_string()]);
+        let command = spec.command();
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "MANGOHUD_CONFIG" && value.is_none()),
+            "enabled MangoHud launch must remove process-inherited MANGOHUD_CONFIG"
+        );
     }
 
     #[test]
