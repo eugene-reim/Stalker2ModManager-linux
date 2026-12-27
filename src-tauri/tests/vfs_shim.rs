@@ -28,10 +28,18 @@ fn write(path: &Path, text: &str) {
 
 fn tree(root: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
         entries.sort();
         for path in entries {
-            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             let is_dir = path.is_dir();
             out.push(format!("{rel}{}", if is_dir { "/" } else { "" }));
             if is_dir {
@@ -86,7 +94,7 @@ fn assert_success(output: &Output) {
     );
 }
 
-fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
+fn compile_c_probe_arch(dir: &Path, name: &str, source: &str, extra_args: &[&str]) -> PathBuf {
     let source_path = dir.join(format!("{name}.c"));
     let helper = dir.join(name);
     write(&source_path, source);
@@ -95,6 +103,7 @@ fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
         .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
         .expect("C compiler for the VFS probe");
     let build = Command::new(compiler)
+        .args(extra_args)
         .arg("-o")
         .arg(&helper)
         .arg(&source_path)
@@ -106,6 +115,10 @@ fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
         String::from_utf8_lossy(&build.stderr)
     );
     helper
+}
+
+fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
+    compile_c_probe_arch(dir, name, source, &[])
 }
 
 #[test]
@@ -130,10 +143,9 @@ cd "$1/dir"
 [ "$(ls . | LC_ALL=C sort | tr '\n' ' ')" = "mod.txt real.txt " ]
 [ "$(cat mod.txt)" = "mod" ]
 echo relative-mod > mod.txt
-[ "$(cat "$3/dir/mod.txt")" = relative-mod ]
-if [ -e "$4/dir/mod.txt" ]; then exit 1; fi
+[ "$(cat "$1/dir/mod.txt")" = relative-mod ]
 echo relative-new > new-rel.txt
-[ -f "$4/dir/new-rel.txt" ]
+[ -f "$1/dir/new-rel.txt" ]
 "#,
             "sh",
         ])
@@ -160,6 +172,7 @@ echo relative-new > new-rel.txt
         fs::read_to_string(upper.join("dir/new-rel.txt")).unwrap(),
         "relative-new\n"
     );
+    assert!(!upper.join("dir/mod.txt").exists());
     assert!(!root.join("dir/new-rel.txt").exists());
 }
 
@@ -191,7 +204,7 @@ fn write_routing_uses_overwrite_mod_source_and_protected_game_files() {
 
     let script = r#"
 set -eu
-R="$1"; U="$2"; L="$3"
+R="$1"
 [ "$(cat "$R/real.txt")" = "mod-real" ]
 [ "$(cat "$R/mod-only.txt")" = "mod-only" ]
 [ "$(cat "$R/dir/real.txt")" = "real-dir" ]
@@ -201,60 +214,49 @@ R="$1"; U="$2"; L="$3"
 # Existing active mod file: modify the winning mod source in place, no Overwrite.
 echo changed > "$R/real.txt"
 [ "$(cat "$R/real.txt")" = changed ]
-[ "$(cat "$L/real.txt")" = changed ]
-if [ -e "$U/real.txt" ]; then exit 1; fi
 
 # Rename over an active mod file updates the winning mod source in place.
 echo renamed > "$R/rename-src.txt"
 mv -f "$R/rename-src.txt" "$R/rename-target.txt"
-[ "$(cat "$L/rename-target.txt")" = renamed ]
 [ "$(cat "$R/rename-target.txt")" = renamed ]
-if [ -e "$U/rename-target.txt" ]; then exit 1; fi
 if [ -e "$R/rename-src.txt" ]; then exit 1; fi
 
 # Existing base-game-only file: copy-up, never modify the original.
 echo base-copy > "$R/base-only.txt"
-[ -f "$U/base-only.txt" ]
+[ "$(cat "$R/base-only.txt")" = base-copy ]
 echo base-copy-2 > "$R/base-only.txt"
-[ "$(cat "$U/base-only.txt")" = base-copy-2 ]
 [ "$(cat "$R/base-only.txt")" = base-copy-2 ]
 
 # Nested base-game-only file and metadata copy-up.
 echo base-dir > "$R/dir/real.txt"
-[ -f "$U/dir/real.txt" ]
+[ "$(cat "$R/dir/real.txt")" = base-dir ]
 chmod 600 "$R/dir/real2.txt"
 [ "$(stat -c '%a' "$R/dir/real2.txt")" = 600 ]
 
 # Existing Overwrite file update.
 echo first > "$R/over.txt"
 echo second > "$R/over.txt"
-[ "$(cat "$U/over.txt")" = second ]
+[ "$(cat "$R/over.txt")" = second ]
 
 # Relative write to an active mod file.
 cd "$R/dir"
 echo mod-dir-changed > mod-dir.txt
-[ "$(cat "$L/dir/mod-dir.txt")" = mod-dir-changed ]
-if [ -e "$U/dir/mod-dir.txt" ]; then exit 1; fi
+[ "$(cat mod-dir.txt)" = mod-dir-changed ]
 cd "$R"
 
 # Delete-then-recreate an active mod file: whiteout, then a new Overwrite object.
 rm "$R/mod-only.txt"
 if cat "$R/mod-only.txt" >/dev/null 2>&1; then exit 1; fi
-[ -f "$U/.s2mm-whiteout/mod-only.txt" ]
-[ "$(cat "$L/mod-only.txt")" = mod-only ]
 echo recreated > "$R/mod-only.txt"
 [ "$(cat "$R/mod-only.txt")" = recreated ]
-[ -f "$U/mod-only.txt" ]
-if [ -e "$U/.s2mm-whiteout/mod-only.txt" ]; then exit 1; fi
-[ "$(cat "$L/mod-only.txt")" = mod-only ]
 
 # New nested shader cache, log and dump files always land in Overwrite.
 echo cache-write > "$R/Stalker2/Binaries/Win64/vkd3d-proton.cache.write"
-[ -f "$U/Stalker2/Binaries/Win64/vkd3d-proton.cache.write" ]
+[ "$(cat "$R/Stalker2/Binaries/Win64/vkd3d-proton.cache.write")" = cache-write ]
 echo game-log > "$R/Stalker2/Saved/Logs/Stalker2.log"
-[ -f "$U/Stalker2/Saved/Logs/Stalker2.log" ]
+[ "$(cat "$R/Stalker2/Saved/Logs/Stalker2.log")" = game-log ]
 echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
-[ -f "$U/Stalker2/Saved/Crashes/crash.dmp" ]
+[ "$(cat "$R/Stalker2/Saved/Crashes/crash.dmp")" = crash-dump ]
 "#;
 
     // A stale legacy passthrough variable must not reopen the log/dump bypass.
@@ -518,7 +520,10 @@ fn failed_read_write_fopen_and_freopen_keep_whiteout() {
         "base-only.txt",
         "dir/base-dir.txt",
     ] {
-        assert!(upper.join(".s2mm-whiteout").join(rel).is_file(), "missing whiteout marker {rel}");
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "missing whiteout marker {rel}"
+        );
     }
     assert!(!upper.join("dir").exists());
 
@@ -571,11 +576,26 @@ int main(int argc, char **argv) {
             "failed {op} on {rel} cleared the whiteout"
         );
     }
-    assert!(!upper.join("dir").exists(), "failed r+ probes created Overwrite parents");
-    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
-    assert_eq!(fs::read_to_string(root.join("dir/base-dir.txt")).unwrap(), "base-dir");
-    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
-    assert_eq!(fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(), "mod-dir");
+    assert!(
+        !upper.join("dir").exists(),
+        "failed r+ probes created Overwrite parents"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("base-only.txt")).unwrap(),
+        "base"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dir/base-dir.txt")).unwrap(),
+        "base-dir"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
+        "mod"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(),
+        "mod-dir"
+    );
 
     let output = run_sh(
         "set -eu\n[ ! -e \"$1/mod-only.txt\" ]\n[ ! -e \"$1/dir/mod-dir.txt\" ]\n[ ! -e \"$1/base-only.txt\" ]\n[ ! -e \"$1/dir/base-dir.txt\" ]\n",
@@ -596,7 +616,10 @@ int main(int argc, char **argv) {
         &[],
     );
     assert_success(&output);
-    assert_eq!(fs::read_to_string(upper.join("mod-only.txt")).unwrap(), "recreated");
+    assert_eq!(
+        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
+        "recreated"
+    );
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
 }
 
@@ -689,7 +712,13 @@ int main(int argc, char **argv) {
         root.join("mod-only.txt"),
         root.join("over.txt"),
     ];
-    for op in ["open-excl", "openat-excl", "openat-rel-excl", "fopen-wx", "freopen-wx"] {
+    for op in [
+        "open-excl",
+        "openat-excl",
+        "openat-rel-excl",
+        "fopen-wx",
+        "freopen-wx",
+    ] {
         for path in &targets {
             let output = Command::new(&helper)
                 .arg(op)
@@ -703,12 +732,33 @@ int main(int argc, char **argv) {
             assert_success(&output);
         }
     }
-    assert_eq!(tree(&root), before_root, "exclusive failure changed the game root");
-    assert_eq!(tree(&layer), before_layer, "exclusive failure changed the mod layer");
-    assert_eq!(tree(&upper), before_upper, "exclusive failure changed Overwrite or whiteouts");
-    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
-    assert_eq!(fs::read_to_string(root.join("nested/base.txt")).unwrap(), "nested-base");
-    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "exclusive failure changed the game root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "exclusive failure changed the mod layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "exclusive failure changed Overwrite or whiteouts"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("base-only.txt")).unwrap(),
+        "base"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("nested/base.txt")).unwrap(),
+        "nested-base"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
+        "mod"
+    );
     assert_eq!(fs::read_to_string(upper.join("over.txt")).unwrap(), "over");
     assert_eq!(
         fs::read_to_string(upper.join(".s2mm-whiteout/deleted.txt")).unwrap(),
@@ -726,8 +776,14 @@ int main(int argc, char **argv) {
         .output()
         .unwrap();
     assert_success(&output);
-    assert_eq!(fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(), "created");
-    assert!(!created.exists(), "exclusive create leaked into the real game root");
+    assert_eq!(
+        fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(),
+        "created"
+    );
+    assert!(
+        !created.exists(),
+        "exclusive create leaked into the real game root"
+    );
 
     let output = Command::new(&helper)
         .arg("open-excl")
@@ -1203,4 +1259,1561 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&output.stderr)
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wine_style_enumeration_merges_overwrite_and_hides_whiteouts() {
+    let dir = temp("wine-enum");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    // Layer-backed directory without a real base: layer provides the dir,
+    // Overwrite adds/overrides entries and hides one via a whiteout.
+    write(&layer.join("laydir/mod.txt"), "mod");
+    write(&layer.join("laydir/dup.txt"), "layer-dup");
+    write(&layer.join("laydir/gone.txt"), "gone-layer");
+    write(&upper.join("laydir/over.txt"), "over");
+    write(&upper.join("laydir/dup.txt"), "upper-dup");
+    write(&upper.join(".s2mm-whiteout/laydir/gone.txt"), "wo");
+    // Base-existing directory.
+    write(&root.join("basedir/real.txt"), "real");
+    write(&root.join("basedir/gone.txt"), "gone-base");
+    write(&layer.join("basedir/mod.txt"), "mod-base");
+    write(&upper.join("basedir/over.txt"), "over-base");
+    write(&upper.join(".s2mm-whiteout/basedir/gone.txt"), "wo");
+    // Upper-only directory with an internal marker that must stay hidden.
+    write(&upper.join("updir/up.txt"), "up");
+    write(&upper.join("updir/.s2mm-internal"), "secret");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "wine_enum_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "wine_enum_probe: %s\n", stage);
+    return 1;
+}
+
+static int has(char seen[][256], int n, const char *name) {
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(seen[i], name)) return 1;
+    }
+    return 0;
+}
+
+static int collect(DIR *d, int use64, char seen[][256], int *nseen) {
+    for (;;) {
+        const char *name = NULL;
+        if (use64) {
+            struct dirent64 *e = readdir64(d);
+            if (!e) break;
+            name = e->d_name;
+        } else {
+            struct dirent *e = readdir(d);
+            if (!e) break;
+            name = e->d_name;
+        }
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!strncmp(name, ".s2mm-", 6)) return fail("internal entry exposed");
+        if (has(seen, *nseen, name)) return fail("duplicate entry");
+        if (*nseen >= 64) return fail("too many entries");
+        snprintf(seen[*nseen], 256, "%s", name);
+        (*nseen)++;
+    }
+    return 0;
+}
+
+static int check_set(char seen[][256], int nseen, const char **exp, int nexp,
+                     const char **forb, int nforb) {
+    if (nseen != nexp) {
+        fprintf(stderr, "entry count %d expected %d\n", nseen, nexp);
+        return 1;
+    }
+    for (int i = 0; i < nexp; i++) {
+        if (!has(seen, nseen, exp[i])) {
+            fprintf(stderr, "missing %s\n", exp[i]);
+            return 1;
+        }
+    }
+    for (int i = 0; i < nforb; i++) {
+        if (has(seen, nseen, forb[i])) {
+            fprintf(stderr, "forbidden %s\n", forb[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int wine_list(const char *path, int use64, const char **exp, int nexp,
+                     const char **forb, int nforb) {
+    int orig = open(".", O_RDONLY | O_DIRECTORY);
+    if (orig < 0) return fail("open cwd");
+    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) {
+        close(orig);
+        return fail("open virtual directory");
+    }
+    if (fchdir(fd) != 0) {
+        close(fd);
+        close(orig);
+        return fail("fchdir");
+    }
+    DIR *d = opendir(".");
+    if (!d) {
+        close(fd);
+        close(orig);
+        return fail("opendir .");
+    }
+    char seen[64][256];
+    int nseen = 0;
+    int rc = collect(d, use64, seen, &nseen);
+    closedir(d);
+    if (fchdir(orig) != 0) {
+        close(fd);
+        close(orig);
+        return fail("fchdir restore");
+    }
+    close(fd);
+    close(orig);
+    if (rc) return rc;
+    return check_set(seen, nseen, exp, nexp, forb, nforb);
+}
+
+static int fd_list(const char *path, const char **exp, int nexp,
+                   const char **forb, int nforb) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return fail("fdopendir open");
+    DIR *d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return fail("fdopendir");
+    }
+    char seen[64][256];
+    int nseen = 0;
+    int rc = collect(d, 1, seen, &nseen);
+    closedir(d);
+    if (rc) return rc;
+    return check_set(seen, nseen, exp, nexp, forb, nforb);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char p[4096];
+    const char *lay_exp[] = {"mod.txt", "dup.txt", "over.txt"};
+    const char *lay_forb[] = {"gone.txt"};
+    snprintf(p, sizeof p, "%s/laydir", argv[1]);
+    if (wine_list(p, 0, lay_exp, 3, lay_forb, 1)) return 10;
+    if (wine_list(p, 1, lay_exp, 3, lay_forb, 1)) return 11;
+    if (fd_list(p, lay_exp, 3, lay_forb, 1)) return 12;
+
+    const char *base_exp[] = {"real.txt", "mod.txt", "over.txt"};
+    const char *base_forb[] = {"gone.txt"};
+    snprintf(p, sizeof p, "%s/basedir", argv[1]);
+    if (wine_list(p, 1, base_exp, 3, base_forb, 1)) return 20;
+    if (fd_list(p, base_exp, 3, base_forb, 1)) return 21;
+
+    const char *up_exp[] = {"up.txt"};
+    const char *up_forb[] = {".s2mm-internal"};
+    snprintf(p, sizeof p, "%s/updir", argv[1]);
+    if (wine_list(p, 0, up_exp, 1, up_forb, 1)) return 30;
+    if (wine_list(p, 1, up_exp, 1, up_forb, 1)) return 31;
+    if (fd_list(p, up_exp, 1, up_forb, 1)) return 32;
+
+    snprintf(p, sizeof p, "%s/.s2mm-whiteout", argv[1]);
+    errno = 0;
+    int ifd = open(p, O_RDONLY | O_DIRECTORY);
+    if (ifd >= 0) {
+        close(ifd);
+        return fail("virtual whiteout directory exposed");
+    }
+    if (errno != ENOENT) return fail("virtual whiteout errno");
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "enumeration changed the real root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "enumeration changed the mod layer"
+    );
+    assert_eq!(tree(&upper), before_upper, "enumeration changed Overwrite");
+}
+
+#[test]
+fn dirfd_operations_from_layer_and_upper_directories_use_merged_semantics() {
+    let dir = temp("dirfd-ops");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&layer.join("ldir/mod.txt"), "mod");
+    write(&layer.join("ldir/shadow.txt"), "layer-shadow");
+    write(&layer.join("ldir/gone.txt"), "gone-layer");
+    write(&upper.join("ldir/over.txt"), "over");
+    write(&upper.join("ldir/shadow.txt"), "upper-shadow");
+    write(&upper.join(".s2mm-whiteout/ldir/gone.txt"), "wo");
+    write(&upper.join("udir/up.txt"), "up");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+
+    let probe = compile_c_probe(
+        &dir,
+        "dirfd_ops_probe",
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "dirfd_ops_probe: %s\n", stage);
+    return 1;
+}
+
+static int expect_fd_content(int fd, const char *expected) {
+    if (fd < 0) return fail("open content");
+    char buf[128];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 0) return fail("read content");
+    buf[n] = 0;
+    if (strcmp(buf, expected) != 0) {
+        fprintf(stderr, "content %s expected %s\n", buf, expected);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char ldir[4096], udir[4096], path[4096];
+    snprintf(ldir, sizeof ldir, "%s/ldir", argv[1]);
+    snprintf(udir, sizeof udir, "%s/udir", argv[1]);
+
+    int dfd = open(ldir, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) return fail("open layer dir fd");
+    if (expect_fd_content(openat(dfd, "over.txt", O_RDONLY), "over")) return 10;
+    if (expect_fd_content(openat(dfd, "shadow.txt", O_RDONLY), "upper-shadow")) return 11;
+
+    struct stat st;
+    memset(&st, 0xAA, sizeof st);
+    if (fstatat(dfd, "over.txt", &st, 0) != 0) return fail("fstatat over.txt");
+    if (!S_ISREG(st.st_mode) || st.st_size != 4) return fail("fstatat over.txt stat");
+
+    struct statx stx;
+    memset(&stx, 0, sizeof stx);
+    if (statx(dfd, "over.txt", 0, STATX_SIZE, &stx) != 0) return fail("statx over.txt");
+    if (stx.stx_size != 4) return fail("statx over.txt size");
+
+    if (faccessat(dfd, "over.txt", R_OK, 0) != 0) return fail("faccessat over.txt");
+    if (openat(dfd, "gone.txt", O_RDONLY) >= 0) return fail("whiteouted openat visible");
+
+    if (mkdirat(dfd, "made", 0755) != 0) return fail("mkdirat made");
+    snprintf(path, sizeof path, "%s/made", ldir);
+    int mfd = open(path, O_RDONLY | O_DIRECTORY);
+    if (mfd < 0) return fail("virtual mkdirat dir missing");
+    close(mfd);
+
+    if (unlinkat(dfd, "mod.txt", 0) != 0) return fail("unlinkat mod.txt");
+    snprintf(path, sizeof path, "%s/mod.txt", ldir);
+    if (access(path, F_OK) == 0) return fail("unlinked mod.txt still visible");
+    close(dfd);
+
+    int udfd = open(udir, O_RDONLY | O_DIRECTORY);
+    if (udfd < 0) return fail("open upper dir fd");
+    if (expect_fd_content(openat(udfd, "up.txt", O_RDONLY), "up")) return 20;
+    if (fstatat(udfd, "up.txt", &st, 0) != 0) return fail("fstatat up.txt");
+    if (faccessat(udfd, "up.txt", R_OK, 0) != 0) return fail("faccessat up.txt");
+    if (mkdirat(udfd, "umade", 0755) != 0) return fail("mkdirat umade");
+    if (unlinkat(udfd, "up.txt", 0) != 0) return fail("unlinkat up.txt");
+    if (openat(udfd, "up.txt", O_RDONLY) >= 0) return fail("unlinked upper file still opens");
+    close(udfd);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "dirfd operations changed the real root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "dirfd operations leaked into the mod layer"
+    );
+    assert!(
+        upper.join("ldir/made").is_dir(),
+        "mkdirat did not create Overwrite dir"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("ldir/mod.txt")).unwrap(),
+        "mod"
+    );
+    assert!(
+        layer.join("ldir/gone.txt").is_file(),
+        "layer source changed"
+    );
+    assert!(
+        layer.join("ldir/shadow.txt").is_file(),
+        "layer source changed"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("ldir/shadow.txt")).unwrap(),
+        "layer-shadow"
+    );
+    assert!(
+        upper.join(".s2mm-whiteout/ldir/mod.txt").is_file(),
+        "unlinkat did not whiteout"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("ldir/over.txt")).unwrap(),
+        "over"
+    );
+    assert!(
+        upper.join("udir/umade").is_dir(),
+        "upper mkdirat did not land in upper"
+    );
+    assert!(
+        !upper.join("udir/up.txt").exists(),
+        "upper unlinkat left the file"
+    );
+}
+
+#[test]
+fn rewinddir_rebuilds_merged_entries_after_new_overwrite_file() {
+    let dir = temp("rewind");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("rdir/real.txt"), "real");
+    write(&layer.join("rdir/mod.txt"), "mod");
+    write(&upper.join("rdir/over.txt"), "over");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+
+    let probe = compile_c_probe(
+        &dir,
+        "rewind_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "rewind_probe: %s\n", stage);
+    return 1;
+}
+
+static int has(char seen[][256], int n, const char *name) {
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(seen[i], name)) return 1;
+    }
+    return 0;
+}
+
+static int expect_entries(DIR *d, int want_new) {
+    char seen[64][256];
+    int nseen = 0;
+    struct dirent64 *e;
+    while ((e = readdir64(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (has(seen, nseen, e->d_name)) return fail("duplicate entry");
+        if (nseen >= 64) return fail("too many entries");
+        snprintf(seen[nseen], 256, "%s", e->d_name);
+        nseen++;
+    }
+    int want = want_new ? 4 : 3;
+    if (nseen != want) {
+        fprintf(stderr, "entry count %d expected %d\n", nseen, want);
+        return 1;
+    }
+    const char *names[] = {"real.txt", "mod.txt", "over.txt", "new.txt"};
+    for (int i = 0; i < want; i++) {
+        if (!has(seen, nseen, names[i])) {
+            fprintf(stderr, "missing %s\n", names[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char dirp[4096], newp[4096];
+    snprintf(dirp, sizeof dirp, "%s/rdir", argv[1]);
+    snprintf(newp, sizeof newp, "%s/rdir/new.txt", argv[1]);
+    DIR *d = opendir(dirp);
+    if (!d) return fail("opendir");
+    if (expect_entries(d, 0)) return 10;
+    int fd = open(newp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return fail("create new.txt");
+    if (write(fd, "new", 3) != 3) return fail("write new.txt");
+    close(fd);
+    rewinddir(d);
+    if (expect_entries(d, 1)) return 11;
+    closedir(d);
+    DIR *fresh = opendir(dirp);
+    if (!fresh) return fail("fresh opendir");
+    if (expect_entries(fresh, 1)) return 12;
+    closedir(fresh);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("rdir/new.txt")).unwrap(),
+        "new"
+    );
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "rewind probe changed the real root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "rewind probe changed the mod layer"
+    );
+}
+
+#[test]
+fn wine_style_enumeration_works_with_symlinked_layer_and_upper() {
+    let dir = temp("symlink-backing");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let layer_link = dir.join("layer-link");
+    let upper_link = dir.join("upper-link");
+    std::os::unix::fs::symlink(&layer, &layer_link).unwrap();
+    std::os::unix::fs::symlink(&upper, &upper_link).unwrap();
+    write(&layer.join("sdir/mod.txt"), "mod");
+    write(&layer.join("sdir/gone.txt"), "gone-layer");
+    write(&upper.join("sdir/over.txt"), "over");
+    write(&upper.join(".s2mm-whiteout/sdir/gone.txt"), "wo");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "symlink_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "symlink_probe: %s\n", stage);
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    int orig = open(".", O_RDONLY | O_DIRECTORY);
+    if (orig < 0) return fail("open cwd");
+    int fd = open(argv[1], O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return fail("open virtual dir");
+    if (fchdir(fd) != 0) return fail("fchdir");
+    DIR *d = opendir(".");
+    if (!d) return fail("opendir .");
+    int mod = 0, over = 0, bad = 0;
+    struct dirent64 *e;
+    while ((e = readdir64(d))) {
+        if (!strcmp(e->d_name, "mod.txt")) mod++;
+        else if (!strcmp(e->d_name, "over.txt")) over++;
+        else if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        else bad = 1;
+    }
+    closedir(d);
+    if (fchdir(orig) != 0) return fail("fchdir restore");
+    close(fd);
+    close(orig);
+    if (mod != 1 || over != 1) {
+        fprintf(stderr, "mod=%d over=%d\n", mod, over);
+        return 3;
+    }
+    return bad ? 4 : 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(root.join("sdir"))
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper_link)
+        .env("S2MM_VFS_LAYER", &layer_link)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(tree(&root), before_root, "symlink enumeration changed root");
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "symlink enumeration changed layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "symlink enumeration changed upper"
+    );
+}
+
+#[test]
+fn readdir64_reports_high_inodes_for_layer_and_base_entries_on_32_bit_shim() {
+    let dir = temp("high-inode-layers-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("highdir/real.txt"), "real");
+    write(&layer.join("highdir/mod.txt"), "mod");
+    write(&upper.join("highdir/over.txt"), "over");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+
+    let fake = compile_c_probe_arch(
+        &dir,
+        "fake_ino32",
+        r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+typedef int (*lstat64_fn)(const char *, struct stat64 *);
+
+static int is_path(const char *path, const char *key) {
+    const char *target = getenv(key);
+    return target && strcmp(path, target) == 0;
+}
+
+int lstat64(const char *path, struct stat64 *st) {
+    static lstat64_fn real;
+    if (!real) real = (lstat64_fn)dlsym(RTLD_NEXT, "lstat64");
+    int rc = real(path, st);
+    if (rc != 0) return rc;
+    if (is_path(path, "S2MM_TEST_HIGH_INO_LAYER"))
+        st->st_ino = (ino64_t)0x123456789ULL;
+    if (is_path(path, "S2MM_TEST_HIGH_INO_ROOT"))
+        st->st_ino = (ino64_t)0x23456789AULL;
+    return rc;
+}
+"#,
+        &["-m32", "-shared", "-fPIC"],
+    );
+    let probe = compile_c_probe_arch(
+        &dir,
+        "layer_ino_probe32",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    DIR *d = opendir(argv[1]);
+    if (!d) return 3;
+    struct dirent64 *entry;
+    int seen_mod = 0, seen_real = 0, seen_over = 0;
+    int rc = 0;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "mod.txt")) {
+            seen_mod = 1;
+            if (entry->d_ino != (ino64_t)0x123456789ULL) {
+                fprintf(stderr, "mod.txt d_ino=%llu\n",
+                        (unsigned long long)entry->d_ino);
+                rc = 4;
+                break;
+            }
+        } else if (!strcmp(entry->d_name, "real.txt")) {
+            seen_real = 1;
+            if (entry->d_ino != (ino64_t)0x23456789AULL) {
+                fprintf(stderr, "real.txt d_ino=%llu\n",
+                        (unsigned long long)entry->d_ino);
+                rc = 5;
+                break;
+            }
+        } else if (!strcmp(entry->d_name, "over.txt")) {
+            seen_over = 1;
+        }
+    }
+    closedir(d);
+    if (rc) return rc;
+    if (!seen_mod || !seen_real || !seen_over) return 6;
+
+    DIR *legacy = opendir(argv[1]);
+    if (!legacy) return 7;
+    struct dirent *old;
+    int saw_high = 0;
+    errno = 0;
+    while ((old = readdir(legacy))) {
+        if (!strcmp(old->d_name, "mod.txt") || !strcmp(old->d_name, "real.txt"))
+            saw_high = 1;
+    }
+    int legacy_errno = errno;
+    closedir(legacy);
+    if (saw_high) {
+        fprintf(stderr, "legacy readdir returned a high-inode entry\n");
+        return 8;
+    }
+    if (legacy_errno != EOVERFLOW) {
+        fprintf(stderr, "legacy readdir errno=%d expected EOVERFLOW\n", legacy_errno);
+        return 9;
+    }
+    return 0;
+}
+"#,
+        &["-m32"],
+    );
+    let preload = format!("{}:{}", shim32.display(), fake.display());
+    let output = Command::new(&probe)
+        .arg(root.join("highdir"))
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_TEST_HIGH_INO_LAYER", layer.join("highdir/mod.txt"))
+        .env("S2MM_TEST_HIGH_INO_ROOT", root.join("highdir/real.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit layer/base inode probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn thirty_two_bit_wine_style_enumeration_and_fstatat64_merge_overwrite() {
+    let dir = temp("wine-enum-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&layer.join("l32/mod.txt"), "mod");
+    write(&layer.join("l32/shadow.txt"), "layer-shadow");
+    write(&layer.join("l32/gone.txt"), "gone-layer");
+    write(&upper.join("l32/over.txt"), "over");
+    write(&upper.join("l32/shadow.txt"), "upper-shadow");
+    write(&upper.join(".s2mm-whiteout/l32/gone.txt"), "wo");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe_arch(
+        &dir,
+        "wine_enum_probe32",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "wine_enum_probe32: %s\n", stage);
+    return 1;
+}
+
+static int has(char seen[][256], int n, const char *name) {
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(seen[i], name)) return 1;
+    }
+    return 0;
+}
+
+static int collect(DIR *d, char seen[][256], int *nseen) {
+    struct dirent64 *e;
+    while ((e = readdir64(d))) {
+        const char *name = e->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!strncmp(name, ".s2mm-", 6)) return fail("internal entry exposed");
+        if (has(seen, *nseen, name)) return fail("duplicate entry");
+        if (*nseen >= 64) return fail("too many entries");
+        snprintf(seen[*nseen], 256, "%s", name);
+        (*nseen)++;
+    }
+    return 0;
+}
+
+static int check_set(char seen[][256], int nseen, int expected_count) {
+    const char *exp[] = {"mod.txt", "shadow.txt", "over.txt"};
+    const char *forb[] = {"gone.txt"};
+    if (nseen != expected_count) {
+        fprintf(stderr, "entry count %d expected %d\n", nseen, expected_count);
+        return 1;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!has(seen, nseen, exp[i])) {
+            fprintf(stderr, "missing %s\n", exp[i]);
+            return 1;
+        }
+    }
+    if (has(seen, nseen, forb[0])) {
+        fprintf(stderr, "forbidden %s\n", forb[0]);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char dirp[4096], buf[64];
+    snprintf(dirp, sizeof dirp, "%s/l32", argv[1]);
+    int orig = open(".", O_RDONLY | O_DIRECTORY);
+    if (orig < 0) return fail("open cwd");
+    int fd = open(dirp, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) {
+        close(orig);
+        return fail("open virtual dir");
+    }
+    if (fchdir(fd) != 0) return fail("fchdir");
+    DIR *d = opendir(".");
+    if (!d) return fail("opendir .");
+    char seen[64][256];
+    int nseen = 0;
+    int rc = collect(d, seen, &nseen);
+    closedir(d);
+    if (fchdir(orig) != 0) return fail("fchdir restore");
+    if (rc) return rc;
+    if (check_set(seen, nseen, 3)) return 10;
+
+    struct stat64 st;
+    memset(&st, 0xAA, sizeof st);
+    if (fstatat64(fd, "over.txt", &st, 0) != 0) return fail("fstatat64 over.txt");
+    if (!S_ISREG(st.st_mode) || st.st_size != 4) return fail("fstatat64 over.txt stat");
+
+    int ofd = openat(fd, "over.txt", O_RDONLY);
+    if (ofd < 0) return fail("openat over.txt");
+    ssize_t n = read(ofd, buf, sizeof buf);
+    close(ofd);
+    if (n != 4 || memcmp(buf, "over", 4) != 0) return fail("openat over.txt content");
+
+    ofd = openat(fd, "shadow.txt", O_RDONLY);
+    if (ofd < 0) return fail("openat shadow.txt");
+    n = read(ofd, buf, sizeof buf);
+    close(ofd);
+    const char *shadow = "upper-shadow";
+    size_t slen = strlen(shadow);
+    if (n != (ssize_t)slen || memcmp(buf, shadow, slen) != 0)
+        return fail("openat shadow.txt content");
+
+    DIR *fd_dir = fdopendir(fd);
+    if (!fd_dir) return fail("fdopendir");
+    memset(seen, 0, sizeof seen);
+    nseen = 0;
+    rc = collect(fd_dir, seen, &nseen);
+    closedir(fd_dir);
+    close(orig);
+    if (rc) return rc;
+    if (check_set(seen, nseen, 3)) return 20;
+    return 0;
+}
+"#,
+        &["-m32"],
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", &shim32)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(tree(&root), before_root, "32-bit enumeration changed root");
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "32-bit enumeration changed layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "32-bit enumeration changed upper"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backing_paths_use_virtual_semantics() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp("backing-paths");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let layer_link = dir.join("layer-link");
+    let upper_link = dir.join("upper-link");
+    symlink(&layer, &layer_link).unwrap();
+    symlink(&upper, &upper_link).unwrap();
+    write(&layer.join("laydir/mod.txt"), "layer-mod");
+    write(&layer.join("laydir/shadow.txt"), "layer-shadow");
+    write(&layer.join("laydir/gone.txt"), "layer-gone");
+    symlink("shadow.txt", layer.join("laydir/link-shadow")).unwrap();
+    write(&layer.join("only-layer.txt"), "layer-only");
+    write(&upper.join("laydir/shadow.txt"), "upper-shadow");
+    write(&upper.join("updir/up.txt"), "up");
+    write(&upper.join(".s2mm-whiteout/laydir/gone.txt"), "wo");
+    write(&upper.join(".s2mm-whiteout/laydir/link-shadow"), "wo");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "backing_paths_probe",
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage, const char *path) {
+    fprintf(stderr, "backing_paths_probe: %s: %s\n", stage, path);
+    return 1;
+}
+
+static int check_content(const char *path, const char *expected) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return fail("open", path);
+    char buf[256];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 0) return fail("read", path);
+    buf[n] = 0;
+    if (strcmp(buf, expected) != 0) {
+        fprintf(stderr, "backing_paths_probe: %s content %s expected %s\n",
+                path, buf, expected);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_enoent(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "backing_paths_probe: open unexpectedly succeeded: %s\n", path);
+        return 1;
+    }
+    if (errno != ENOENT) {
+        fprintf(stderr, "backing_paths_probe: open %s errno=%d expected ENOENT\n",
+                path, errno);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 6) return 2;
+    const char *root = argv[1];
+    const char *layer = argv[2];
+    const char *upper = argv[3];
+    const char *layer_link = argv[4];
+    const char *upper_link = argv[5];
+    char p[4096];
+
+    const char *bases[] = {layer, layer_link, upper, upper_link};
+    for (int i = 0; i < 4; i++) {
+        snprintf(p, sizeof p, "%s/laydir/shadow.txt", bases[i]);
+        if (check_content(p, "upper-shadow")) return 10 + i;
+    }
+    snprintf(p, sizeof p, "%s/laydir/gone.txt", layer);
+    if (check_enoent(p)) return 20;
+    snprintf(p, sizeof p, "%s/laydir/gone.txt", layer_link);
+    if (check_enoent(p)) return 21;
+    snprintf(p, sizeof p, "%s/laydir/link-shadow", layer);
+    if (check_enoent(p)) return 22;
+    snprintf(p, sizeof p, "%s/laydir/link-shadow", layer_link);
+    if (check_enoent(p)) return 23;
+    snprintf(p, sizeof p, "%s/only-layer.txt", layer);
+    if (check_content(p, "layer-only")) return 24;
+    snprintf(p, sizeof p, "%s/only-layer.txt", layer_link);
+    if (check_content(p, "layer-only")) return 25;
+    snprintf(p, sizeof p, "%s/updir/up.txt", upper);
+    if (check_content(p, "up")) return 26;
+    snprintf(p, sizeof p, "%s/updir/up.txt", upper_link);
+    if (check_content(p, "up")) return 27;
+
+    snprintf(p, sizeof p, "%s/laydir/shadow.txt", root);
+    if (check_content(p, "upper-shadow")) return 30;
+
+    char resolved[4096];
+    snprintf(p, sizeof p, "%s/laydir", root);
+    if (!realpath(p, resolved)) return fail("realpath", p);
+    snprintf(p, sizeof p, "%s/shadow.txt", resolved);
+    if (check_content(p, "upper-shadow")) return 31;
+    snprintf(p, sizeof p, "%s/gone.txt", resolved);
+    if (check_enoent(p)) return 32;
+    snprintf(p, sizeof p, "%s/mod.txt", resolved);
+    if (check_content(p, "layer-mod")) return 33;
+
+    if (chdir(resolved) != 0) return fail("chdir realpath", resolved);
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof cwd)) return fail("getcwd", resolved);
+    snprintf(p, sizeof p, "%s/shadow.txt", cwd);
+    if (check_content(p, "upper-shadow")) return 34;
+    snprintf(p, sizeof p, "%s/gone.txt", cwd);
+    if (check_enoent(p)) return 35;
+    if (check_content("shadow.txt", "upper-shadow")) return 36;
+    if (check_enoent("gone.txt")) return 37;
+    if (check_content("mod.txt", "layer-mod")) return 38;
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .arg(&layer)
+        .arg(&upper)
+        .arg(&layer_link)
+        .arg(&upper_link)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper_link)
+        .env("S2MM_VFS_LAYER", &layer_link)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(tree(&root), before_root, "backing path probe changed root");
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "backing path probe changed layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "backing path probe changed upper"
+    );
+}
+
+#[test]
+fn relative_parent_from_backing_dirfd_stays_in_merged_root() {
+    let dir = temp("parent-root");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("root_file.txt"), "root");
+    write(&layer.join("lydir/inside.txt"), "l-inside");
+    write(&layer.join("layer_root.txt"), "l-root");
+    write(&layer.join("gone.txt"), "gone");
+    write(&layer.join("lydir/.s2mm-inner"), "secret");
+    write(&upper.join("updir/inside.txt"), "u-inside");
+    write(&upper.join("upper_root.txt"), "u-root");
+    write(&upper.join(".s2mm-whiteout/gone.txt"), "wo");
+    write(&upper.join("updir/.s2mm-upper-inner"), "secret");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "parent_root_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "parent_root_probe: %s\n", stage);
+    return 1;
+}
+
+static int expected_name(const char *name) {
+    const char *expected[] = {"dir", "newdir", "root_file.txt", "lydir",
+                              "layer_root.txt", "updir", "upper_root.txt"};
+    for (int i = 0; i < 7; i++) {
+        if (!strcmp(expected[i], name)) return 1;
+    }
+    return 0;
+}
+
+static int check_root_dir(DIR *d, const char *tag) {
+    char seen[8][128];
+    int n = 0;
+    struct dirent64 *e;
+    while ((e = readdir64(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strncmp(e->d_name, ".s2mm-", 6)) {
+            fprintf(stderr, "parent_root_probe: %s exposed %s\n", tag, e->d_name);
+            return 1;
+        }
+        if (!expected_name(e->d_name)) {
+            fprintf(stderr, "parent_root_probe: %s unexpected %s\n", tag, e->d_name);
+            return 1;
+        }
+        for (int i = 0; i < n; i++) {
+            if (!strcmp(seen[i], e->d_name)) {
+                fprintf(stderr, "parent_root_probe: %s duplicate %s\n", tag, e->d_name);
+                return 1;
+            }
+        }
+        if (n >= 8) return fail("too many root entries");
+        snprintf(seen[n], sizeof seen[n], "%s", e->d_name);
+        n++;
+    }
+    if (n != 7) {
+        fprintf(stderr, "parent_root_probe: %s count %d expected 7\n", tag, n);
+        return 1;
+    }
+    return 0;
+}
+
+static int expect_enoent(int rc, const char *stage) {
+    if (rc >= 0) {
+        close(rc);
+        fprintf(stderr, "parent_root_probe: %s unexpectedly succeeded\n", stage);
+        return 1;
+    }
+    if (errno != ENOENT) {
+        fprintf(stderr, "parent_root_probe: %s errno=%d expected ENOENT\n", stage, errno);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_dirfd_parent(const char *dirpath, const char *tag,
+                              struct stat *root_st) {
+    int fd = open(dirpath, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return fail("open backing dir");
+    struct stat st;
+    if (fstatat(fd, "..", &st, 0) != 0) return fail("fstatat parent");
+    if (st.st_dev != root_st->st_dev || st.st_ino != root_st->st_ino) {
+        fprintf(stderr, "parent_root_probe: %s parent stat is not merged root\n", tag);
+        return 1;
+    }
+    if (expect_enoent(openat(fd, ".s2mm-inner", O_RDONLY),
+                      "openat .s2mm-inner")) return 1;
+    if (!strcmp(tag, "upper")) {
+        if (expect_enoent(openat(fd, "../.s2mm-whiteout/gone.txt", O_RDONLY),
+                          "upper relative whiteout")) return 1;
+        if (expect_enoent(openat(fd, ".s2mm-upper-inner", O_RDONLY),
+                          "upper .s2mm sentinel")) return 1;
+    }
+    if (openat(fd, "..", O_WRONLY | O_CREAT, 0644) >= 0)
+        return fail("write openat parent succeeded");
+    if (mkdirat(fd, "..", 0755) == 0) return fail("mkdirat parent succeeded");
+    if (unlinkat(fd, "..", AT_REMOVEDIR) == 0) return fail("unlinkat parent succeeded");
+    int pfd = openat(fd, "..", O_RDONLY | O_DIRECTORY);
+    if (pfd < 0) return fail("openat parent");
+    DIR *d = fdopendir(pfd);
+    if (!d) {
+        close(pfd);
+        return fail("fdopendir parent");
+    }
+    int rc = check_root_dir(d, tag);
+    closedir(d);
+    close(fd);
+    return rc;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char ldir[4096], udir[4096];
+    snprintf(ldir, sizeof ldir, "%s/lydir", argv[1]);
+    snprintf(udir, sizeof udir, "%s/updir", argv[1]);
+    struct stat root_st;
+    if (stat(argv[1], &root_st) != 0) return fail("stat root");
+    if (check_dirfd_parent(ldir, "layer", &root_st)) return 10;
+    if (check_dirfd_parent(udir, "upper", &root_st)) return 20;
+
+    int fd = open(ldir, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return fail("reopen layer dir");
+    if (expect_enoent(openat(fd, "../.s2mm-whiteout/gone.txt", O_RDONLY),
+                      "layer relative whiteout")) return 30;
+    close(fd);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(tree(&root), before_root, "parent probe changed root");
+    assert_eq!(tree(&layer), before_layer, "parent probe changed layer");
+    assert_eq!(tree(&upper), before_upper, "parent probe changed upper");
+}
+
+#[test]
+fn internal_paths_are_rejected_even_when_physical_files_exist() {
+    let dir = temp("internal");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join(".s2mm-root-sentinel"), "root-secret");
+    write(&root.join(".s2mm-root-dir/secret"), "root-dir-secret");
+    write(&layer.join(".s2mm-layer-sentinel"), "layer-secret");
+    write(&layer.join("ldir/.s2mm-inner"), "inner-secret");
+    write(&upper.join("udir/.s2mm-upper-sentinel"), "upper-secret");
+    write(&upper.join(".s2mm-whiteout/target.txt"), "wo");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "internal_paths_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "internal_paths_probe: %s\n", stage);
+    return 1;
+}
+
+static int check_enoint(int rc, const char *stage) {
+    if (rc >= 0) {
+        close(rc);
+        fprintf(stderr, "internal_paths_probe: %s unexpectedly succeeded\n", stage);
+        return 1;
+    }
+    if (errno != ENOENT) {
+        fprintf(stderr, "internal_paths_probe: %s errno=%d expected ENOENT\n",
+                stage, errno);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_open_enoent(const char *path, const char *stage) {
+    return check_enoint(open(path, O_RDONLY), stage);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    const char *root = argv[1];
+    const char *layer = argv[2];
+    const char *upper = argv[3];
+    char p[4096];
+    struct stat st;
+
+    snprintf(p, sizeof p, "%s/.s2mm-root-sentinel", root);
+    if (check_open_enoent(p, "root sentinel open")) return 10;
+    errno = 0;
+    if (stat(p, &st) == 0 || errno != ENOENT) return fail("root sentinel stat");
+    errno = 0;
+    if (access(p, F_OK) == 0 || errno != ENOENT) return fail("root sentinel access");
+    snprintf(p, sizeof p, "%s/.s2mm-root-dir", root);
+    errno = 0;
+    DIR *d = opendir(p);
+    if (d) {
+        closedir(d);
+        return fail("root sentinel dir visible");
+    }
+    if (errno != ENOENT) return fail("root sentinel dir errno");
+    snprintf(p, sizeof p, "%s/.s2mm-whiteout/target.txt", root);
+    if (check_open_enoent(p, "virtual whiteout target")) return 11;
+    snprintf(p, sizeof p, "%s/.s2mm-layer-sentinel", layer);
+    if (check_open_enoent(p, "layer sentinel backing")) return 12;
+
+    int rfd = open(root, O_RDONLY | O_DIRECTORY);
+    if (rfd < 0) return fail("open root fd");
+    if (check_enoint(openat(rfd, ".s2mm-root-sentinel", O_RDONLY),
+                     "root dirfd sentinel")) return 13;
+    close(rfd);
+
+    snprintf(p, sizeof p, "%s/ldir", root);
+    int lfd = open(p, O_RDONLY | O_DIRECTORY);
+    if (lfd < 0) return fail("open layer dirfd");
+    if (check_enoint(openat(lfd, ".s2mm-inner", O_RDONLY),
+                     "layer dirfd openat internal")) return 14;
+    errno = 0;
+    if (fstatat(lfd, ".s2mm-inner", &st, 0) == 0 || errno != ENOENT)
+        return fail("layer dirfd fstatat internal");
+    errno = 0;
+    if (faccessat(lfd, ".s2mm-inner", F_OK, 0) == 0 || errno != ENOENT)
+        return fail("layer dirfd faccessat internal");
+    close(lfd);
+
+    snprintf(p, sizeof p, "%s/udir", root);
+    int ufd = open(p, O_RDONLY | O_DIRECTORY);
+    if (ufd < 0) return fail("open upper dirfd");
+    if (check_enoint(openat(ufd, ".s2mm-upper-sentinel", O_RDONLY),
+                     "upper dirfd sentinel")) return 15;
+    errno = 0;
+    if (fstatat(ufd, ".s2mm-upper-sentinel", &st, 0) == 0 || errno != ENOENT)
+        return fail("upper dirfd fstatat sentinel");
+    if (check_enoint(openat(ufd, "../.s2mm-whiteout/target.txt", O_RDONLY),
+                     "upper dirfd relative whiteout")) return 16;
+    close(ufd);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .arg(&layer)
+        .arg(&upper)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(tree(&root), before_root, "internal probe changed root");
+    assert_eq!(tree(&layer), before_layer, "internal probe changed layer");
+    assert_eq!(tree(&upper), before_upper, "internal probe changed upper");
+}
+
+#[test]
+fn non_directory_and_empty_dirfd_operations_keep_kernel_semantics() {
+    let dir = temp("dirfd-semantics");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&layer.join("regdir/layer.txt"), "layer-data");
+    write(&layer.join("regdir/shadow.txt"), "layer-shadow");
+    write(&upper.join("regdir/upper.txt"), "upper-data");
+    write(&upper.join("regdir/shadow.txt"), "upper-shadow");
+    shim(&dir);
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    let before_upper = tree(&upper);
+
+    let probe = compile_c_probe(
+        &dir,
+        "dirfd_semantics_probe",
+        r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
+#endif
+
+static int fail(const char *stage) {
+    fprintf(stderr, "dirfd_semantics_probe: %s\n", stage);
+    return 1;
+}
+
+static int check_openat_errno(int fd, const char *path, int expected,
+                              const char *stage) {
+    errno = 0;
+    int rc = openat(fd, path, O_RDONLY);
+    if (rc >= 0) {
+        close(rc);
+        fprintf(stderr, "dirfd_semantics_probe: %s openat succeeded\n", stage);
+        return 1;
+    }
+    if (errno != expected) {
+        fprintf(stderr, "dirfd_semantics_probe: %s errno=%d expected %d\n",
+                stage, errno, expected);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_fstatat_errno(int fd, const char *path, int flags,
+                               int expected, const char *stage) {
+    struct stat st;
+    errno = 0;
+    if (fstatat(fd, path, &st, flags) == 0) {
+        fprintf(stderr, "dirfd_semantics_probe: %s fstatat succeeded\n", stage);
+        return 1;
+    }
+    if (errno != expected) {
+        fprintf(stderr, "dirfd_semantics_probe: %s errno=%d expected %d\n",
+                stage, errno, expected);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_regular_fd(int fd, size_t expected_size, const char *tag) {
+    char stage[128];
+    snprintf(stage, sizeof stage, "%s openat relative", tag);
+    if (check_openat_errno(fd, "x", ENOTDIR, stage)) return 1;
+    snprintf(stage, sizeof stage, "%s fstatat relative", tag);
+    if (check_fstatat_errno(fd, "x", 0, ENOTDIR, stage)) return 1;
+    snprintf(stage, sizeof stage, "%s openat empty", tag);
+    if (check_openat_errno(fd, "", ENOENT, stage)) return 1;
+    snprintf(stage, sizeof stage, "%s fstatat empty", tag);
+    if (check_fstatat_errno(fd, "", 0, ENOENT, stage)) return 1;
+
+    errno = 0;
+    struct stat st;
+    if (faccessat(fd, "x", F_OK, 0) == 0 || errno != ENOTDIR)
+        return fail("faccessat relative expected ENOTDIR");
+
+    struct stat fst;
+    if (fstat(fd, &fst) != 0) return fail("fstat fd");
+    memset(&st, 0xAA, sizeof st);
+    if (fstatat(fd, "", &st, AT_EMPTY_PATH) != 0)
+        return fail("fstatat AT_EMPTY_PATH");
+    if (st.st_ino != fst.st_ino || st.st_dev != fst.st_dev ||
+        st.st_size != (off_t)expected_size) {
+        fprintf(stderr,
+                "dirfd_semantics_probe: %s empty path stat mismatch ino %llu/%llu size %lld/%zu\n",
+                tag, (unsigned long long)st.st_ino, (unsigned long long)fst.st_ino,
+                (long long)st.st_size, expected_size);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *root = argv[1];
+    const char *layer = argv[2];
+    char p[4096];
+
+    snprintf(p, sizeof p, "%s/regdir/upper.txt", root);
+    int ufd = open(p, O_RDONLY);
+    if (ufd < 0) return fail("open upper file");
+    if (check_regular_fd(ufd, 10, "upper file")) return 10;
+    close(ufd);
+
+    snprintf(p, sizeof p, "%s/regdir/layer.txt", root);
+    int lfd = open(p, O_RDONLY);
+    if (lfd < 0) return fail("open layer file");
+    if (check_regular_fd(lfd, 10, "layer file")) return 20;
+    close(lfd);
+
+    snprintf(p, sizeof p, "%s/regdir/shadow.txt", root);
+    int sfd = open(p, O_RDONLY);
+    if (sfd < 0) return fail("open shadow file");
+    if (check_regular_fd(sfd, 12, "shadow file")) return 30;
+    close(sfd);
+
+    snprintf(p, sizeof p, "%s/regdir/shadow.txt", layer);
+    int raw = (int)syscall(SYS_openat, AT_FDCWD, p, O_RDONLY, 0);
+    if (raw < 0) return fail("raw open layer shadow");
+    struct stat rawst;
+    if (fstat(raw, &rawst) != 0) return fail("raw fstat");
+    if (rawst.st_size != 12) return fail("raw layer shadow size");
+    if (check_regular_fd(raw, 12, "raw layer file")) return 40;
+    close(raw);
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .arg(&layer)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "dirfd semantics probe changed root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "dirfd semantics probe changed layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "dirfd semantics probe changed upper"
+    );
+}
+
+#[test]
+fn concurrent_readdir_and_rewinddir_are_safe() {
+    let dir = temp("vdir-race");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("rdir/r0"), "r0");
+    write(&root.join("rdir/r1"), "r1");
+    write(&layer.join("rdir/m0"), "m0");
+    write(&layer.join("rdir/m1"), "m1");
+    write(&upper.join("rdir/o0"), "o0");
+    write(&upper.join("rdir/o1"), "o1");
+    shim(&dir);
+
+    let probe = compile_c_probe_arch(
+        &dir,
+        "vdir_race_probe",
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+
+static DIR *g_dir;
+static volatile int g_done;
+static const char *g_expected[] = {"r0", "r1", "m0", "m1", "o0", "o1"};
+
+static int valid_name(const char *name) {
+    if (!strncmp(name, ".s2mm-", 6)) return 0;
+    for (int i = 0; i < 6; i++) {
+        if (!strcmp(name, g_expected[i])) return 1;
+    }
+    return 0;
+}
+
+static void *rewriter(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 30000; i++) {
+        rewinddir(g_dir);
+        if ((i & 31) == 0) sched_yield();
+    }
+    g_done = 1;
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char p[4096];
+    snprintf(p, sizeof p, "%s/rdir", argv[1]);
+    DIR *d = opendir(p);
+    if (!d) return 3;
+    g_dir = d;
+    struct dirent64 *e = readdir64(d);
+    if (!e) return 4;
+
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, rewriter, NULL) != 0) return 5;
+    long calls = 0;
+    while (!g_done && calls < 3000000) {
+        e = readdir64(d);
+        if (e) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            calls++;
+            if (!valid_name(e->d_name)) {
+                fprintf(stderr, "vdir_race_probe: invalid entry %s\n", e->d_name);
+                g_done = 1;
+                pthread_join(thread, NULL);
+                closedir(d);
+                return 6;
+            }
+        } else {
+            sched_yield();
+        }
+    }
+    pthread_join(thread, NULL);
+
+    rewinddir(d);
+    int seen[6] = {0};
+    while ((e = readdir64(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int idx = -1;
+        for (int i = 0; i < 6; i++) {
+            if (!strcmp(g_expected[i], e->d_name)) idx = i;
+        }
+        if (idx < 0 || seen[idx]) {
+            fprintf(stderr, "vdir_race_probe: final enumeration invalid %s\n", e->d_name);
+            closedir(d);
+            return 7;
+        }
+        seen[idx] = 1;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (!seen[i]) {
+            fprintf(stderr, "vdir_race_probe: missing %s\n", g_expected[i]);
+            closedir(d);
+            return 8;
+        }
+    }
+    closedir(d);
+    return 0;
+}
+"#,
+        &["-pthread"],
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
 }
