@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Modal } from "../components/ui";
+import { Button, Checkbox, Modal, Radio, SectionTitle } from "../components/ui";
 import type { GroupKind, ModOption, ModView, OptionGroup } from "../types";
 import { t, type MessageKey } from "../i18n";
 
@@ -108,12 +108,12 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
     >
       <div className={hasImages ? "grid grid-cols-[1fr_340px] gap-6" : ""}>
         <div className="space-y-6">
-          <p className="text-[13px] leading-relaxed text-muted">
+          <p className="text-sm leading-relaxed text-muted">
             {mod.layout.fomod ? t("options.hint.fomod") : t("options.hint.variants")} {t("options.hint.selection")}
           </p>
           {steps.map(([step, groups]) => (
             <div key={step} className="space-y-4">
-              {step && <h3 className="font-display text-lg font-semibold tracking-wide text-accent">{step}</h3>}
+              {step && <SectionTitle>{step}</SectionTitle>}
               {groups.map((g) => {
                 const single = g.kind === "exactlyOne" || g.kind === "atMostOne";
                 return (
@@ -126,31 +126,28 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                       {g.options.map((o) => {
                         const checked = (sel[g.id] ?? []).includes(o.id);
                         return (
-                          <label
+                          <div
                             key={o.id}
                             onMouseEnter={() => o.image && setFocus(o)}
+                            onClick={() => toggle(g, o)}
                             className={`flex cursor-pointer items-start gap-3 rounded-md px-2.5 py-2 transition-colors ${
                               checked ? "bg-accent-soft" : "hover:bg-hover/60"
                             }`}
                           >
-                            <input
-                              type={single ? "radio" : "checkbox"}
-                              name={g.id}
-                              checked={checked}
-                              disabled={g.kind === "all"}
-                              onChange={() => toggle(g, o)}
-                              onClick={() => {
-                                if (single && checked && g.kind === "atMostOne") toggle(g, o);
-                              }}
-                              className="mt-0.5 accent-[var(--color-accent)]"
-                            />
+                            <span className="mt-0.5 flex shrink-0">
+                              {single ? (
+                                <Radio checked={checked} disabled={g.kind === "all"} onChange={() => toggle(g, o)} label={o.name} />
+                              ) : (
+                                <Checkbox checked={checked} disabled={g.kind === "all"} onChange={() => toggle(g, o)} label={o.name} />
+                              )}
+                            </span>
                             <span className="min-w-0">
                               <span className="block text-sm">{o.name}</span>
                               {o.description && (
                                 <span className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">{o.description}</span>
                               )}
                             </span>
-                          </label>
+                          </div>
                         );
                       })}
                     </div>

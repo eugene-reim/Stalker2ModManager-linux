@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Wand2 } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Modal } from "../components/ui";
+import { Button, Modal, Panel } from "../components/ui";
 import type { SortEntry } from "../types";
 import { t, tp } from "../i18n";
 
@@ -46,32 +46,32 @@ export function AutosortDialog({ onClose }: { onClose: () => void }) {
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-muted">
-        {t("autosort.description")}
-      </p>
+      <p className="text-sm leading-relaxed text-muted">{t("autosort.description")}</p>
       {!entries ? (
         <p className="mt-4 text-sm text-muted">{t("autosort.analyzing")}</p>
       ) : (
-        <ol className="mt-4 divide-y divide-line rounded-lg border border-line">
-          {entries.map((e) => {
-            const delta = e.from - e.to;
-            return (
-              <li key={e.id} className={`flex items-center gap-3 px-3.5 py-2 ${enabled(e.id) ? "" : "opacity-50"}`}>
-                <span className="w-6 text-right font-mono text-xs text-dim">{String(e.to + 1).padStart(2, "0")}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm">{nameOf(e.id)}</div>
-                  <div className="truncate text-xs text-dim">{e.reason}</div>
-                </div>
-                {delta !== 0 && (
-                  <span className={`flex items-center gap-0.5 font-mono text-xs ${delta > 0 ? "text-ok" : "text-accent"}`}>
-                    {delta > 0 ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
-                    {Math.abs(delta)}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+        <Panel className="mt-4 p-0!">
+          <ol className="divide-y divide-line">
+            {entries.map((e) => {
+              const delta = e.from - e.to;
+              return (
+                <li key={e.id} className={`flex items-center gap-3 px-3.5 py-2 ${enabled(e.id) ? "" : "opacity-50"}`}>
+                  <span className="w-6 text-right font-mono text-xs text-dim">{String(e.to + 1).padStart(2, "0")}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{nameOf(e.id)}</div>
+                    <div className="truncate text-xs text-dim">{e.reason}</div>
+                  </div>
+                  {delta !== 0 && (
+                    <span className={`flex items-center gap-0.5 font-mono text-xs ${delta > 0 ? "text-ok" : "text-accent"}`}>
+                      {delta > 0 ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                      {Math.abs(delta)}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </Panel>
       )}
     </Modal>
   );

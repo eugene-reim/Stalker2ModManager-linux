@@ -9,7 +9,7 @@ export function KeyChip({ k, modifiers = [] }: { k: string; modifiers?: string[]
       {[...modifiers.map((m) => keyLabel(m)), keyLabel(k)].map((part, i) => (
         <kbd
           key={i}
-          className="min-w-7 rounded border border-b-2 border-line-strong bg-raised px-1.5 py-0.5 text-center font-mono text-[11.5px] text-text"
+          className="min-w-7 rounded border border-b-2 border-line-strong bg-raised px-1.5 py-0.5 text-center font-mono text-xs text-text"
         >
           {part}
         </kbd>
