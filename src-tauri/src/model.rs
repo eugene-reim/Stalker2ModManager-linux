@@ -68,7 +68,7 @@ pub struct Settings {
     pub launch_args: String,
     /// Saved launch configuration; the game launcher never reads Lutris.
     pub game_profile: Option<GameProfile>,
-    /// Append `_P` to deployed pak names so they get patch priority over the base game.
+    /// Append `_P` to planned/VFS target pak names so they get patch priority over the base game.
     /// Only used in flat mode; preserve mode keeps the archive's names.
     #[serde(default = "yes")]
     pub add_p_suffix: bool,
