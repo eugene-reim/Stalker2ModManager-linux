@@ -12,6 +12,7 @@ mod keybinds;
 mod launcher;
 mod layout;
 mod lutris;
+mod mangohud;
 mod model;
 mod nexus;
 pub mod vfs;

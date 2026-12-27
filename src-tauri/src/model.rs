@@ -57,6 +57,99 @@ pub struct SteamSetupSuggestion {
     pub runner: String,
 }
 
+/// Curated MangoHud overlay options rendered into `<data>/mangohud.conf`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MangoHudSettings {
+    pub enabled: bool,
+    pub fps: bool,
+    pub frame_timing: bool,
+    pub low_1_percent: bool,
+    pub low_0_1_percent: bool,
+    pub frame_count: bool,
+    pub refresh_rate: bool,
+    pub gpu_stats: bool,
+    pub gpu_temp: bool,
+    pub gpu_junction_temp: bool,
+    pub gpu_core_clock: bool,
+    pub gpu_mem_clock: bool,
+    pub gpu_power: bool,
+    pub gpu_fan: bool,
+    pub cpu_stats: bool,
+    pub cpu_temp: bool,
+    pub cpu_mhz: bool,
+    pub cpu_power: bool,
+    pub core_load: bool,
+    pub core_bars: bool,
+    pub vram: bool,
+    pub ram: bool,
+    pub swap: bool,
+    pub procmem: bool,
+    pub gpu_name: bool,
+    pub vulkan_driver: bool,
+    pub wine: bool,
+    pub engine_version: bool,
+    pub throttling_status: bool,
+    pub time: bool,
+    pub battery: bool,
+    pub resolution: bool,
+    pub position: String,
+    pub font_size: u32,
+    pub background_alpha: f32,
+    pub compact: bool,
+    pub horizontal: bool,
+    pub text_outline: bool,
+    pub fps_limit: u32,
+    pub extra: String,
+}
+
+impl Default for MangoHudSettings {
+    fn default() -> Self {
+        MangoHudSettings {
+            enabled: false,
+            fps: true,
+            frame_timing: true,
+            low_1_percent: true,
+            low_0_1_percent: false,
+            frame_count: false,
+            refresh_rate: false,
+            gpu_stats: true,
+            gpu_temp: true,
+            gpu_junction_temp: false,
+            gpu_core_clock: false,
+            gpu_mem_clock: false,
+            gpu_power: false,
+            gpu_fan: false,
+            cpu_stats: true,
+            cpu_temp: false,
+            cpu_mhz: false,
+            cpu_power: false,
+            core_load: false,
+            core_bars: false,
+            vram: false,
+            ram: false,
+            swap: false,
+            procmem: false,
+            gpu_name: false,
+            vulkan_driver: false,
+            wine: false,
+            engine_version: false,
+            throttling_status: false,
+            time: false,
+            battery: false,
+            resolution: false,
+            position: "top-left".into(),
+            font_size: 24,
+            background_alpha: 0.5,
+            compact: false,
+            horizontal: false,
+            text_outline: false,
+            fps_limit: 0,
+            extra: String::new(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -98,6 +191,7 @@ pub struct Settings {
     /// the game folder when S2MM owns the Proton launch.
     #[serde(default)]
     pub vfs_staging: bool,
+    pub mangohud: MangoHudSettings,
 }
 
 fn auto_language() -> String {
@@ -125,6 +219,7 @@ impl Default for Settings {
             language: auto_language(),
             protect_engine_ini: true,
             vfs_staging: false,
+            mangohud: MangoHudSettings::default(),
         }
     }
 }
@@ -308,7 +403,11 @@ impl Default for Db {
             version: 1,
             settings: Settings::default(),
             mods: Vec::new(),
-            profiles: vec![Profile { id: "default".into(), name: "Default".into(), mods: Vec::new() }],
+            profiles: vec![Profile {
+                id: "default".into(),
+                name: "Default".into(),
+                mods: Vec::new(),
+            }],
             active_profile: "default".into(),
             tools: Vec::new(),
         }
@@ -356,10 +455,14 @@ impl Db {
         let ids: Vec<String> = self.mods.iter().map(|m| m.id.clone()).collect();
         for p in &mut self.profiles {
             let mut seen = std::collections::HashSet::new();
-            p.mods.retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
+            p.mods
+                .retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
             for id in &ids {
                 if !p.mods.iter().any(|e| &e.id == id) {
-                    p.mods.push(ProfileMod { id: id.clone(), enabled: false });
+                    p.mods.push(ProfileMod {
+                        id: id.clone(),
+                        enabled: false,
+                    });
                 }
             }
         }
@@ -367,7 +470,9 @@ impl Db {
             let stale = m.update.as_ref().is_some_and(|update| {
                 update.available
                     && match (&update.latest_version, &m.version) {
-                        (Some(latest), Some(current)) => !crate::util::version_is_newer(latest, current),
+                        (Some(latest), Some(current)) => {
+                            !crate::util::version_is_newer(latest, current)
+                        }
                         _ => false,
                     }
             });
@@ -417,8 +522,12 @@ mod tests {
 
     #[test]
     fn saves_proton_as_a_launch_method() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["launchMethod"],
+            "proton"
+        );
     }
 
     #[test]
@@ -432,9 +541,13 @@ mod tests {
 
     #[test]
     fn legacy_steam_launch_method_migrates_to_auto() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
         assert_eq!(settings.launch_method, LaunchMethod::Auto);
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "auto");
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["launchMethod"],
+            "auto"
+        );
     }
 
     #[test]
