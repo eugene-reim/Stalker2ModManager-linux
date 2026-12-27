@@ -107,12 +107,14 @@ export function Checkbox({
   onChange,
   label,
   disabled,
+  "aria-describedby": describedBy,
 }: {
   checked: boolean;
   indeterminate?: boolean;
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
+  "aria-describedby"?: string;
 }) {
   const active = checked || indeterminate;
   return (
@@ -121,6 +123,7 @@ export function Checkbox({
       role="checkbox"
       aria-checked={indeterminate ? "mixed" : checked}
       aria-label={label}
+      aria-describedby={describedBy}
       title={label}
       disabled={disabled}
       onClick={(e) => {
@@ -376,34 +379,35 @@ export function NavItem({
 export function Radio({
   checked,
   onChange,
+  onClick,
   disabled,
   label,
+  name,
+  value,
+  "aria-describedby": describedBy,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
+  onClick?: () => void;
   disabled?: boolean;
   label?: string;
+  name?: string;
+  value?: string;
+  "aria-describedby"?: string;
 }) {
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={checked}
-      aria-label={label}
-      title={label}
+    <input
+      type="radio"
+      name={name}
+      value={value}
+      checked={checked}
       disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        onChange(!checked);
-      }}
-      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors disabled:opacity-40 ${
-        checked
-          ? "border-accent/70 bg-accent-soft text-accent"
-          : "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40"
-      }`}
-    >
-      {checked && <span className="h-2 w-2 rounded-full bg-current" />}
-    </button>
+      onChange={(e) => onChange(e.target.checked)}
+      onClick={onClick}
+      aria-label={label}
+      aria-describedby={describedBy}
+      className="mt-0.5 shrink-0 accent-[var(--color-accent)] disabled:opacity-40"
+    />
   );
 }
 

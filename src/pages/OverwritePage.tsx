@@ -54,10 +54,10 @@ export function OverwritePage() {
           <PageHeader
             title={t("overwrite.page.title")}
             description={
-              <>
+              <span className="block max-w-3xl">
                 <span className="block">{t("overwrite.page.description")}</span>
                 <span className="mt-1 block text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</span>
-              </>
+              </span>
             }
           />
         </div>

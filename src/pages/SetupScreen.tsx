@@ -140,7 +140,11 @@ export function SetupScreen() {
                   </CardButton>
                 );
               })}
-              {state.detected.length === 0 && <Panel className="px-4! py-3.5! text-sm text-muted">{t("setup.noneFound")}</Panel>}
+              {state.detected.length === 0 && (
+                <Panel className="px-4! py-3.5!">
+                  <p className="text-sm text-muted">{t("setup.noneFound")}</p>
+                </Panel>
+              )}
               {selectedManual && selected && (
                 <div
                   aria-current="true"

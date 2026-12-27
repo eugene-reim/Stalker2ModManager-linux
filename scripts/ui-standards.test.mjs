@@ -260,17 +260,20 @@ test("shared primitives export the standardized component set", () => {
     "NavItem",
   );
   const radio = exportedBlock(source, "Radio");
-  assert.match(radio, /role="radio"/);
+  assert.match(radio, /<input\b/);
+  assert.match(radio, /type="radio"/);
+  assert.match(radio, /name=\{name\}/);
+  assert.match(radio, /value=\{value\}/);
+  assert.match(radio, /checked=\{checked\}/);
+  assert.match(radio, /disabled=\{disabled\}/);
+  assert.match(radio, /onChange=\{/);
   assert.match(radio, /label\?: string/);
   assert.match(radio, /aria-label=\{label\}/);
+  assert.match(radio, /aria-describedby=\{describedBy\}/);
+  assert.doesNotMatch(radio, /role="radio"/);
   assertIncludes(
     radio,
-    [
-      "h-[18px] w-[18px]",
-      "rounded-full",
-      "border-accent/70 bg-accent-soft text-accent",
-      "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40",
-    ],
+    ["mt-0.5", "accent-[var(--color-accent)]"],
     "Radio",
   );
   assertIncludes(
@@ -361,6 +364,38 @@ test("keyboard and overlay contracts preserved", () => {
 
   const css = readFileSync("src/styles.css", "utf8");
   assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+
+  const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
+  assert.match(options, /<fieldset\b/);
+  assert.match(options, /<label\b[\s\S]*?<Radio\b/);
+  assert.doesNotMatch(options, /role="radio"/);
+  assert.match(options, /g\.kind === "atMostOne"/);
+  assert.match(options, /g\.kind === "all"/);
+  const radioTag = options.match(/<Radio\b[\s\S]*?\/>/)?.[0] ?? "";
+  assertIncludes(
+    radioTag,
+    [
+      "name={g.id}",
+      "value={o.id}",
+      "checked={checked}",
+      "disabled={g.kind === \"all\"}",
+      "aria-describedby={descriptionId}",
+      "onClick={() => {",
+    ],
+    "OptionsDialog Radio",
+  );
+  const checkboxTag = options.match(/<Checkbox\b[\s\S]*?\/>/)?.[0] ?? "";
+  assertIncludes(
+    checkboxTag,
+    [
+      "checked={checked}",
+      "disabled={g.kind === \"all\"}",
+      "label={o.name}",
+      "aria-describedby={descriptionId}",
+    ],
+    "OptionsDialog Checkbox",
+  );
+  assert.match(options, /id=\{descriptionId\}/);
 });
 
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {

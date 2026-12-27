@@ -125,26 +125,55 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                     <div className="space-y-1">
                       {g.options.map((o) => {
                         const checked = (sel[g.id] ?? []).includes(o.id);
-                        return (
+                        const descriptionId = o.description ? `option-${g.id}-${o.id}-description` : undefined;
+                        const rowClass = `flex cursor-pointer items-start gap-3 rounded-md px-2.5 py-2 transition-colors ${
+                          checked ? "bg-accent-soft" : "hover:bg-hover/60"
+                        }`;
+                        return single ? (
+                          <label key={o.id} onMouseEnter={() => o.image && setFocus(o)} className={rowClass}>
+                            <Radio
+                              name={g.id}
+                              value={o.id}
+                              checked={checked}
+                              disabled={g.kind === "all"}
+                              onChange={() => toggle(g, o)}
+                              onClick={() => {
+                                if (checked && g.kind === "atMostOne") toggle(g, o);
+                              }}
+                              label={o.name}
+                              aria-describedby={descriptionId}
+                            />
+                            <span className="min-w-0">
+                              <span className="block text-sm">{o.name}</span>
+                              {o.description && (
+                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">
+                                  {o.description}
+                                </span>
+                              )}
+                            </span>
+                          </label>
+                        ) : (
                           <div
                             key={o.id}
                             onMouseEnter={() => o.image && setFocus(o)}
                             onClick={() => toggle(g, o)}
-                            className={`flex cursor-pointer items-start gap-3 rounded-md px-2.5 py-2 transition-colors ${
-                              checked ? "bg-accent-soft" : "hover:bg-hover/60"
-                            }`}
+                            className={rowClass}
                           >
                             <span className="mt-0.5 flex shrink-0">
-                              {single ? (
-                                <Radio checked={checked} disabled={g.kind === "all"} onChange={() => toggle(g, o)} label={o.name} />
-                              ) : (
-                                <Checkbox checked={checked} disabled={g.kind === "all"} onChange={() => toggle(g, o)} label={o.name} />
-                              )}
+                              <Checkbox
+                                checked={checked}
+                                disabled={g.kind === "all"}
+                                onChange={() => toggle(g, o)}
+                                label={o.name}
+                                aria-describedby={descriptionId}
+                              />
                             </span>
                             <span className="min-w-0">
                               <span className="block text-sm">{o.name}</span>
                               {o.description && (
-                                <span className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">{o.description}</span>
+                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">
+                                  {o.description}
+                                </span>
                               )}
                             </span>
                           </div>

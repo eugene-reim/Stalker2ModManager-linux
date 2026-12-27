@@ -751,8 +751,8 @@ export function ModsPage() {
         </div>
 
         {selecting && (
-          <Panel className="mx-5 mb-3 flex flex-wrap items-center gap-2 px-3! py-2! text-xs">
-            <span className="font-medium">{t("mods.selection.count", { n: checked.size })}</span>
+          <Panel className="mx-5 mb-3 flex flex-wrap items-center gap-2 px-3! py-2!">
+            <span className="text-xs font-medium">{t("mods.selection.count", { n: checked.size })}</span>
             <Button size="sm" variant="ghost" onClick={selectAllVisible}>
               {t("mods.selection.selectAll")}
             </Button>

@@ -121,8 +121,8 @@ export function ConflictsPage() {
                 <ul className="space-y-1.5">
                   {report.errors.map((e, i) => (
                     <li key={i}>
-                      <Panel className="px-4! py-2.5! text-sm">
-                        <span className="font-medium">{nameOf(e.modId)}</span>
+                      <Panel className="px-4! py-2.5!">
+                        <span className="text-sm font-medium">{nameOf(e.modId)}</span>
                         <span className="ml-2 font-mono text-xs text-muted">{e.file}</span>
                         <div className="mt-0.5 text-xs text-danger">{e.error}</div>
                       </Panel>

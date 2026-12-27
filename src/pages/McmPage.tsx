@@ -158,7 +158,7 @@ export function McmPage() {
                 onChange={setCurrent}
                 options={files.map((f) => ({ value: f.path, label: `${f.name} · ${formatDate(f.modified)}` }))}
               />
-              <IconButton label={t("mcm.reload")} onClick={readCurrent}>
+              <IconButton label={t("mcm.reload")} size="md" onClick={readCurrent}>
                 <RefreshCw size={15} />
               </IconButton>
               <Input
