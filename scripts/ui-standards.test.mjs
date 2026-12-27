@@ -13,12 +13,7 @@ const PRIMITIVE_OWNERS = new Set([
 
 // Files migrated in later packages stay grandfathered until their task removes
 // them from this set.
-export const GRANDFATHERED = new Set([
-  "src/pages/DownloadsPage.tsx",
-  "src/pages/ConflictsPage.tsx",
-  "src/pages/OverwritePage.tsx",
-  "src/pages/ToolsPage.tsx",
-]);
+export const GRANDFATHERED = new Set();
 
 // Documented exceptions that remain after their file leaves GRANDFATHERED.
 export const ALLOWED_EXCEPTIONS = [

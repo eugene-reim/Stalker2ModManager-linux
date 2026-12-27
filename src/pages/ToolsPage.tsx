@@ -3,7 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Info, Pencil, Play, Plus, Trash2, Wrench } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Empty, Field, IconButton, Input, Modal, confirmDialog } from "../components/ui";
+import { Button, Empty, Field, IconButton, Input, Modal, PageHeader, Panel, confirmDialog } from "../components/ui";
 import type { Tool } from "../types";
 import { t } from "../i18n";
 
@@ -62,37 +62,41 @@ export function ToolsPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-8 py-7">
-        <div className="flex items-start gap-4">
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.externalTools")}</h1>
-            <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">{t("tools.description")}</p>
-            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">{t("tools.warning")}</p>
-          </div>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setDraft({ ...EMPTY })}>
-            {t("tools.add")}
-          </Button>
-        </div>
+        <PageHeader
+          title={t("shell.nav.externalTools")}
+          description={
+            <>
+              <span className="block">{t("tools.description")}</span>
+              <span className="mt-1 block">{t("tools.warning")}</span>
+            </>
+          }
+          actions={
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setDraft({ ...EMPTY })}>
+              {t("tools.add")}
+            </Button>
+          }
+        />
 
-        <div className="mt-4 flex items-start gap-2 rounded-md border border-line bg-panel px-4 py-3 text-xs leading-relaxed text-muted">
+        <Panel className="flex items-start gap-2 px-4! py-3!">
           <Info size={15} className="mt-0.5 shrink-0 text-dim" />
-          {t("tools.supportHint")}
-        </div>
+          <span className="text-xs leading-relaxed text-muted">{t("tools.supportHint")}</span>
+        </Panel>
 
         {tools.length === 0 ? (
           <Empty icon={<Wrench size={44} />} title={t("tools.empty.title")}>
             {t("tools.empty.body")}
           </Empty>
         ) : (
-          <div className="mt-6 divide-y divide-line rounded-lg border border-line bg-panel">
+          <Panel className="mt-6 divide-y divide-line p-0!">
             {tools.map((tool) => (
               <div key={tool.id} className="flex items-center gap-3 px-4 py-3">
                 <Wrench size={18} className="shrink-0 text-dim" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium">{tool.name}</div>
-                  <div className="truncate font-mono text-[11px] text-dim" title={tool.path}>
+                  <div className="truncate font-mono text-xs text-dim" title={tool.path}>
                     {tool.path}
                   </div>
-                  {tool.args && <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{tool.args}</div>}
+                  {tool.args && <div className="mt-0.5 truncate font-mono text-xs text-muted">{tool.args}</div>}
                 </div>
                 <Button
                   size="sm"
@@ -111,7 +115,7 @@ export function ToolsPage() {
                 </IconButton>
               </div>
             ))}
-          </div>
+          </Panel>
         )}
 
         {draft && (
