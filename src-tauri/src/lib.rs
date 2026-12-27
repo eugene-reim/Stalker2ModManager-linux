@@ -3680,6 +3680,69 @@ impl Drop for VfsRunTerminalGuard {
     }
 }
 
+fn kill_and_reap_vfs_run_child(child_pid: libc::pid_t, child_pgid: libc::pid_t) {
+    unsafe {
+        libc::kill(-child_pgid, libc::SIGKILL);
+    }
+    loop {
+        let mut status: libc::c_int = 0;
+        if unsafe { libc::waitpid(child_pid, &mut status, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+        {
+            continue;
+        }
+        return;
+    }
+}
+
+fn wait_vfs_run_child(
+    program: &str,
+    child_pid: libc::pid_t,
+    child_pgid: libc::pid_t,
+    terminal: &mut Option<VfsRunTerminalGuard>,
+) -> Result<ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    loop {
+        let mut status: libc::c_int = 0;
+        let waited = unsafe { libc::waitpid(child_pid, &mut status, libc::WUNTRACED) };
+        if waited == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            kill_and_reap_vfs_run_child(child_pid, child_pgid);
+            return Err(error).with_context(|| format!("Could not wait for {program}"));
+        }
+        if waited == 0 {
+            continue;
+        }
+        if libc::WIFSTOPPED(status) {
+            drop(terminal.take());
+            unsafe {
+                libc::raise(libc::SIGTSTP);
+            }
+            match VfsRunTerminalGuard::hand_off(child_pgid) {
+                Ok(guard) => *terminal = guard,
+                Err(error) => {
+                    kill_and_reap_vfs_run_child(child_pid, child_pgid);
+                    return Err(error);
+                }
+            }
+            if unsafe { libc::kill(-child_pgid, libc::SIGCONT) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    kill_and_reap_vfs_run_child(child_pid, child_pgid);
+                    return Err(error).with_context(|| format!("Could not continue {program}"));
+                }
+            }
+            continue;
+        }
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return Ok(ExitStatus::from_raw(status));
+        }
+    }
+}
+
 fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec) -> Result<()> {
     let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
     let operation = staging.lock_operation()?;
@@ -3706,7 +3769,8 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
             .spawn()
             .with_context(|| format!("Could not start {}", spec.argv[0]))?;
         gate.close_read_end();
-        let pgid = child.id() as i32;
+        let child_pid = child.id() as libc::pid_t;
+        let pgid = child_pid;
         if let Err(error) = staging.record_session(
             staging::state::RunKind::Tool,
             None,
@@ -3726,7 +3790,7 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
                 libc::kill(-pgid, pending);
             }
         }
-        let terminal = match VfsRunTerminalGuard::hand_off(pgid) {
+        let mut terminal = match VfsRunTerminalGuard::hand_off(pgid) {
             Ok(guard) => guard,
             Err(error) => {
                 unsafe {
@@ -3738,16 +3802,7 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
             }
         };
         gate.release();
-        let result = match child.wait() {
-            Ok(status) => Ok(status),
-            Err(error) => {
-                unsafe {
-                    libc::kill(-pgid, libc::SIGKILL);
-                }
-                let _ = child.wait();
-                Err(error).with_context(|| format!("Could not wait for {}", spec.argv[0]))
-            }
-        };
+        let result = wait_vfs_run_child(&spec.argv[0], child_pid, pgid, &mut terminal);
         VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
         drop(terminal);
         result
