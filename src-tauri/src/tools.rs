@@ -1644,6 +1644,93 @@ mod tests {
     }
 
     #[test]
+    fn command_rejects_whiteouted_mapped_mod_library_work_dir() {
+        let f = fixture("library-workdir-whiteout");
+        let library = library_fixture(&f, "ISL");
+        let mapped_prefix = "Stalker2/Content/Paks/~mods/ISL";
+        let marker = f.overwrite.join(".s2mm-whiteout").join(mapped_prefix);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"").unwrap();
+        let script = f.base.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: Some(library.files_dir.to_string_lossy().into_owned()),
+        };
+        let error = command(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &library.plan,
+            &f.mods_root,
+        )
+        .err()
+        .expect("whiteouted mapped library workdir must produce no command");
+        let text = error.to_string();
+        assert!(
+            text.contains("The working directory is inside the mod library but not active in the current profile:"),
+            "whiteouted library workdir error: {text:#}"
+        );
+        assert!(
+            text.contains(&library.files_dir.to_string_lossy().to_string()),
+            "whiteouted library workdir error must name the physical directory: {text:#}"
+        );
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn mapped_virtual_dir_matches_ascii_case_insensitive_suffix_and_allows_game_root_prefix() {
+        let f = fixture("library-workdir-mapping");
+        let files_dir = f.mods_root.join("isl/files");
+        let source = files_dir.join("Sub/Tool.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let plan = plan_file("Stalker2/Content/Paks/~mods/ISL/sub/tool.exe", &source);
+        assert_eq!(
+            mapped_virtual_dir_for_library_source(&plan, &files_dir).as_deref(),
+            Some("Stalker2/Content/Paks/~mods/ISL"),
+            "suffix matching must be ASCII case-insensitive and preserve target prefix casing"
+        );
+
+        let root_files = f.mods_root.join("root/files");
+        let root_source = root_files.join("Sub/Tool.exe");
+        std::fs::create_dir_all(root_source.parent().unwrap()).unwrap();
+        std::fs::write(&root_source, b"MZ").unwrap();
+        let root_plan = plan_file("sub/tool.exe", &root_source);
+        assert_eq!(
+            mapped_virtual_dir_for_library_source(&root_plan, &root_files).as_deref(),
+            Some(""),
+            "a target equal to the relative source suffix maps the workdir to the game root"
+        );
+
+        let script = f.base.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let launched = command(
+            &Tool {
+                id: "root".into(),
+                name: "Root".into(),
+                path: script.to_string_lossy().into_owned(),
+                args: String::new(),
+                work_dir: Some(root_files.to_string_lossy().into_owned()),
+            },
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &root_plan,
+            &f.mods_root,
+        )
+        .unwrap();
+        assert_eq!(launched.get_current_dir(), Some(f.game_root.as_path()));
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
     fn command_rejects_mod_library_work_dir_absent_or_ambiguous_in_plan() {
         let f = fixture("library-inactive-workdir");
         let script = f.base.join("run.sh");
