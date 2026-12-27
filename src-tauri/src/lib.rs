@@ -986,7 +986,8 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .find(|tool| tool.id == id)
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
-        let plan = plan::build_with_overwrite(&c.db, &game, &c.mods_dir(), Some(&c.paths.overwrite));
+        let mods_root = c.mods_dir();
+        let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
         let command = tools::command(
             &tool,
             &game,
@@ -994,6 +995,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             &c.paths.data,
             &c.paths.overwrite,
             &plan,
+            &mods_root,
         )?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
@@ -1300,8 +1302,9 @@ fn save_tool_paths(c: &Core, tool: &Tool) -> Result<(PathBuf, Option<PathBuf>)> 
         }
         return Ok((path, work_dir));
     };
-    let plan = plan::build_with_overwrite(&c.db, &game, &c.mods_dir(), Some(&c.paths.overwrite));
-    let resolved = tools::resolve_paths(tool, &game, &plan, &c.paths.overwrite)?;
+    let mods_root = c.mods_dir();
+    let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
+    let resolved = tools::resolve_paths(tool, &game, &plan, &c.paths.overwrite, &mods_root)?;
     Ok((resolved.program, resolved.work_dir))
 }
 
@@ -5773,6 +5776,150 @@ exit 0
         let (program, work_dir) = save_tool_paths(&core, &old_configured).unwrap();
         assert_eq!(program, game_root.join("Stalker2/Tools/Overlay Tool/overlay.exe"));
         assert_eq!(work_dir, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn save_tool_maps_mod_library_path_to_virtual_target() {
+        let root = std::env::temp_dir()
+            .join(format!("s2mm-save-tool-library-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let game_root = root.join("game");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        let library = data.join("mods");
+        let source = library.join("isl/files/sub/tool.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let mut core = core_with_library(&data);
+        core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "isl",
+            "name": "ISL",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [{ "src": "sub/tool.exe", "dest": "sub/tool.exe", "priority": 0 }],
+                "groups": []
+            },
+            "forcedFiles": {
+                "sub/tool.exe": "Stalker2/Content/Paks/~mods/isl/sub/tool.exe"
+            }
+        }))
+        .unwrap();
+        core.db.mods.push(entry);
+        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL".into(),
+            path: source.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: Some(source.parent().unwrap().to_string_lossy().into_owned()),
+        };
+
+        let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
+        let virtual_program =
+            game_root.join("Stalker2/Content/Paks/~mods/isl/sub/tool.exe");
+        assert_eq!(program, virtual_program);
+        assert_eq!(work_dir, Some(virtual_program.parent().unwrap().to_path_buf()));
+        assert!(
+            !program.starts_with(&library),
+            "saved tool path must not be a physical library path: {}",
+            program.display()
+        );
+
+        core.db
+            .profile_mut()
+            .mods
+            .iter_mut()
+            .find(|mod_entry| mod_entry.id == "isl")
+            .unwrap()
+            .enabled = false;
+        let error = save_tool_paths(&core, &tool)
+            .err()
+            .expect("disabled mod must not save a physical library tool path");
+        let text = error.to_string();
+        assert!(
+            text.contains("The tool file is inside the mod library but not active in the current profile:"),
+            "disabled library program error: {text:#}"
+        );
+        assert!(
+            text.contains(&source.to_string_lossy().to_string()),
+            "disabled library program error must name the physical source: {text:#}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn save_tool_maps_custom_library_path_to_virtual_target() {
+        let root = std::env::temp_dir()
+            .join(format!("s2mm-save-tool-custom-library-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let game_root = root.join("game");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        let custom_library = root.join("custom-library");
+        let source = custom_library.join("isl/files/sub/tool.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let mut core = core_with_library(&data);
+        core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+        core.db.settings.library_dir = Some(custom_library.to_string_lossy().into_owned());
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "isl",
+            "name": "ISL",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [{ "src": "sub/tool.exe", "dest": "sub/tool.exe", "priority": 0 }],
+                "groups": []
+            },
+            "forcedFiles": {
+                "sub/tool.exe": "Stalker2/Content/Paks/~mods/isl/sub/tool.exe"
+            }
+        }))
+        .unwrap();
+        core.db.mods.push(entry);
+        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL".into(),
+            path: source.to_string_lossy().into_owned(),
+            args: String::new(),
+            work_dir: Some(source.parent().unwrap().to_string_lossy().into_owned()),
+        };
+
+        let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
+        let virtual_program = game_root.join("Stalker2/Content/Paks/~mods/isl/sub/tool.exe");
+        assert_eq!(program, virtual_program);
+        assert_eq!(work_dir, Some(virtual_program.parent().unwrap().to_path_buf()));
+        assert!(
+            !program.starts_with(&custom_library),
+            "saved tool path must not be a physical custom-library path: {}",
+            program.display()
+        );
+
+        core.db
+            .profile_mut()
+            .mods
+            .iter_mut()
+            .find(|mod_entry| mod_entry.id == "isl")
+            .unwrap()
+            .enabled = false;
+        let error = save_tool_paths(&core, &tool)
+            .err()
+            .expect("disabled mod in a custom library must not save a physical path");
+        let text = error.to_string();
+        assert!(
+            text.contains("The tool file is inside the mod library but not active in the current profile:"),
+            "disabled custom-library program error: {text:#}"
+        );
+        assert!(
+            text.contains(&source.to_string_lossy().to_string()),
+            "disabled custom-library program error must name the physical source: {text:#}"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

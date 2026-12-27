@@ -194,9 +194,13 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   and `.cmd` use the profile's Proton/umu runtime, and `.sh` runs natively on
   Linux. Program and working directory paths may be absolute or relative to
   the game folder; virtual-only paths resolve through the active plan and
-  Overwrite. A virtual working directory inside the game folder without a
-  physical counterpart falls back to the nearest existing physical ancestor;
-  an existing absolute directory outside the game folder is used as-is, and a
+  Overwrite. Absolute program and working-directory paths physically inside
+  the S2MM mod library map to their winning active VFS plan target; disabled,
+  excluded, unmapped or whiteouted library paths return a localized error and
+  never launch the physical library file.
+  A virtual working directory inside the game folder without a physical
+  counterpart falls back to the nearest existing physical ancestor; a host path
+  outside the game folder and mod library is used as-is when it exists, and a
   missing one is an error. Arguments are parsed into argv without a shell.
   Tool runs use the full VFS lifecycle, their writes land in Overwrite or the
   winning mod source, and the real game folder stays unchanged. `.sh` tools
