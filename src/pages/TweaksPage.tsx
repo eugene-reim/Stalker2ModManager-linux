@@ -3,7 +3,19 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { FileDown, FileUp, FolderOpen, History, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Badge, Button, IconButton, Modal, SectionTitle, Toggle, confirmDialog } from "../components/ui";
+import {
+  Badge,
+  Button,
+  CardButton,
+  IconButton,
+  Input,
+  Modal,
+  PageHeader,
+  Panel,
+  SectionTitle,
+  Toggle,
+  confirmDialog,
+} from "../components/ui";
 import type { TweakState } from "../types";
 import { t, tp, type MessageKey } from "../i18n";
 
@@ -207,17 +219,17 @@ export function TweaksPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-8 py-7">
-        <div className="flex items-start gap-4">
-          <div className="flex-1">
-            <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.tweaks")}</h1>
-            <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
+        <PageHeader
+          title={t("shell.nav.tweaks")}
+          description={
+            <>
               {t("tweaks.intro.before")} <code className="font-mono text-text">Engine.ini</code> →{" "}
               <code className="font-mono text-text">[SystemSettings]</code>
               {t("tweaks.intro.after")}
-            </p>
-          </div>
-        </div>
-        <div className="mt-5 flex items-center gap-4 rounded-md border border-line bg-panel px-4 py-3">
+            </>
+          }
+        />
+        <Panel className="mt-5 flex items-center gap-4 px-4! py-3!">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium">{t("tweaks.protect.title")}</div>
             <p className="mt-1 text-xs leading-relaxed text-muted">{t("tweaks.protect.hint")}</p>
@@ -244,10 +256,10 @@ export function TweaksPage() {
               }
             }}
           />
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-panel px-3.5 py-2.5 text-xs">
+        </Panel>
+        <Panel className="mt-3 flex flex-wrap items-center gap-2 px-3.5! py-2.5!">
           <span
-            className="min-w-0 flex-1 truncate font-mono text-muted"
+            className="min-w-0 flex-1 truncate font-mono text-xs text-muted"
             title={tw.configDir ? `${tw.configDir}/Engine.ini` : t("tweaks.configDirUnknown")}
           >
             {tw.configDir ? `${tw.configDir}/Engine.ini` : t("tweaks.configDirUnknown")}
@@ -290,12 +302,12 @@ export function TweaksPage() {
               {t("tweaks.restore")}
             </Button>
           )}
-        </div>
+        </Panel>
 
         {CATALOG.map((cat) => (
           <section key={cat.title} className="mt-8">
             <SectionTitle>{t(cat.title)}</SectionTitle>
-            <div className="divide-y divide-line rounded-lg border border-line bg-panel">
+            <Panel className="divide-y divide-line p-0!">
               {cat.items.map((d) => {
                 const value = get(d.key);
                 return (
@@ -303,7 +315,7 @@ export function TweaksPage() {
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium">{t(d.label)}</div>
                       <div className="mt-0.5 text-xs leading-relaxed text-muted">{t(d.desc)}</div>
-                      <div className="mt-1 font-mono text-[10.5px] text-dim">{d.key}</div>
+                      <div className="mt-1 font-mono text-xs text-dim">{d.key}</div>
                     </div>
                     {d.kind === "toggle" ? (
                       <Toggle label={t(d.label)} checked={value === d.on} onChange={(on) => set(d.key, on ? d.on : null)} />
@@ -325,11 +337,12 @@ export function TweaksPage() {
                               aria-label={t(d.label)}
                               className="w-36 accent-[var(--color-accent)]"
                             />
-                            <input
+                            <Input
+                              size="sm"
                               value={value}
                               onChange={(e) => set(d.key, e.target.value)}
                               aria-label={t(d.label)}
-                              className="h-8 w-20 rounded-md border border-line-strong bg-bg px-2 text-right font-mono text-xs focus:border-accent focus:outline-none"
+                              className="max-w-20 text-right font-mono"
                             />
                             {d.unit && <span className="text-xs text-dim">{d.unit}</span>}
                             <IconButton label={t("tweaks.resetDefault")} onClick={() => set(d.key, null)}>
@@ -342,7 +355,7 @@ export function TweaksPage() {
                   </div>
                 );
               })}
-            </div>
+            </Panel>
           </section>
         ))}
 
@@ -362,20 +375,22 @@ export function TweaksPage() {
             <div className="space-y-1.5">
               {custom.map((c, i) => (
                 <div key={i} className="flex items-center gap-2">
-                  <input
+                  <Input
+                    size="sm"
                     value={c.key}
                     placeholder={t("tweaks.custom.keyPlaceholder")}
                     aria-label={t("tweaks.custom.key")}
                     onChange={(e) => setCustom((l) => l.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)))}
-                    className="h-8 flex-1 rounded-md border border-line-strong bg-bg px-2.5 font-mono text-xs focus:border-accent focus:outline-none"
+                    className="min-w-0 flex-1 font-mono"
                   />
                   <span className="text-dim">=</span>
-                  <input
+                  <Input
+                    size="sm"
                     value={c.value}
                     placeholder={t("common.label.value")}
                     aria-label={t("common.label.value")}
                     onChange={(e) => setCustom((l) => l.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                    className="h-8 w-40 rounded-md border border-line-strong bg-bg px-2.5 font-mono text-xs focus:border-accent focus:outline-none"
+                    className="max-w-40 font-mono"
                   />
                   <IconButton label={t("tweaks.custom.remove")} onClick={() => setCustom((l) => l.filter((_, j) => j !== i))}>
                     <Trash2 size={14} />
@@ -397,7 +412,7 @@ export function TweaksPage() {
               </Button>
             }
           >
-            <p className="text-[13px] leading-relaxed text-muted">{t("tweaks.import.description")}</p>
+            <p className="text-sm leading-relaxed text-muted">{t("tweaks.import.description")}</p>
             <div className="mt-4 grid gap-2">
               {[
                 {
@@ -411,7 +426,7 @@ export function TweaksPage() {
                   desc: "tweaks.import.replace.desc" as MessageKey,
                 },
               ].map((m) => (
-                <button
+                <CardButton
                   key={m.title}
                   onClick={async () => {
                     const path = await openDialog({
@@ -426,11 +441,11 @@ export function TweaksPage() {
                       toast("success", tp("tweaks.imported", r.entries));
                     }
                   }}
-                  className="rounded-lg border border-line-strong bg-raised px-4 py-3 text-left hover:border-accent/60"
+                  className="bg-raised! hover:border-accent/60"
                 >
                   <div className="text-sm font-medium">{t(m.title)}</div>
                   <div className="mt-0.5 text-xs text-muted">{t(m.desc)}</div>
-                </button>
+                </CardButton>
               ))}
             </div>
           </Modal>

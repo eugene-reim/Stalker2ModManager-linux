@@ -3,7 +3,20 @@ import { ExternalLink, FileWarning, FolderOpen, History, ListChecks, Pencil, Ref
 import { api, NEXUS_GAME_URL } from "../api";
 import { useStore } from "../store";
 import { KeyCapture, KeyChip } from "../components/KeyCapture";
-import { Button, Empty, IconButton, Toggle, confirmDialog, formatDate } from "../components/ui";
+import {
+  Button,
+  Checkbox,
+  Empty,
+  IconButton,
+  Input,
+  PageHeader,
+  Panel,
+  SectionTitle,
+  TextButton,
+  Toggle,
+  confirmDialog,
+  formatDate,
+} from "../components/ui";
 import { Select } from "../components/Select";
 import type { SaveFileInfo, SaveLeaf, SaveView } from "../types";
 import { t, tp } from "../i18n";
@@ -87,12 +100,17 @@ export function McmPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-8 py-7">
-        <h1 className="font-display text-3xl font-semibold tracking-wide">{t("shell.nav.modSettings")}</h1>
-        <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-muted">
-          {t("mcm.intro.before")} <strong className="text-text">Mod Configuration Menu (MCM)</strong> {t("mcm.intro.after")}
-        </p>
+        <PageHeader
+          title={t("shell.nav.modSettings")}
+          description={
+            <>
+              {t("mcm.intro.before")} <strong className="text-text">Mod Configuration Menu (MCM)</strong>{" "}
+              {t("mcm.intro.after")}
+            </>
+          }
+        />
 
-        <div className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel px-4 py-3">
+        <Panel className="mt-5 flex flex-wrap items-center gap-3 px-4! py-3!">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium">Mod Configuration Menu</div>
             <div className="text-xs text-muted">
@@ -120,7 +138,7 @@ export function McmPage() {
               {t("mcm.searchNexus")}
             </Button>
           )}
-        </div>
+        </Panel>
 
         {files === null ? (
           <p className="mt-8 text-sm text-muted">{t("common.state.loading")}</p>
@@ -128,7 +146,7 @@ export function McmPage() {
           <Empty icon={<ListChecks size={44} />} title={t("mcm.empty.title")}>
             {t("mcm.empty.body")}
             <br />
-            <span className="font-mono text-[11px] text-dim">{dir}</span>
+            <span className="font-mono text-xs text-dim">{dir}</span>
           </Empty>
         ) : (
           <>
@@ -143,23 +161,17 @@ export function McmPage() {
               <IconButton label={t("mcm.reload")} onClick={readCurrent}>
                 <RefreshCw size={15} />
               </IconButton>
-              <div className="relative ml-auto w-64">
-                <Search size={15} className="pointer-events-none absolute left-3 top-2.5 text-dim" />
-                <input
-                  value={mcmFilter}
-                  onChange={(e) => setMcmFilter(e.target.value)}
-                  placeholder={t("mcm.filterPlaceholder")}
-                  aria-label={t("mcm.filterLabel")}
-                  className="h-9 w-full rounded-md border border-line-strong bg-bg pl-9 pr-3 text-sm placeholder:text-dim focus:border-accent focus:outline-none"
-                />
-              </div>
+              <Input
+                size="md"
+                leadingIcon={<Search size={15} />}
+                className="ml-auto w-64"
+                value={mcmFilter}
+                onChange={(e) => setMcmFilter(e.target.value)}
+                placeholder={t("mcm.filterPlaceholder")}
+                aria-label={t("mcm.filterLabel")}
+              />
               <label className="flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={showText}
-                  onChange={(e) => setShowText(e.target.checked)}
-                  className="accent-[var(--color-accent)]"
-                />
+                <Checkbox checked={showText} onChange={setShowText} label={t("mcm.showText")} />
                 {t("mcm.showText")}
               </label>
             </div>
@@ -188,10 +200,10 @@ export function McmPage() {
               <div className="mt-5 space-y-5">
                 {visible.map(([group, leaves]) => (
                   <section key={group}>
-                    <h2 className="mb-2 truncate text-sm font-medium text-accent" title={group}>
-                      {group}
-                    </h2>
-                    <div className="divide-y divide-line rounded-lg border border-line bg-panel">
+                    <SectionTitle>
+                      <span title={group}>{group}</span>
+                    </SectionTitle>
+                    <Panel className="divide-y divide-line p-0!">
                       {leaves.map((l) => {
                         const v = value(l);
                         const changed = l.pointer in draft;
@@ -209,7 +221,8 @@ export function McmPage() {
                               />
                             )}
                             {(l.kind === "int" || l.kind === "float") && (
-                              <input
+                              <Input
+                                size="sm"
                                 type="number"
                                 step={l.kind === "int" ? 1 : "any"}
                                 value={String(v)}
@@ -217,15 +230,16 @@ export function McmPage() {
                                 onChange={(e) =>
                                   setDraft((d) => ({ ...d, [l.pointer]: e.target.value === "" ? 0 : Number(e.target.value) }))
                                 }
-                                className="h-8 w-32 rounded-md border border-line-strong bg-bg px-2 text-right font-mono text-xs focus:border-accent focus:outline-none"
+                                className="max-w-32 text-right font-mono"
                               />
                             )}
                             {l.kind === "string" && (
-                              <input
+                              <Input
+                                size="sm"
                                 value={String(v)}
                                 aria-label={l.label}
                                 onChange={(e) => setDraft((d) => ({ ...d, [l.pointer]: e.target.value }))}
-                                className="h-8 w-56 rounded-md border border-line-strong bg-bg px-2 font-mono text-xs focus:border-accent focus:outline-none"
+                                className="max-w-56 font-mono"
                               />
                             )}
                             {l.kind === "key" && (
@@ -239,7 +253,7 @@ export function McmPage() {
                           </div>
                         );
                       })}
-                    </div>
+                    </Panel>
                   </section>
                 ))}
               </div>
@@ -273,9 +287,9 @@ export function McmPage() {
         )}
         <p className="mt-4 text-xs text-dim">
           {t("mcm.tip.before")}{" "}
-          <button className="text-accent hover:underline" onClick={() => setPage("keybinds")}>
+          <TextButton size="sm" onClick={() => setPage("keybinds")}>
             {t("shell.nav.keybinds")}
-          </button>
+          </TextButton>
           .
         </p>
       </div>

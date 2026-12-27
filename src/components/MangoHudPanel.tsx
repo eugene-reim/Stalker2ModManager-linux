@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { Button, Checkbox, Field, Input, Toggle } from "./ui";
+import { Button, Checkbox, Field, Input, SubsectionTitle, Textarea, Toggle } from "./ui";
 import { Select } from "./Select";
 import { t, type MessageKey } from "../i18n";
 import type { MangoHudSettings } from "../types";
@@ -162,7 +162,7 @@ function CheckRow({
         <Checkbox checked={checked} onChange={onChange} label={label} />
       </span>
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium leading-5">{label}</span>
+        <span className="block text-sm font-medium leading-5">{label}</span>
         <span className="block text-xs leading-relaxed text-muted">{hint}</span>
       </span>
     </label>
@@ -508,7 +508,7 @@ export function MangoHudPanel({
               {t(preset.label)}
             </Button>
           ))}
-          {activePreset === "custom" && <span className="label-caps text-[11px] text-dim">{t("settings.mangohud.presets.custom")}</span>}
+          {activePreset === "custom" && <span className="label-caps text-xs text-dim">{t("settings.mangohud.presets.custom")}</span>}
         </div>
         <p className="text-xs leading-relaxed text-muted">{t("settings.mangohud.presets.hint")}</p>
       </div>
@@ -516,7 +516,7 @@ export function MangoHudPanel({
       <div className="space-y-4">
         {GROUPS.map((group) => (
           <div key={group.title}>
-            <h3 className="label-caps mb-2 text-xs text-dim">{t(group.title)}</h3>
+            <SubsectionTitle>{t(group.title)}</SubsectionTitle>
             <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
               {group.metrics.map((metric) => (
                 <CheckRow
@@ -533,10 +533,10 @@ export function MangoHudPanel({
       </div>
 
       <div className="space-y-4 border-t border-line pt-4">
-        <h3 className="label-caps text-xs text-dim">{t("settings.mangohud.appearance.title")}</h3>
+        <SubsectionTitle>{t("settings.mangohud.appearance.title")}</SubsectionTitle>
         <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
           <div className="min-w-40">
-            <div className="mb-1.5 text-[13px] font-medium text-text">{t("settings.mangohud.appearance.position")}</div>
+            <div className="mb-1.5 text-sm font-medium text-text">{t("settings.mangohud.appearance.position")}</div>
             <Select
               ariaLabel={t("settings.mangohud.appearance.position")}
               value={settings.position}
@@ -606,13 +606,14 @@ export function MangoHudPanel({
         <summary className="cursor-pointer select-none text-sm font-medium">{t("settings.mangohud.advanced.title")}</summary>
         <div className="mt-3 space-y-2">
           <p className="text-xs leading-relaxed text-muted">{t("settings.mangohud.advanced.hint")}</p>
-          <textarea
+          <Textarea
+            size="sm"
             value={extra}
             onChange={(e) => changeExtra(e.target.value)}
             onBlur={commitExtra}
             rows={4}
             placeholder={t("settings.mangohud.advanced.placeholder")}
-            className="w-full resize-y rounded-md border border-line-strong bg-bg px-3 py-2 font-mono text-xs placeholder:text-dim focus:border-accent focus:outline-none"
+            className="resize-y font-mono"
           />
         </div>
       </details>

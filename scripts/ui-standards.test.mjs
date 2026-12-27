@@ -14,9 +14,6 @@ const PRIMITIVE_OWNERS = new Set([
 // Files migrated in later packages stay grandfathered until their task removes
 // them from this set.
 export const GRANDFATHERED = new Set([
-  "src/pages/TweaksPage.tsx",
-  "src/components/MangoHudPanel.tsx",
-  "src/pages/McmPage.tsx",
   "src/pages/DownloadsPage.tsx",
   "src/pages/ConflictsPage.tsx",
   "src/pages/OverwritePage.tsx",
