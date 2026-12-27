@@ -137,10 +137,15 @@ test("public docs and game-test skill describe VFS-only launch without legacy de
   ]) {
     const text = read(path);
     assert.doesNotMatch(text, /vfsStaging/, `${path} must not mention the removed VFS mode setting`);
+    assert.match(
+      text,
+      /VFS is the only launch mode|mandatory VFS/i,
+      `${path} must describe VFS as the only or mandatory launch mode`,
+    );
     assert.doesNotMatch(
       text,
-      /non-VFS staged runs|deploys into the game folder with backups|restore originals on finish/i,
-      `${path} must not describe legacy deploy or restore`,
+      /legacy non-VFS|non-VFS staged runs|\bdeploys?\b|restores?\s+originals?|warns after game updates/i,
+      `${path} must not describe legacy deploy, restore or update-warning behavior`,
     );
   }
   const agents = read("AGENTS.md");

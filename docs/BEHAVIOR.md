@@ -161,7 +161,8 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
 - The legacy CLI commands `s2mm apply`, `s2mm verify` and `s2mm staging` were
   removed; they exit non-zero with an explicit "VFS is the only launch mode"
   error pointing to `s2mm launch --dry-run` or `s2mm vfs finish`. The help
-  output lists only the VFS commands (`vfs farm|launch|run|session|finish`).
+  output lists the VFS commands (`vfs farm|launch|run|session|finish`) and
+  omits the removed `apply`, `verify` and `staging` commands.
 - The top bar has one Run/Stop button. Run game and Run tool both use the VFS
   regardless of platform and run the VFS lifecycle
   (recover -> launch -> watch -> finish). No VFS run writes files into the
