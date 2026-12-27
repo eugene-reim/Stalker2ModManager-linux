@@ -97,6 +97,26 @@ fn injection_for(entry: &ModEntry, logical: &str) -> Option<String> {
         .and_then(|(_, name)| injection_name(name))
 }
 
+fn apply_injection(entry: &ModEntry, game: &GameInfo, logical: &str, target: String, kind: TargetKind) -> String {
+    match (kind, injection_for(entry, logical)) {
+        (TargetKind::Binary, Some(name)) => {
+            let prefix = format!("{}/", game.binaries_dir);
+            match target.strip_prefix(&prefix) {
+                Some(rest)
+                    if !rest.is_empty()
+                        && !rest.contains('/')
+                        && !rest.contains('\\')
+                        && rest.to_lowercase().ends_with(".dll") =>
+                {
+                    format!("{prefix}{name}")
+                }
+                _ => target,
+            }
+        }
+        _ => target,
+    }
+}
+
 /// Validates a game-relative path chosen for an unclassified file.
 pub fn normalize_forced_target(value: &str) -> Option<String> {
     let value = value.trim().replace('\\', "/");
@@ -328,6 +348,7 @@ pub fn plan_mod_full(
         if entry.root_layout {
             let target = f.logical.clone();
             let kind = target_kind(&target);
+            let target = apply_injection(entry, game, &f.logical, target, kind);
             let (size, mtime) = file_meta(&f.src);
             info.kinds.insert(kind);
             info.files += 1;
@@ -348,23 +369,7 @@ pub fn plan_mod_full(
                 };
                 // A user-chosen injection name only applies to root DLLs next to
                 // the executable; nested binaries keep their original path.
-                let target = match (kind, injection_for(entry, &f.logical)) {
-                    (TargetKind::Binary, Some(name)) => {
-                        let prefix = format!("{}/", game.binaries_dir);
-                        match target.strip_prefix(&prefix) {
-                            Some(rest)
-                                if !rest.is_empty()
-                                    && !rest.contains('/')
-                                    && !rest.contains('\\')
-                                    && rest.to_lowercase().ends_with(".dll") =>
-                            {
-                                format!("{prefix}{name}")
-                            }
-                            _ => target,
-                        }
-                    }
-                    _ => target,
-                };
+                let target = apply_injection(entry, game, &f.logical, target, kind);
                 let (size, mtime) = file_meta(&f.src);
                 info.kinds.insert(kind);
                 info.files += 1;
@@ -804,6 +809,20 @@ mod tests {
 
         assert_eq!(info.unmapped, vec!["UnknownRoot/ignored.txt".to_string()]);
         assert!(info.forced.is_empty());
+
+        // User-confirmed DLL injection names still apply to root DLLs.
+        db.find_mod_mut("m")
+            .unwrap()
+            .dll_targets
+            .insert("Stalker2/Binaries/Win64/dwmapi.dll".into(), "version.dll".into());
+        let (renamed, _) = plan_mod(&db, &game(), &mods, "m", 1);
+        assert!(renamed
+            .iter()
+            .any(|f| f.target == "Stalker2/Binaries/Win64/version.dll"));
+        assert!(!renamed
+            .iter()
+            .any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
+        db.find_mod_mut("m").unwrap().dll_targets.clear();
 
         // Exclusions use the displayed game-relative logical path.
         db.find_mod_mut("m")
