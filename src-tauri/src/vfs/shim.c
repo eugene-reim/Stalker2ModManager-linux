@@ -1858,11 +1858,11 @@ static int rename_internal(const char *src, const char *dst) {
             // directory entry with an orphan hardlink. The layer destination
             // already exists, so do not create parent directories there.
             rc = copy_file_ex(up_src, up_dst, 0);
+            if (rc == 0 && r_unlink(up_src) != 0) rc = -1;
             if (rc == 0) {
                 clear_resolved_whiteout(up_dst);
-                if (r_unlink(up_src) != 0) rc = -1;
+                if (exists_any(src)) add_whiteout(src);
             }
-            if (rc == 0 && exists_any(src)) add_whiteout(src);
             return rc;
         }
         rc = r_rename(up_src, up_dst);

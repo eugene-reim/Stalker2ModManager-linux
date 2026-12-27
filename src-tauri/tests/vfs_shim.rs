@@ -185,6 +185,41 @@ int truncate64(const char *path, off64_t length) {
     )
 }
 
+// Test-only LD_PRELOAD library that fails unlink for paths containing
+// S2MM_UNLINK_FAULT_MATCH with EIO and delegates all other unlinks to libc.
+// Preload the shim before this library so the shim's dlsym(RTLD_NEXT, "unlink")
+// resolves to the fault interposer.
+fn unlink_fault_lib(dir: &Path, name: &str) -> PathBuf {
+    compile_c_probe_arch(
+        dir,
+        name,
+        r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef int (*unlink_fn)(const char *);
+
+int unlink(const char *path) {
+    const char *match = getenv("S2MM_UNLINK_FAULT_MATCH");
+    if (match && path && strstr(path, match)) {
+        errno = EIO;
+        return -1;
+    }
+    unlink_fn real = (unlink_fn)dlsym(RTLD_NEXT, "unlink");
+    if (!real) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return real(path);
+}
+"#,
+        &["-shared", "-fPIC", "-ldl"],
+    )
+}
+
 #[test]
 fn relative_enumeration_with_symlinked_root_includes_virtual_layer() {
     let dir = temp("symlink");
@@ -1804,6 +1839,140 @@ int main(int argc, char **argv) {
             "failed read-only recreate truncate cleared the whiteout for {rel}"
         );
     }
+    assert_eq!(tree(&root), before_root);
+    assert_eq!(tree(&layer), before_layer);
+}
+
+#[test]
+fn failed_rename_unlink_keeps_destination_whiteout() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("rename-unlink-fail");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    let dst_rel = "rename-unlink-dst.txt";
+    let src_rel = "rename-unlink-fail.tmp";
+    let dst_src = mods.join(dst_rel);
+    write(&dst_src, "dst-old");
+    let dst_layer = layer.join(dst_rel);
+    fs::create_dir_all(dst_layer.parent().unwrap()).unwrap();
+    fs::hard_link(&dst_src, &dst_layer).unwrap();
+    let dst_ino = fs::metadata(&dst_src).unwrap().ino();
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+    let fault = unlink_fault_lib(&dir, "rename_unlink_fail");
+    let probe = compile_c_probe(
+        &dir,
+        "rename_unlink_fail_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "rename_unlink_fail_probe: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int check_read(const char *path, const char *expected, size_t len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[256];
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n < 0 || (size_t)n != len) return -1;
+    return memcmp(buf, expected, len) == 0 ? 0 : -1;
+}
+
+static int check_enoent(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char dst[4096], tmp[4096];
+
+    snprintf(dst, sizeof dst, "%s/rename-unlink-dst.txt", root);
+    if (unlink(dst) != 0) return fail("unlink destination");
+    if (!check_enoent(dst)) return fail("destination still visible before rename");
+
+    snprintf(tmp, sizeof tmp, "%s/rename-unlink-fail.tmp", root);
+    if (write_all(tmp, "rename-new", 10) != 0) return fail("create rename temp");
+    errno = 0;
+    if (rename(tmp, dst) == 0) return fail("rename unexpectedly succeeded");
+    if (errno != EIO) {
+        fprintf(stderr, "rename_unlink_fail_probe: rename errno=%d\n", errno);
+        return 1;
+    }
+    if (!check_enoent(dst)) return fail("failed rename cleared destination whiteout");
+    if (check_read(tmp, "rename-new", 10) != 0) return fail("temp source lost after failed rename");
+    return 0;
+}
+"#,
+    );
+    let preload = format!("{}:{}", dir.join("vfs.so").display(), fault.display());
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .env("S2MM_UNLINK_FAULT_MATCH", src_rel)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert!(
+        upper.join(".s2mm-whiteout").join(dst_rel).is_file(),
+        "failed rename unlink cleared the destination whiteout"
+    );
+    assert_eq!(
+        fs::read_to_string(&dst_layer).unwrap(),
+        "rename-new",
+        "layer destination should have been updated in place before unlink failure"
+    );
+    assert_eq!(
+        fs::read_to_string(&dst_src).unwrap(),
+        "rename-new",
+        "mod source should have been updated in place before unlink failure"
+    );
+    assert_eq!(fs::metadata(&dst_src).unwrap().ino(), dst_ino);
+    assert_eq!(fs::metadata(&dst_layer).unwrap().ino(), dst_ino);
+    assert_eq!(
+        fs::read_to_string(upper.join(src_rel)).unwrap(),
+        "rename-new",
+        "failed rename should leave the Overwrite temp source behind"
+    );
+    assert!(
+        !upper.join(".s2mm-whiteout").join(src_rel).exists(),
+        "failed rename should not whiteout the surviving temp source"
+    );
     assert_eq!(tree(&root), before_root);
     assert_eq!(tree(&layer), before_layer);
 }
