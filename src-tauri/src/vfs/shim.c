@@ -841,12 +841,12 @@ static int mkdirs_for(const char *path) {
     return 0;
 }
 
-static int copy_file(const char *src, const char *dst) {
+static int copy_file_ex(const char *src, const char *dst, int make_parents) {
     struct stat64 st;
     if (r_stat64(src, &st) != 0) return -1;
     int in = r_open(src, O_RDONLY | O_CLOEXEC);
     if (in < 0) return -1;
-    mkdirs_for(dst);
+    if (make_parents) mkdirs_for(dst);
     int out = r_open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 07777);
     if (out < 0) {
         close(in);
@@ -875,6 +875,10 @@ static int copy_file(const char *src, const char *dst) {
         r_utimensat(AT_FDCWD, dst, ts, 0);
     }
     return rc;
+}
+
+static int copy_file(const char *src, const char *dst) {
+    return copy_file_ex(src, dst, 1);
 }
 
 static int mkdir_one(const char *rel) {
@@ -974,6 +978,58 @@ static int layer_recreate(const char *resolved, int create) {
     if (strncmp(resolved, g_layer, n) != 0 || resolved[n] != '/') return 0;
     const char *rel = resolved + n + 1;
     return *rel && whiteouted(rel);
+}
+
+// Clear exclusive-create enforcement for a virtual create that maps onto an
+// existing whiteouted layer inode, otherwise the kernel sees the physical
+// source and fails with EEXIST. Writable recreates truncate at open time.
+static int recreate_open_flags(int flags, int recreate) {
+    if (!recreate) return flags;
+    flags &= ~O_EXCL;
+    if ((flags & O_ACCMODE) != O_RDONLY) flags |= O_TRUNC;
+    return flags;
+}
+
+// A recreate opened read-only does not truncate at open time; truncate the
+// existing source explicitly. On failure close the fd and preserve errno so
+// the caller does not clear the whiteout.
+static int truncate_recreated_readonly(int fd, const char *resolved, int flags) {
+    if ((flags & O_ACCMODE) != O_RDONLY) return 0;
+    if (r_truncate(resolved, 0) == 0) return 0;
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
+}
+
+static void strip_stdio_exclusive(const char *mode, char *out, size_t cap) {
+    size_t j = 0;
+    if (!mode) mode = "";
+    for (size_t i = 0; mode[i] && j + 1 < cap; i++) {
+        if (mode[i] == 'x') continue;
+        out[j++] = mode[i];
+    }
+    out[j] = 0;
+}
+
+// stdio append-style recreate opens without O_TRUNC; truncate explicitly and
+// fail the open/reopen without clearing the whiteout if truncation fails.
+static int truncate_stdio_recreate(FILE *file, const char *mode) {
+    if (!file || !mode || mode[0] == 'w') return 0;
+    int fd = fileno(file);
+    if (fd < 0) {
+        int saved = errno ? errno : EBADF;
+        fclose(file);
+        errno = saved;
+        return -1;
+    }
+    if (ftruncate(fd, 0) != 0) {
+        int saved = errno ? errno : EIO;
+        fclose(file);
+        errno = saved;
+        return -1;
+    }
+    return 0;
 }
 
 static int exists_any(const char *rel) {
@@ -1228,9 +1284,11 @@ int open(const char *path, int flags, ...) {
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return -1;
     int recreate = write && layer_recreate(resolved, create);
-    if (recreate && (flags & O_ACCMODE) != O_RDONLY) flags |= O_TRUNC;
+    flags = recreate_open_flags(flags, recreate);
     vlog("open %s -> %s (%d)\n", path, resolved, flags);
     int fd = r_open(resolved, flags, mode);
+    if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+        return -1;
     if (fd >= 0 && write) clear_resolved_whiteout(resolved);
     return fd;
 }
@@ -1264,12 +1322,15 @@ FILE *fopen(const char *path, const char *mode) {
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     int recreate = write && layer_recreate(resolved, create);
-    vlog("fopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    FILE *file = r_fopen(resolved, mode);
-    if (file && recreate && mode && mode[0] != 'w') {
-        int fd = fileno(file);
-        if (fd >= 0) (void)ftruncate(fd, 0);
+    char modebuf[32];
+    const char *use_mode = mode;
+    if (recreate) {
+        strip_stdio_exclusive(mode, modebuf, sizeof modebuf);
+        use_mode = modebuf;
     }
+    vlog("fopen %s -> %s (%s)\n", path, resolved, use_mode ? use_mode : "");
+    FILE *file = r_fopen(resolved, use_mode);
+    if (file && recreate && truncate_stdio_recreate(file, use_mode) != 0) return NULL;
     if (file && write) clear_resolved_whiteout(resolved);
     return file;
 }
@@ -1285,12 +1346,15 @@ FILE *freopen(const char *path, const char *mode, FILE *stream) {
     char resolved[PMAX];
     if (resolve_call_path(path, resolved, write, create) != 0) return NULL;
     int recreate = write && layer_recreate(resolved, create);
-    vlog("freopen %s -> %s (%s)\n", path, resolved, mode ? mode : "");
-    FILE *file = r_freopen(resolved, mode, stream);
-    if (file && recreate && mode && mode[0] != 'w') {
-        int fd = fileno(file);
-        if (fd >= 0) (void)ftruncate(fd, 0);
+    char modebuf[32];
+    const char *use_mode = mode;
+    if (recreate) {
+        strip_stdio_exclusive(mode, modebuf, sizeof modebuf);
+        use_mode = modebuf;
     }
+    vlog("freopen %s -> %s (%s)\n", path, resolved, use_mode ? use_mode : "");
+    FILE *file = r_freopen(resolved, use_mode, stream);
+    if (file && recreate && truncate_stdio_recreate(file, use_mode) != 0) return NULL;
     if (file && write) clear_resolved_whiteout(resolved);
     return file;
 }
@@ -1324,9 +1388,11 @@ int openat(int dirfd, const char *path, int flags, ...) {
         char resolved[PMAX];
         if (resolve_call_path(path, resolved, write, create) != 0) return -1;
         int recreate = write && layer_recreate(resolved, create);
-        if (recreate && (flags & O_ACCMODE) != O_RDONLY) flags |= O_TRUNC;
+        flags = recreate_open_flags(flags, recreate);
         vlog("openat %s -> %s (%d)\n", path, resolved, flags);
         int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+        if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+            return -1;
         if (fd >= 0 && write) clear_resolved_whiteout(resolved);
         return fd;
     }
@@ -1352,9 +1418,11 @@ int openat(int dirfd, const char *path, int flags, ...) {
                     : resolve_read(relbuf, resolved);
     if (rrc != 0) return -1;
     int recreate = write && layer_recreate(resolved, create);
-    if (recreate && (flags & O_ACCMODE) != O_RDONLY) flags |= O_TRUNC;
+    flags = recreate_open_flags(flags, recreate);
     vlog("openat %s -> %s (%d)\n", path, resolved, flags);
     int fd = r_openat(AT_FDCWD, resolved, flags, mode);
+    if (fd >= 0 && recreate && truncate_recreated_readonly(fd, resolved, flags) != 0)
+        return -1;
     if (fd >= 0 && write) clear_resolved_whiteout(resolved);
     return fd;
 }
@@ -1787,8 +1855,9 @@ static int rename_internal(const char *src, const char *dst) {
             // Destination is an active mod file: replace its contents in place
             // so the winning mod source inode is updated. The temp Overwrite
             // source is removed after the copy instead of replacing the layer
-            // directory entry with an orphan hardlink.
-            rc = copy_file(up_src, up_dst);
+            // directory entry with an orphan hardlink. The layer destination
+            // already exists, so do not create parent directories there.
+            rc = copy_file_ex(up_src, up_dst, 0);
             if (rc == 0) {
                 clear_resolved_whiteout(up_dst);
                 if (r_unlink(up_src) != 0) rc = -1;
@@ -1829,8 +1898,9 @@ static int rename_internal(const char *src, const char *dst) {
         return 0;
     }
     if (same_file(resolved, up_dst)) return 0;
-    if (!path_under(up_dst, g_layer)) mkdirs_for(up_dst);
-    if (copy_file(resolved, up_dst) != 0) return -1;
+    // Layer destinations already exist in the merged farm; only create
+    // parents for Overwrite destinations.
+    if (copy_file_ex(resolved, up_dst, !path_under(up_dst, g_layer)) != 0) return -1;
     clear_resolved_whiteout(up_dst);
     add_whiteout(src);
     return 0;
