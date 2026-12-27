@@ -87,7 +87,6 @@ export function SettingsPage() {
   if (!state) return null;
   const s = state.settings;
   const game = state.game;
-  const steamPlatform = (game?.platform ?? s.platform) === "steam";
   const customLibrary = !!s.libraryDir;
 
   const save = async (patch: Partial<Settings>) => {
@@ -222,11 +221,6 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.launch")} id="launch-settings">
-          {!steamPlatform && (
-            <Row label={t("settings.launch.vfs")} desc={t("settings.launch.vfsHint")}>
-              <Toggle checked={s.vfsStaging} label={t("settings.launch.vfs")} onChange={(v) => save({ vfsStaging: v })} />
-            </Row>
-          )}
           <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
             <Select
               align="end"
@@ -319,9 +313,6 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.installation")}>
-          <Row label={t("settings.install.hardlinks")} desc={t("settings.install.hardlinksHint")}>
-            <Toggle label={t("settings.install.hardlinks")} checked={s.useHardlinks} onChange={(v) => save({ useHardlinks: v })} />
-          </Row>
           <Row label={t("settings.install.preserve")} desc={t("settings.install.preserveHint")}>
             <Toggle
               label={t("settings.install.preserveToggle")}

@@ -558,25 +558,7 @@ pub fn running_pids() -> Vec<u32> {
 }
 
 pub fn is_running() -> bool {
-    #[cfg(test)]
-    if let Some(value) = TEST_RUNNING.with(|running| running.get()) {
-        return value;
-    }
     !running_pids().is_empty()
-}
-
-#[cfg(test)]
-thread_local! { static TEST_RUNNING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
-
-#[cfg(test)]
-pub(crate) fn with_test_running<T>(running: bool, f: impl FnOnce() -> T) -> T {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) { TEST_RUNNING.with(|value| value.set(None)); }
-    }
-    TEST_RUNNING.with(|value| value.set(Some(running)));
-    let _reset = Reset;
-    f()
 }
 
 /// True while a process exists and is not a zombie. Linux reads /proc.

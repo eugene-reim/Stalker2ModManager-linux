@@ -542,7 +542,7 @@ pub fn command(
         overwrite,
         plan,
         mods_root,
-        |profile| launcher::proton_umu(profile, true),
+        launcher::proton_umu,
     )
 }
 

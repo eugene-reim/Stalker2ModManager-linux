@@ -67,8 +67,7 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
                 "overrides": {},
                 "lutrisId": null,
                 "importedAt": 0
-            },
-            "vfsStaging": true
+            }
         },
         "mods": [],
         "profiles": [
@@ -126,6 +125,66 @@ fn preload(data: &Path) -> String {
     )
 }
 
+fn assert_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, label: &str) {
+    let env = &spec["env"];
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+
+    assert_eq!(
+        env["WINEPREFIX"],
+        path(&fixture.wine_prefix),
+        "{label} prefix"
+    );
+    assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{label} runner");
+    assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{label} verb");
+    assert_eq!(
+        env["LD_PRELOAD"],
+        preload(&fixture.data),
+        "{label} VFS preload"
+    );
+    assert_eq!(
+        env["S2MM_VFS_ROOT"],
+        path(&fixture.game),
+        "{label} VFS root"
+    );
+    assert_eq!(
+        env["S2MM_VFS_LAYER"],
+        path(&fixture.data.join("vfs/layers/merged")),
+        "{label} VFS layer"
+    );
+    assert_eq!(
+        env["S2MM_VFS_UPPER"],
+        path(&fixture.data.join("overwrite")),
+        "{label} VFS upper"
+    );
+    assert!(
+        env["S2MM_VFS_ALIAS"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "{label} VFS alias"
+    );
+    assert!(
+        env.get("S2MM_VFS_PASSTHROUGH").is_none(),
+        "{label} passthrough must not be configured"
+    );
+    let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"]
+        .as_str()
+        .expect("shared paths");
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.data)),
+        "{label} shared paths: {shared}"
+    );
+    assert!(
+        shared.split(':').any(|entry| entry == path(&fixture.game)),
+        "{label} shared paths: {shared}"
+    );
+    assert_eq!(
+        spec["argv"],
+        serde_json::json!([path(&fixture.umu), path(&fixture.exe), "--selftest"]),
+        "{label} argv"
+    );
+    assert_eq!(spec["cwd"], path(&fixture.game), "{label} cwd");
+}
+
 #[test]
 fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     let fixture = launch_fixture("steam");
@@ -175,6 +234,62 @@ fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
         let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
         assert_eq!(vfs_spec, spec, "{method} dry-run launch specs must match");
         std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+}
+
+#[test]
+fn launch_and_vfs_launch_dry_runs_use_vfs_for_steam_gog_and_lutris_settings() {
+    for (label, platform, lutris) in [
+        ("steam", "steam", false),
+        ("gog", "gog", false),
+        ("lutris", "gog", true),
+    ] {
+        for legacy in [None, Some(true), Some(false)] {
+            let fixture = launch_fixture(platform);
+            rewrite_state(&fixture, |state| {
+                if lutris {
+                    state["settings"]["gameProfile"]["lutrisId"] = serde_json::json!(42);
+                }
+                if let Some(value) = legacy {
+                    state["settings"]["vfsStaging"] = serde_json::json!(value);
+                } else {
+                    state["settings"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("vfsStaging");
+                }
+            });
+            let label = format!("{label} legacy={legacy:?}");
+            let (success, stdout, stderr) = dry_run(&fixture, &["launch", "--dry-run"]);
+            assert!(success, "{label} launch --dry-run failed: {stderr}");
+            let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_vfs_spec(&spec, &fixture, &label);
+            if platform == "steam" {
+                assert_eq!(spec["env"]["GAMEID"], "umu-1643320", "{label} GAMEID");
+            } else {
+                for key in [
+                    "GAMEID",
+                    "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                    "SteamClientLaunch",
+                    "SteamAppId",
+                    "SteamGameId",
+                ] {
+                    assert!(
+                        spec["env"].get(key).is_none(),
+                        "{label}: {key} must not be set"
+                    );
+                }
+            }
+            let (vfs_success, vfs_stdout, vfs_stderr) =
+                dry_run(&fixture, &["vfs", "launch", "--dry-run"]);
+            assert!(
+                vfs_success,
+                "{label} vfs launch --dry-run failed: {vfs_stderr}"
+            );
+            let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
+            assert_eq!(vfs_spec, spec, "{label} launch and vfs launch must match");
+            std::fs::remove_dir_all(&fixture.root).unwrap();
+        }
     }
 }
 
@@ -295,11 +410,50 @@ fn help_output_lists_vfs_commands_including_run() {
             "help must list `{command}`: {stdout}"
         );
     }
+    for removed in ["s2mm apply", "s2mm verify", "s2mm staging"] {
+        assert!(
+            !lines.iter().any(|line| line.starts_with(removed)),
+            "help must not list removed `{removed}`: {stdout}"
+        );
+    }
+    assert!(
+        !stdout.contains("Real apply requires --yes"),
+        "help must not describe the removed apply command: {stdout}"
+    );
     assert!(
         !data.exists(),
         "help must not create the data directory: {}",
         data.display()
     );
+}
+
+#[test]
+fn removed_non_vfs_cli_commands_fail_with_explicit_vfs_only_errors() {
+    let fixture = launch_fixture("gog");
+    for args in [
+        &["apply"][..],
+        &["apply", "--yes"][..],
+        &["verify"][..],
+        &["staging", "status"][..],
+        &["staging", "recover"][..],
+    ] {
+        let output = run_fixture(&fixture, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{args:?} must exit non-zero\nstdout: {}\nstderr: {stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("VFS is the only launch mode"),
+            "{args:?} error must explain that VFS is the only launch mode: {stderr}"
+        );
+        assert!(
+            !stderr.to_lowercase().contains("staging recover"),
+            "{args:?} must not mention staging recover: {stderr}"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 
 fn apply_fixture_env(command: &mut Command, fixture: &LaunchFixture) {
@@ -745,12 +899,17 @@ fn vfs_run_recovery_waits_for_a_live_child_after_parent_death() {
         "the child must survive an abrupt parent death"
     );
 
-    let refused = run_fixture(&fixture, &["staging", "recover"]);
+    let refused = run_fixture(&fixture, &["vfs", "finish"]);
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success(),
         "recovery must refuse while the child is alive\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&refused.stdout),
-        String::from_utf8_lossy(&refused.stderr)
+        refused_stderr
+    );
+    assert!(
+        !refused_stderr.to_lowercase().contains("staging recover"),
+        "vfs finish must not point at the removed staging recover command: {refused_stderr}"
     );
     assert!(fixture.data.join("staging/run.json").is_file());
     assert!(fixture.data.join("staging/lock").is_file());
@@ -760,7 +919,7 @@ fn vfs_run_recovery_waits_for_a_live_child_after_parent_death() {
         assert_eq!(libc::kill(-(child_pid as i32), libc::SIGKILL), 0);
     }
     wait_for_process_group_gone(child_pid);
-    let recovered = run_fixture(&fixture, &["staging", "recover"]);
+    let recovered = run_fixture(&fixture, &["vfs", "finish"]);
     assert!(
         recovered.status.success(),
         "recovery must finish after the child exits\nstdout: {}\nstderr: {}",
@@ -778,6 +937,38 @@ fn vfs_run_recovery_waits_for_a_live_child_after_parent_death() {
         "per-run work directory must be removed"
     );
     drop(_guard);
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn vfs_finish_clears_a_stale_lock_without_a_run_file() {
+    let fixture = launch_fixture("gog");
+    let lock = fixture.data.join("staging/lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, b"stale").unwrap();
+    assert!(lock.is_file(), "fixture must start with a stale lock");
+
+    let output = run_fixture(&fixture, &["vfs", "finish"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "vfs finish must clear a stale lock\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !lock.exists(),
+        "vfs finish must remove the stale staging lock: {stdout}{stderr}"
+    );
+    assert_eq!(stdout.trim(), "finished", "vfs finish must report success");
+    let json_output = run_fixture(&fixture, &["vfs", "finish", "--json"]);
+    let json_stdout = String::from_utf8_lossy(&json_output.stdout);
+    assert!(
+        json_output.status.success(),
+        "vfs finish --json failed: {}",
+        String::from_utf8_lossy(&json_output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_str(&json_stdout).unwrap();
+    assert_eq!(value, serde_json::json!({ "finished": true }));
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 

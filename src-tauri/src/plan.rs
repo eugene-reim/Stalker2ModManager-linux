@@ -603,8 +603,7 @@ pub fn conflicts(plan: &Plan, cache: &mut PakCache) -> ConflictReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deploy;
-    use crate::model::{Deployment, Platform, ProfileMod};
+    use crate::model::{Platform, ProfileMod};
 
     fn game() -> GameInfo {
         GameInfo {
@@ -685,9 +684,7 @@ mod tests {
             target == "Stalker2/Content/Paks/~mods/a.pak" && loser == "m" && winner == OVERWRITE_MOD_ID
         }));
 
-        let applied = deploy::apply(&game, &plan, &Deployment::default(), &root.join("backups"), false).unwrap();
-        assert_eq!(applied.placed, 1);
-        assert_eq!(std::fs::read(game.abs("Stalker2/Content/Paks/~mods/a.pak")).unwrap(), b"overwrite");
+        assert!(!game.abs("Stalker2/Content/Paks/~mods/a.pak").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

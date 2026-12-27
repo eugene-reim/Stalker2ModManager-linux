@@ -13,12 +13,6 @@ pub enum Target<'a> {
     Proton { profile: &'a GameProfile, umu: PathBuf },
 }
 
-/// Steam installs always use the S2MM-owned VFS, even when the optional
-/// VFS toggle is off for other platforms.
-pub fn effective_use_vfs(vfs_staging: bool, platform: Platform) -> bool {
-    vfs_staging || platform == Platform::Steam
-}
-
 pub fn saved_profile<'a>(game: &GameInfo, settings: &'a Settings) -> Result<&'a GameProfile> {
     let profile = settings.game_profile.as_ref().ok_or_else(|| {
         anyhow!(tr!(
@@ -31,7 +25,7 @@ pub fn saved_profile<'a>(game: &GameInfo, settings: &'a Settings) -> Result<&'a 
 }
 
 /// Resolves the umu launcher and validates the Proton runtime for a profile.
-pub fn proton_umu(profile: &GameProfile, use_vfs: bool) -> Result<PathBuf> {
+pub fn proton_umu(profile: &GameProfile) -> Result<PathBuf> {
     if !Path::new(&profile.runner).is_absolute() || !lutris::proton_script_ready(Path::new(&profile.runner)) {
         bail!(tr!(
             "Select a compatible Proton installation in Launch settings.",
@@ -41,7 +35,7 @@ pub fn proton_umu(profile: &GameProfile, use_vfs: bool) -> Result<PathBuf> {
     let gamescope = ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"]
         .iter()
         .any(|key| std::env::var(key).as_deref() == Ok("gamescope"));
-    if use_vfs && gamescope {
+    if gamescope {
         bail!(tr!(
             "umu removes the VFS in a Gamescope session. Start S2MM from a desktop session to use the VFS.",
             "umu отключает VFS в сессии Gamescope. Запустите S2MM из обычной сессии рабочего стола."
@@ -55,9 +49,9 @@ pub fn proton_umu(profile: &GameProfile, use_vfs: bool) -> Result<PathBuf> {
     })
 }
 
-pub fn target<'a>(game: &GameInfo, settings: &'a Settings, use_vfs: bool) -> Result<Target<'a>> {
+pub fn target<'a>(game: &GameInfo, settings: &'a Settings) -> Result<Target<'a>> {
     let profile = saved_profile(game, settings)?;
-    let umu = proton_umu(profile, use_vfs)?;
+    let umu = proton_umu(profile)?;
     Ok(Target::Proton { profile, umu })
 }
 
@@ -222,7 +216,7 @@ pub fn launch_spec(
     platform: Platform,
     args: &str,
     dll_overrides: BTreeMap<String, String>,
-    vfs_paths: Option<VfsPaths<'_>>,
+    vfs_paths: VfsPaths<'_>,
 ) -> Result<LaunchSpec> {
     let steam_client_root = if platform == Platform::Steam { crate::game::steam_client_root() } else { None };
     launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, vfs_paths)
@@ -303,14 +297,12 @@ fn launch_spec_with_client_root(
     steam_client_root: Option<&Path>,
     args: &str,
     dll_overrides: BTreeMap<String, String>,
-    vfs_paths: Option<VfsPaths<'_>>,
+    vfs_paths: VfsPaths<'_>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
     let exe = Path::new(&profile.exe);
     let (prefix, mut env) = profile_env(profile, platform, steam_client_root, dll_overrides);
-    if let Some(paths) = &vfs_paths {
-        apply_vfs_env(&mut env, profile, &prefix, game, paths, &[])?;
-    }
+    apply_vfs_env(&mut env, profile, &prefix, game, &vfs_paths, &[])?;
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
@@ -438,12 +430,12 @@ mod tests {
     fn steam_installations_require_a_saved_profile_for_auto_and_proton() {
         for method in [LaunchMethod::Auto, LaunchMethod::Proton] {
             let settings = Settings { launch_method: method, ..Settings::default() };
-            let error = target(&game(Platform::Steam), &settings, true).err()
+            let error = target(&game(Platform::Steam), &settings).err()
                 .expect("Steam launch must require a saved profile");
             assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "{method:?} missing-profile error: {error:#}");
         }
-        assert!(target(&game(Platform::Gog), &Settings::default(), true).is_err());
-        assert!(target(&game(Platform::Unknown), &Settings::default(), false).is_err());
+        assert!(target(&game(Platform::Gog), &Settings::default()).is_err());
+        assert!(target(&game(Platform::Unknown), &Settings::default()).is_err());
     }
 
     #[test]
@@ -486,11 +478,11 @@ mod tests {
         let direct = base.join("wineprefix");
         std::fs::create_dir_all(direct.join("drive_c")).unwrap();
         let umu = Path::new("/usr/bin/umu-run");
-        let vfs = || Some(VfsPaths {
+        let vfs = || VfsPaths {
             data: Path::new("/data"),
             upper: Path::new("/data/overwrite"),
             layer: Path::new("/data/merged"),
-        });
+        };
         for (prefix, effective) in [(&compat, compat.join("pfx")), (&direct, direct.clone())] {
             let profile = GameProfile {
                 root: "/games/Stalker 2".into(),
@@ -509,32 +501,54 @@ mod tests {
     }
 
     #[test]
-    fn launch_spec_uses_umu_merges_dlls_and_only_adds_vfs_when_requested() {
+    fn launch_spec_uses_umu_merges_dlls_and_always_applies_vfs_env() {
         let profile = GameProfile {
             root: "/games/Stalker 2".into(),
             exe: "/games/Stalker 2/Stalker2.exe".into(),
             prefix: "/home/player/prefix".into(),
             runner: "/home/player/proton".into(),
-            overrides: BTreeMap::from([("dwmapi".into(), "b".into()), ("version".into(), "n,b".into())]),
+            overrides: BTreeMap::from([
+                ("dwmapi".into(), "b".into()),
+                ("version".into(), "n,b".into()),
+            ]),
             ..GameProfile::default()
         };
         let umu = Path::new("/usr/bin/umu-run");
         let plan_overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
-        let plain = launch_spec(umu, &profile, Platform::Unknown, r#"--name "two words""#, plan_overrides.clone(), None).unwrap();
-        let vfs = launch_spec(umu, &profile, Platform::Unknown, r#"--name "two words""#, plan_overrides, Some(VfsPaths {
-            data: Path::new("/data"),
-            upper: Path::new("/data/overwrite"),
-            layer: Path::new("/data/merged"),
-        })).unwrap();
-        assert_eq!(plain.argv, ["/usr/bin/umu-run", "/games/Stalker 2/Stalker2.exe", "--name", "two words"]);
-        assert_eq!(vfs.argv, plain.argv);
-        assert_eq!(plain.env["WINEPREFIX"], "/home/player/prefix");
-        assert_eq!(plain.env["PROTONPATH"], "/home/player/proton");
-        assert_eq!(plain.env["PROTON_VERB"], "waitforexitandrun");
-        assert_eq!(plain.env["WINEDLLOVERRIDES"], "dwmapi,version=n,b");
-        assert!(!plain.env.contains_key("LD_PRELOAD"));
-        assert_eq!(vfs.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
+        let vfs = launch_spec(
+            umu,
+            &profile,
+            Platform::Unknown,
+            r#"--name "two words""#,
+            plan_overrides,
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            vfs.argv,
+            [
+                "/usr/bin/umu-run",
+                "/games/Stalker 2/Stalker2.exe",
+                "--name",
+                "two words"
+            ]
+        );
+        assert_eq!(vfs.env["WINEPREFIX"], "/home/player/prefix");
+        assert_eq!(vfs.env["PROTONPATH"], "/home/player/proton");
+        assert_eq!(vfs.env["PROTON_VERB"], "waitforexitandrun");
+        assert_eq!(vfs.env["WINEDLLOVERRIDES"], "dwmapi,version=n,b");
+        assert_eq!(
+            vfs.env["LD_PRELOAD"],
+            "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so"
+        );
+        assert_eq!(vfs.env["S2MM_VFS_ROOT"], profile.root);
+        assert_eq!(vfs.env["S2MM_VFS_UPPER"], "/data/overwrite");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(vfs.env.contains_key("S2MM_VFS_ALIAS"));
         assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
     }
 
@@ -554,7 +568,7 @@ mod tests {
             Some(Path::new("/home/player/.local/share/Steam")),
             "--selftest",
             BTreeMap::new(),
-            Some(VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") }),
+            VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
         )
         .unwrap();
         assert_eq!(spec.env["GAMEID"], "umu-1643320");
@@ -589,11 +603,12 @@ mod tests {
             None,
             "",
             BTreeMap::new(),
-            None,
+            VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
         )
         .unwrap();
         assert_eq!(spec.env["GAMEID"], "umu-1643320");
         assert!(!spec.env.contains_key("STEAM_COMPAT_CLIENT_INSTALL_PATH"));
+        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
     }
 
     #[test]
@@ -612,7 +627,7 @@ mod tests {
             Some(Path::new("/home/player/.local/share/Steam")),
             "",
             BTreeMap::new(),
-            Some(VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") }),
+            VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
         )
         .unwrap();
         for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {

@@ -21,7 +21,6 @@ export interface Settings {
   launchMethod: LaunchMethod;
   launchArgs: string;
   gameProfile: SavedLaunchProfile | null;
-  useHardlinks: boolean;
   addPSuffix: boolean;
   preserveStructure: boolean;
   nexusApiKey: string | null;
@@ -32,7 +31,6 @@ export interface Settings {
   libraryDir: string | null;
   language: string;
   protectEngineIni: boolean;
-  vfsStaging: boolean;
 }
 
 export interface SortEntry {
@@ -235,12 +233,8 @@ export interface AppState {
   mods: ModView[];
   profiles: { id: string; name: string }[];
   activeProfile: string;
-  pending: boolean;
-  appliedAt: number;
-  deployedFiles: number;
   unmanaged: string[];
   overwrite: string[];
-  gameUpdated: boolean;
   dllConflicts: DllConflict[];
   nexusUser: NexusUser | null;
   nexusEnabled: boolean;

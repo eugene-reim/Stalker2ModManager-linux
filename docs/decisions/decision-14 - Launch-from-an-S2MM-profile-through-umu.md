@@ -20,7 +20,7 @@ Use Steam for Steam installs in Auto. For other installs use umu-run with compat
 ## Consequences
 
 <!-- SECTION:CONSEQUENCES:BEGIN -->
-Launch and Apply do not consult Lutris for the game runtime or write its YAML. Legacy settings are retired manually on the existing local install with backups. VFS support depends on the umu runtime passing the shim through; Gamescope sessions that strip LD_PRELOAD are unsupported for VFS. Existing external-tool launching and Steam VFS are separate work.
+Launch does not consult Lutris for the game runtime or write its YAML. Legacy settings are retired manually on the existing local install. VFS support depends on the umu runtime passing the shim through; Gamescope sessions that strip LD_PRELOAD are unsupported for VFS. Existing external-tool launching and Steam VFS are separate work.
 <!-- SECTION:CONSEQUENCES:END -->
 
 ## Alternatives
@@ -41,3 +41,8 @@ through the VFS run lifecycle on Steam and GOG/Lutris, and adds
 `s2mm vfs run [--dry-run] -- <program> [args...]` for native commands that need
 no launch profile or umu. The earlier note that external-tool launching is
 separate work is superseded by #59; decision-7 records the amendment.
+
+#105 makes VFS the only launch mode for Steam, GOG and Lutris game and tool
+launches. The legacy non-VFS deploy/apply/backup path is removed, old settings
+fields are ignored safely, and no automatic game-folder migration is provided;
+decision-7 records Amendment #105.
