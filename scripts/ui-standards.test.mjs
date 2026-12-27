@@ -131,6 +131,20 @@ function scanSource(file, content) {
       context: tag,
     });
   }
+  const tagPattern = /<[A-Za-z][\w.-]*\b/g;
+  let tagMatch;
+  while ((tagMatch = tagPattern.exec(content))) {
+    const tag = extractTag(content, tagMatch.index);
+    if (tag.includes("rounded-lg border") && tag.includes("bg-panel")) {
+      violations.push({
+        file,
+        line: lineNumberAt(starts, tagMatch.index),
+        rule: "duplicated-panel",
+        match: "rounded-lg border + bg-panel",
+        context: tag,
+      });
+    }
+  }
   const lines = content.split("\n");
   lines.forEach((line, index) => {
     const lineNumber = index + 1;
@@ -138,9 +152,6 @@ function scanSource(file, content) {
       if (line.includes(pattern)) {
         violations.push({ file, line: lineNumber, rule: "off-scale-text", match: pattern, context: line });
       }
-    }
-    if (line.includes("rounded-lg border") && line.includes("bg-panel")) {
-      violations.push({ file, line: lineNumber, rule: "duplicated-panel", match: "rounded-lg border + bg-panel", context: line });
     }
   });
   return violations;
@@ -177,6 +188,12 @@ function exportedBlock(source, name) {
   return next === -1 ? source.slice(start) : source.slice(start, start + 1 + next);
 }
 
+function assertIncludes(source, values, label) {
+  for (const value of values) {
+    assert.ok(source.includes(value), `${label} must include ${JSON.stringify(value)}`);
+  }
+}
+
 test("shared primitives export the standardized component set", () => {
   const source = readFileSync("src/components/ui.tsx", "utf8");
   const names = [
@@ -195,6 +212,91 @@ test("shared primitives export the standardized component set", () => {
   for (const name of names) {
     assert.match(source, new RegExp(`export function ${name}\\b`), `ui.tsx must export ${name}`);
   }
+
+  assertIncludes(
+    exportedBlock(source, "PageHeader"),
+    [
+      "mb-5 flex items-start justify-between gap-4",
+      "font-display text-3xl font-semibold tracking-wide text-text",
+      "mt-1 text-sm text-muted",
+      "flex shrink-0 items-center gap-2",
+    ],
+    "PageHeader",
+  );
+  assertIncludes(
+    exportedBlock(source, "SubsectionTitle"),
+    ["mb-2 flex items-center justify-between gap-3", "label-caps text-xs text-dim"],
+    "SubsectionTitle",
+  );
+  assertIncludes(exportedBlock(source, "Panel"), ["rounded-lg border border-line bg-panel p-4"], "Panel");
+  assertIncludes(
+    exportedBlock(source, "CardButton"),
+    ["rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40"],
+    "CardButton",
+  );
+  assertIncludes(
+    exportedBlock(source, "TextButton"),
+    ["text-accent hover:underline disabled:opacity-40 disabled:no-underline", "text-xs", "text-sm"],
+    "TextButton",
+  );
+  const tabs = exportedBlock(source, "Tabs");
+  assert.match(tabs, /aria-selected=/);
+  assertIncludes(
+    tabs,
+    [
+      "flex items-center gap-1 border-b border-line",
+      "border-b-2 px-2.5 pb-2.5 pt-1 text-sm",
+      "border-accent text-text",
+      "border-transparent text-muted hover:text-text",
+    ],
+    "Tabs",
+  );
+  assertIncludes(
+    exportedBlock(source, "PillFilter"),
+    [
+      "inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors",
+      "bg-accent text-accent-ink font-semibold",
+      "text-muted hover:bg-hover hover:text-text",
+    ],
+    "PillFilter",
+  );
+  assertIncludes(
+    exportedBlock(source, "NavItem"),
+    [
+      "flex h-10 w-full items-center gap-2.5 px-3 text-sm",
+      "bg-raised text-text",
+      "text-muted hover:bg-hover/60 hover:text-text",
+      "absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent",
+    ],
+    "NavItem",
+  );
+  const radio = exportedBlock(source, "Radio");
+  assert.match(radio, /role="radio"/);
+  assert.match(radio, /label\?: string/);
+  assert.match(radio, /aria-label=\{label\}/);
+  assertIncludes(
+    radio,
+    [
+      "h-[18px] w-[18px]",
+      "rounded-full",
+      "border-accent/70 bg-accent-soft text-accent",
+      "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40",
+    ],
+    "Radio",
+  );
+  assertIncludes(
+    exportedBlock(source, "Overlay"),
+    ["fixed inset-0 flex items-center justify-center bg-black/60", '"z-40"', '"z-50"'],
+    "Overlay",
+  );
+  assertIncludes(
+    exportedBlock(source, "Textarea"),
+    [
+      "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs",
+      "rounded-md border border-line-strong bg-bg px-3 py-2 text-sm",
+    ],
+    "Textarea",
+  );
 });
 
 test("control primitives use only sm/md canonical sizes", () => {
@@ -210,23 +312,40 @@ test("control primitives use only sm/md canonical sizes", () => {
   assert.match(input, /text-xs/);
   assert.match(input, /text-sm/);
   assert.doesNotMatch(input, /text-\[/);
+  assertIncludes(
+    input,
+    [
+      "h-7 px-2 text-xs",
+      "h-9 px-3 text-sm",
+      "pl-7",
+      "pl-9",
+      "left-2",
+      "left-3",
+      "[&_svg]:h-3.5",
+      "[&_svg]:w-3.5",
+      "relative ${className}",
+    ],
+    "Input",
+  );
 
   const field = exportedBlock(ui, "Field");
   assert.match(field, /text-sm/);
   assert.doesNotMatch(field, /text-\[13px\]/);
+  assertIncludes(field, ["mb-1.5 block text-sm font-medium text-text"], "Field");
 
   const empty = exportedBlock(ui, "Empty");
   assert.match(empty, /text-xl/);
   assert.doesNotMatch(empty, /text-2xl/);
+  assertIncludes(empty, ["font-display text-xl font-semibold tracking-wide text-text"], "Empty");
 
   const select = readFileSync("src/components/Select.tsx", "utf8");
-  assert.match(select, /sm:\s*"[^"]*h-7[^"]*text-xs[^"]*"/);
+  assert.match(select, /sm:\s*"h-7 rounded-md pl-2 pr-1\.5 text-xs"/);
+  assert.match(select, /<Menu[\s\S]*?\bsize=\{size\}[\s\S]*?\/>/);
 
   const menu = readFileSync("src/components/Menu.tsx", "utf8");
   assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
   assert.match(menu, /size = "md"/);
-  assert.match(menu, /h-7/);
-  assert.match(menu, /h-8/);
+  assertIncludes(menu, ["py-0.5 text-xs", "py-1 text-sm", "h-7 px-2 text-xs", "h-8 px-2.5 text-sm"], "Menu");
   assert.doesNotMatch(menu, /text-\[/);
 });
 
@@ -264,12 +383,41 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
   assert.equal(violations.filter((v) => v.rule === "off-scale-text").length, 3);
   assert.equal(violations.filter((v) => v.rule === "duplicated-panel").length, 1);
 
+  const multilinePanel = new Map([
+    [
+      "src/pages/ExampleMultiline.tsx",
+      [
+        "    <div",
+        "      className={`mt-4 rounded-lg border border-line ${",
+        '        active ? "border-accent bg-raised" : "bg-panel"',
+        "      }`}",
+        "    >",
+        "      content",
+        "    </div>",
+      ].join("\n"),
+    ],
+  ]);
+  const multilineViolations = findViolations(multilinePanel);
+  assert.equal(multilineViolations.filter((v) => v.rule === "duplicated-panel").length, 1);
+
+  const separateTags = new Map([
+    [
+      "src/pages/ExampleSeparate.tsx",
+      '<div className="rounded-lg border border-line"></div>\n<div className="bg-panel"></div>',
+    ],
+  ]);
+  assert.deepEqual(findViolations(separateTags), []);
+
   const skipped = new Map([
     [
       "src/components/ui.tsx",
       '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
     ],
     ["src/pages/ModsPage.tsx", '<button className="text-[13px]">x</button>'],
+  ]);
+  assert.deepEqual(findViolations(skipped), []);
+
+  const exceptionFixtures = new Map([
     ["src/components/ModFileTree.tsx", '<button className="flex w-full">row</button>'],
     [
       "src/pages/TweaksPage.tsx",
@@ -280,7 +428,20 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
       '<div className="font-display text-2xl font-bold">S2MM</div>\n<div className="label-caps text-[10.5px]">{t("shell.app.name")}</div>',
     ],
   ]);
-  assert.deepEqual(findViolations(skipped), []);
+  assert.deepEqual(findViolations(exceptionFixtures, { grandfathered: new Set() }), []);
+
+  const caught = new Map([
+    [
+      "src/pages/TweaksPage.tsx",
+      '<input type="number" value={count} onChange={(e) => setCount(e.target.value)} />',
+    ],
+    ["src/components/Shell.tsx", '<span className="text-[13px]">detail</span>'],
+  ]);
+  const caughtViolations = findViolations(caught, { grandfathered: new Set() });
+  assert.deepEqual(
+    caughtViolations.map((violation) => violation.rule).sort(),
+    ["off-scale-text", "raw-control"],
+  );
 
   const files = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
     .split("\n")

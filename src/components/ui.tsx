@@ -163,27 +163,22 @@ export function Input({
   ...rest
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: "sm" | "md"; leadingIcon?: ReactNode }) {
   const sizes = {
-    sm: { height: "h-7", padding: "px-2", iconPadding: "pl-7 pr-2", text: "text-xs", icon: "left-2" },
-    md: { height: "h-9", padding: "px-3", iconPadding: "pl-9 pr-3", text: "text-sm", icon: "left-3" },
+    sm: { base: "h-7 px-2 text-xs", withIcon: "h-7 pl-7 pr-2 text-xs", icon: "left-2" },
+    md: { base: "h-9 px-3 text-sm", withIcon: "h-9 pl-9 pr-3 text-sm", icon: "left-3" },
   } as const;
   const current = sizes[size];
-  const input = (
-    <input
-      className={`${current.height} w-full rounded-md border border-line-strong bg-bg ${
-        leadingIcon ? current.iconPadding : current.padding
-      } ${current.text} text-text placeholder:text-dim focus:border-accent focus:outline-none ${className}`}
-      {...rest}
-    />
-  );
-  if (!leadingIcon) return input;
+  const baseClass = "w-full rounded-md border border-line-strong bg-bg text-text placeholder:text-dim focus:border-accent focus:outline-none";
+  if (!leadingIcon) {
+    return <input className={`${current.base} ${baseClass} ${className}`} {...rest} />;
+  }
   return (
-    <div className="relative">
+    <div className={`relative ${className}`}>
       <span
         className={`pointer-events-none absolute ${current.icon} top-1/2 -translate-y-1/2 text-dim [&_svg]:h-3.5 [&_svg]:w-3.5`}
       >
         {leadingIcon}
       </span>
-      {input}
+      <input className={`${current.withIcon} ${baseClass}`} {...rest} />
     </div>
   );
 }
@@ -193,10 +188,13 @@ export function Textarea({
   className = "",
   ...rest
 }: TextareaHTMLAttributes<HTMLTextAreaElement> & { size?: "sm" | "md" }) {
-  const sz = size === "sm" ? "px-2 py-1.5 text-xs" : "px-3 py-2 text-sm";
+  const sz =
+    size === "sm"
+      ? "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs"
+      : "rounded-md border border-line-strong bg-bg px-3 py-2 text-sm";
   return (
     <textarea
-      className={`w-full rounded-md border border-line-strong bg-bg text-text placeholder:text-dim focus:border-accent focus:outline-none ${sz} ${className}`}
+      className={`w-full ${sz} text-text placeholder:text-dim focus:border-accent focus:outline-none ${className}`}
       {...rest}
     />
   );
@@ -358,7 +356,7 @@ export function NavItem({
     <button
       type="button"
       aria-current={active ? "page" : undefined}
-      className={`relative flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm transition-colors ${
+      className={`relative flex h-10 w-full items-center gap-2.5 px-3 text-sm rounded-md text-left transition-colors ${
         active ? "bg-raised text-text" : "text-muted hover:bg-hover/60 hover:text-text"
       } ${className}`}
       {...rest}
@@ -380,15 +378,15 @@ export function Radio({
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
-  label?: ReactNode;
+  label?: string;
 }) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={checked}
-      aria-label={typeof label === "string" ? label : undefined}
-      title={typeof label === "string" ? label : undefined}
+      aria-label={label}
+      title={label}
       disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
