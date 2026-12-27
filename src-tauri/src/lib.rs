@@ -636,6 +636,11 @@ async fn detect_proton_runners() -> Res<Vec<String>> {
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn mangohud_installed() -> bool {
+    mangohud::installed()
+}
+
 fn installed_proton_paths() -> Vec<PathBuf> {
     launcher::installed_proton()
         .into_iter()
@@ -758,6 +763,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.vfs_staging)?;
+        mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
@@ -816,7 +822,15 @@ fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool)
         upper: &c.paths.overwrite,
         layer: &merged,
     });
-    let spec = launcher::launch_spec(&umu, profile, game.platform, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
+    let spec = launcher::launch_spec(
+        &umu,
+        profile,
+        game.platform,
+        &settings.launch_args,
+        desired_dll_overrides(game, plan),
+        vfs_paths,
+        Some((&settings.mangohud, &c.paths.data)),
+    )?;
     Ok((spec, use_vfs))
 }
 
@@ -4345,6 +4359,7 @@ pub fn run_cli() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&spec)?);
                     return Ok(());
                 }
+                mangohud::write_config_if_enabled(&core.paths.data, &core.db.settings.mangohud)?;
                 game::require_scope_manager()?;
                 let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
                 let operation = staging.lock_operation()?;
@@ -4553,6 +4568,7 @@ pub fn run() {
             detect_games,
             detect_lutris_games,
             detect_proton_runners,
+            mangohud_installed,
             suggest_steam_setup,
             setup_steam_profile,
             import_launch_profile,
