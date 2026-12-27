@@ -36,18 +36,6 @@ pub struct VfsSession {
     pub upper_before: std::collections::BTreeSet<String>,
 }
 
-#[derive(Default, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct FinishReport {
-    /// Config files written back into the mod library (always zero for VFS).
-    pub captured: usize,
-    /// Files left in Overwrite (always zero for VFS; runtime output stays in
-    /// Overwrite).
-    pub kept: usize,
-    /// Files removed after capture (always zero for VFS).
-    pub removed: usize,
-}
-
 impl VfsSession {
     pub fn path(data: &Path) -> PathBuf {
         data.join("vfs").join(SESSION_FILE)
@@ -120,9 +108,9 @@ pub fn origins_from_plan(plan: &Plan) -> BTreeMap<String, Origin> {
 /// Finishes a VFS session: writes stay in Overwrite, empty copied-up folders
 /// are pruned, the per-run work directory is removed and the session file is
 /// cleared.
-pub fn finish(data: &Path, upper: &Path) -> Result<FinishReport> {
+pub fn finish(data: &Path, upper: &Path) -> Result<()> {
     let Some(session) = VfsSession::load(data)? else {
-        return Ok(FinishReport::default());
+        return Ok(());
     };
     let upper = if session.upper.is_empty() {
         upper.to_path_buf()
@@ -134,7 +122,7 @@ pub fn finish(data: &Path, upper: &Path) -> Result<FinishReport> {
         crate::staging::farm::remove_work(Path::new(&session.work));
     }
     VfsSession::clear(data)?;
-    Ok(FinishReport::default())
+    Ok(())
 }
 
 /// Removes directories that the VFS created for copied-up files and that are
@@ -237,8 +225,7 @@ mod tests {
         session.save(&data).unwrap();
         assert!(VfsSession::path(&data).is_file());
 
-        let report = finish(&data, &upper).unwrap();
-        assert_eq!(report, FinishReport::default());
+        finish(&data, &upper).unwrap();
         assert_eq!(fs::read_to_string(&source).unwrap(), "original");
         assert_eq!(
             fs::read_to_string(upper.join("Stalker2/Config/engine.ini")).unwrap(),
@@ -251,9 +238,6 @@ mod tests {
     #[test]
     fn finish_without_a_session_is_a_noop() {
         let data = temp("noop");
-        assert_eq!(
-            finish(&data, &data.join("overwrite")).unwrap(),
-            FinishReport::default()
-        );
+        finish(&data, &data.join("overwrite")).unwrap();
     }
 }

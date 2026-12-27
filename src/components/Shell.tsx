@@ -270,7 +270,7 @@ export function TopBar() {
   const confirmConflicts = async () => {
     if (state.dllConflicts.length === 0) return true;
     const files = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
-    return confirmDialog(t("shell.topbar.dllConflictConfirm", { files: files.join(", ") }), t("shell.topbar.applyAnyway"));
+    return confirmDialog(t("shell.topbar.dllConflictConfirm", { files: files.join(", ") }), t("shell.topbar.dllConflictContinue"));
   };
 
   const start = async (toolId?: string) => {

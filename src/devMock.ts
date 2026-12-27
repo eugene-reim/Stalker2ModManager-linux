@@ -249,7 +249,6 @@ const state = (): AppState => {
       launchMethod: "auto",
       launchArgs: "",
       gameProfile,
-      useHardlinks: true,
       addPSuffix: true,
       preserveStructure: true,
       nexusApiKey: null,
@@ -283,12 +282,8 @@ const state = (): AppState => {
       { id: "p2", name: "Hardcore run" },
     ],
     activeProfile: "default",
-    pending: true,
-    appliedAt: 0,
-    deployedFiles: 42,
     unmanaged: [],
     overwrite: [],
-    gameUpdated: false,
     dllConflicts: [],
     nexusUser: null,
     nexusEnabled: false,
@@ -741,8 +736,6 @@ export function install() {
       }
       case "reinstall_from_download":
         return state();
-      case "apply":
-        return { state: { ...state(), pending: false }, placed: 42, removed: 3, kept: 0 };
       default:
         if (cmd.startsWith("plugin:")) return 1;
         return state();

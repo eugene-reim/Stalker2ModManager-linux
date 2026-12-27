@@ -313,9 +313,6 @@ export function SettingsPage() {
         </Section>
 
         <Section title={t("settings.section.installation")}>
-          <Row label={t("settings.install.hardlinks")} desc={t("settings.install.hardlinksHint")}>
-            <Toggle label={t("settings.install.hardlinks")} checked={s.useHardlinks} onChange={(v) => save({ useHardlinks: v })} />
-          </Row>
           <Row label={t("settings.install.preserve")} desc={t("settings.install.preserveHint")}>
             <Toggle
               label={t("settings.install.preserveToggle")}

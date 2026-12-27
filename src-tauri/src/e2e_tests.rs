@@ -1,10 +1,10 @@
-//! End-to-end test against a fake game folder: stage archives, plan, detect conflicts,
-//! deploy, change options, undeploy.
+//! End-to-end test against a fake game folder: stage archives, plan, detect conflicts
+//! and change options without touching the game folder.
 
+use crate::game;
 use crate::install::{stage, InstallMeta};
-use crate::model::{Db, Deployment, GroupKind, Platform, ProfileMod, Settings};
+use crate::model::{Db, GroupKind, Platform, ProfileMod, Settings};
 use crate::plan::{self, PakCache};
-use crate::{deploy, game};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -77,7 +77,6 @@ fn full_cycle() {
     std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64/ue4ss/Mods")).unwrap();
     std::fs::write(game_root.join("Stalker2/Binaries/Win64/dwmapi.dll"), b"ORIGINAL").unwrap();
     let mods_root = tmp.join("data/mods");
-    let backups = tmp.join("data/backups");
     std::fs::create_dir_all(&mods_root).unwrap();
     let src = tmp.join("src");
     std::fs::create_dir_all(&src).unwrap();
@@ -182,39 +181,24 @@ fn full_cycle() {
     assert_eq!(report.pairs[0].loser, ma.id);
     assert_eq!(report.pairs[0].items, vec![format!("{CFG}/ObjPrototypes.cfg")]);
 
-    // Deploy
-    let r = deploy::apply(&g, &p, &Deployment::default(), &backups, true).unwrap();
-    let dep = r.deployment;
-    assert_eq!(r.placed, p.files.len());
-    assert_eq!(std::fs::read(game_root.join("Stalker2/Binaries/Win64/dwmapi.dll")).unwrap(), b"PROXY");
-    assert!(dep.files.iter().any(|f| f.backup.is_some()));
-    assert!(game_root.join("Stalker2/Content/Paks/~mods/Weight Mod/WeightMod.pak").exists());
-    assert!(deploy::unmanaged(&g, &dep).is_empty());
-
-    // Re-apply unchanged → everything kept
-    let r2 = deploy::apply(&g, &p, &dep, &backups, true).unwrap();
-    assert_eq!(r2.kept, p.files.len());
-    let dep = r2.deployment;
-
-    // Switch FOMOD to "Minimal" → conditional Extra pak appears; disable D → original dll back.
+    // Switch FOMOD to "Minimal" -> conditional Extra pak appears; disable D -> dll and Lua files leave the plan.
     let gid = mc.layout.groups[0].id.clone();
     let min = mc.layout.groups[0].options[0].id.clone();
     db.find_mod_mut(&mc.id).unwrap().selection.insert(gid, vec![min]);
     db.profile_mut().mods[3].enabled = false;
     let p2 = plan::build(&db, &g, &mods_root);
     assert!(p2.files.iter().any(|f| f.target.contains("Extra_P")));
-    let r3 = deploy::apply(&g, &p2, &dep, &backups, true).unwrap();
+    assert!(!p2.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
+    assert!(!p2.files.iter().any(|f| f.target.contains("LuaTweaks")));
     assert_eq!(std::fs::read(game_root.join("Stalker2/Binaries/Win64/dwmapi.dll")).unwrap(), b"ORIGINAL");
-    assert!(!game_root.join("Stalker2/Binaries/Win64/ue4ss/Mods/LuaTweaks").exists());
-    assert!(game_root.join("Stalker2/Binaries/Win64/ue4ss/Mods").exists());
 
-    // A foreign pak dropped in ~mods is reported as unmanaged and survives purge.
+    // Physical files under ~mods are reported as unmanaged; the plan never writes there.
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks/~mods")).unwrap();
     std::fs::write(game_root.join("Stalker2/Content/Paks/~mods/Manual_P.pak"), fake_pak(&["x/y.cfg"])).unwrap();
-    assert_eq!(deploy::unmanaged(&g, &r3.deployment), vec!["Stalker2/Content/Paks/~mods/Manual_P.pak".to_string()]);
-    deploy::purge(&g, &r3.deployment).unwrap();
-    let left: Vec<_> = std::fs::read_dir(game_root.join("Stalker2/Content/Paks/~mods")).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(left, vec![std::ffi::OsString::from("Manual_P.pak")]);
-    assert_eq!(std::fs::read(game_root.join("Stalker2/Binaries/Win64/dwmapi.dll")).unwrap(), b"ORIGINAL");
+    assert_eq!(
+        crate::unmanaged_files(&g),
+        vec!["Stalker2/Content/Paks/~mods/Manual_P.pak".to_string()]
+    );
 
     std::fs::remove_dir_all(&tmp).unwrap();
 }

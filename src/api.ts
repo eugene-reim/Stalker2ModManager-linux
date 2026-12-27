@@ -71,7 +71,6 @@ export const api = {
   overwriteClear: () => invoke<AppState>("overwrite_clear"),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
   autosortPreview: () => invoke<SortEntry[]>("autosort_preview"),
-  purge: () => invoke<AppState>("purge"),
   getConflicts: () => invoke<ConflictReport>("get_conflicts"),
   modDetails: (id: string) => invoke<ModDetails>("mod_details", { id }),
   readModFile: (id: string, path: string) => invoke<string>("read_mod_file", { id, path }),

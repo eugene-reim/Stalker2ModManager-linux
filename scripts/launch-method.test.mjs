@@ -139,6 +139,76 @@ test("vfsStaging and the VFS mode toggle are removed from settings, types and lo
   }
 });
 
+test("legacy deployment settings and Apply-era state are removed from types, API and mock data", () => {
+  const types = read("src/types.ts");
+  for (const field of ["useHardlinks", "pending", "appliedAt", "deployedFiles", "gameUpdated"]) {
+    assert.equal(types.includes(field), false, `Settings/AppState must not define ${field}`);
+  }
+  const api = read("src/api.ts");
+  assert.equal(api.includes('invoke<AppState>("purge")'), false, "api must not expose purge");
+  const mock = read("src/devMock.ts");
+  assert.equal(mock.includes("useHardlinks"), false, "devMock must not set useHardlinks");
+  assert.equal(mock.includes('case "apply"'), false, "devMock must not handle apply");
+  for (const field of ["pending:", "appliedAt:", "deployedFiles:", "gameUpdated:"]) {
+    assert.equal(mock.includes(field), false, `devMock must not set ${field}`);
+  }
+  const settings = read("src/pages/SettingsPage.tsx");
+  assert.equal(settings.includes("settings.install.hardlinks"), false, "Settings must not render the hardlinks toggle");
+  assert.equal(settings.includes("useHardlinks"), false, "Settings must not read useHardlinks");
+  const mods = read("src/pages/ModsPage.tsx");
+  assert.equal(mods.includes("state.gameUpdated"), false, "ModsPage must not render the gameUpdated banner");
+  assert.equal(mods.includes("mods.banner.gameUpdated"), false, "ModsPage must not reference gameUpdated copy");
+  const detail = read("src/pages/ModDetail.tsx");
+  assert.equal(detail.includes("savedApply"), false, "ModDetail must not use savedApply copy");
+  assert.equal(detail.includes("s.pending"), false, "ModDetail must not branch on pending");
+  const shell = read("src/components/Shell.tsx");
+  assert.equal(shell.includes("shell.topbar.applyAnyway"), false, "Shell must not use the Apply-era conflict label");
+  assert.ok(
+    shell.includes("shell.topbar.dllConflictContinue"),
+    "Shell must use the renamed DLL conflict confirmation label",
+  );
+  for (const [lang, dict] of Object.entries(locales)) {
+    for (const key of [
+      "settings.install.hardlinks",
+      "settings.install.hardlinksHint",
+      "mods.config.savedApply",
+      "mods.banner.gameUpdated",
+      "shell.topbar.applyAnyway",
+    ]) {
+      assert.equal(key in dict, false, `${lang} still has ${key}`);
+    }
+    assert.equal(typeof dict["shell.topbar.dllConflictContinue"], "string", `${lang} missing dllConflictContinue`);
+    for (const [key, value] of Object.entries(dict)) {
+      assert.doesNotMatch(
+        value,
+        /click\s*[“"]?apply|нажмите\s+«применить»/i,
+        `${lang} ${key} still tells the user to click Apply: ${value}`,
+      );
+      assert.doesNotMatch(
+        value,
+        /applied to the game|применяются к игре|применения в игре/i,
+        `${lang} ${key} still describes a physical apply: ${value}`,
+      );
+    }
+    assert.match(dict["shell.topbar.stopConfirm"], /VFS|Overwrite/i, `${lang} stopConfirm must describe VFS finish`);
+    assert.doesNotMatch(
+      dict["shell.topbar.stopConfirm"],
+      /restore the game folder|восстановит папку игры/i,
+      `${lang} stopConfirm must not claim to restore the game folder`,
+    );
+    assert.doesNotMatch(
+      dict["mods.banner.duplicate"],
+      /deployed to ~mods|развёртыв/i,
+      `${lang} duplicate banner must not claim physical deployment`,
+    );
+    assert.doesNotMatch(
+      dict["settings.data.libraryHint"],
+      /backups|резервн/i,
+      `${lang} libraryHint must not mention legacy backups`,
+    );
+  }
+});
+
 test("launch locales do not expose or describe Steam-client dispatch", () => {
   for (const [lang, dict] of Object.entries(locales)) {
     assert.equal("settings.launch.steam" in dict, false, `${lang} still has settings.launch.steam`);

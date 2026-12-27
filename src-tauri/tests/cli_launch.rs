@@ -959,6 +959,16 @@ fn vfs_finish_clears_a_stale_lock_without_a_run_file() {
         !lock.exists(),
         "vfs finish must remove the stale staging lock: {stdout}{stderr}"
     );
+    assert_eq!(stdout.trim(), "finished", "vfs finish must report success");
+    let json_output = run_fixture(&fixture, &["vfs", "finish", "--json"]);
+    let json_stdout = String::from_utf8_lossy(&json_output.stdout);
+    assert!(
+        json_output.status.success(),
+        "vfs finish --json failed: {}",
+        String::from_utf8_lossy(&json_output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_str(&json_stdout).unwrap();
+    assert_eq!(value, serde_json::json!({ "finished": true }));
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 
