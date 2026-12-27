@@ -8,7 +8,7 @@ status: accepted
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->
-Decided 2026-11-30; amended 2026-12-26 for issue #69 (Steam VFS and MO2-compatible writes), again 2026-12-26 for issue #81 (subsystem renamed to VFS, old paths and commands removed), and 2026-12-27 for issue #59 (external tools and native CLI commands through the VFS). Mods must resolve as an overlay while the real game folder stays untouched and the GOG DLC ownership check keeps passing. Steam installations must use the same S2MM-owned launch and VFS instead of Steam-client dispatch. Builds on #57 (unified S2MM umu launch) and decisions 14 and 17.
+Decided 2026-11-30; amended 2026-12-26 for issue #69 (Steam VFS and MO2-compatible writes), again 2026-12-26 for issue #81 (subsystem renamed to VFS, old paths and commands removed), 2026-12-27 for issue #59 (external tools and native CLI commands through the VFS), and 2026-12-27 for issue #112 (in-place replacement of active mod-layer files). Mods must resolve as an overlay while the real game folder stays untouched and the GOG DLC ownership check keeps passing. Steam installations must use the same S2MM-owned launch and VFS instead of Steam-client dispatch. Builds on #57 (unified S2MM umu launch) and decisions 14 and 17.
 <!-- SECTION:CONTEXT:END -->
 
 ## Decision
@@ -17,8 +17,8 @@ Decided 2026-11-30; amended 2026-12-26 for issue #69 (Steam VFS and MO2-compatib
 Run with a per-process LD_PRELOAD shim implemented in `src-tauri/src/overlay/vfs.c`, built and embedded by `build.rs`: every path below the game root resolves as Overwrite > merged mod layer > real game folder. Nothing is mounted and no mod files are copied into the game folder. Steam installations always use this VFS; other installations use it when Overlay mode is enabled. Overwrite lives at `<data>/overwrite`.
 
 Amendment #69 supersedes the original write semantics:
-- Write routing follows MO2/USVFS: existing Overwrite files update in place; existing active mod-layer files write in place to the winning mod source in the library through hard-linked layer entries; base-game-only files copy up to Overwrite; new files, including logs, dumps and `vkd3d-proton.cache.write`, go to Overwrite. The earlier "writes copy up into Overwrite" rule and `*.log`/`*.dmp` pass-through are superseded.
-- Deletions create whiteouts under `<overwrite>/.s2mm-whiteout`; recreating a deleted path creates a new Overwrite object and clears its whiteout. Failed read-write (`r+`) opens preserve whiteouts and create no Overwrite parents.
+- Write routing follows MO2/USVFS: existing Overwrite files update in place; existing active mod-layer files write in place to the winning mod source in the library through hard-linked layer entries, including replacement via temp+rename, rename-over or delete+recreate; base-game-only files copy up to Overwrite; new files, including logs, dumps and `vkd3d-proton.cache.write`, go to Overwrite. The earlier "writes copy up into Overwrite" rule and `*.log`/`*.dmp` pass-through are superseded.
+- Deletions create whiteouts under `<overwrite>/.s2mm-whiteout`; delete-only stays a whiteout, recreating a deleted active mod-layer path updates the winning mod source in place and clears its whiteout, and recreating a deleted base-only or new path creates a new Overwrite object and clears its whiteout. Failed read-write (`r+`) opens preserve whiteouts, leave the mod source untouched and create no Overwrite parents.
 - `S2MM_VFS_PASSTHROUGH` is removed; stale values have no effect.
 - `S2MM_VFS_ALIAS` covers `dosdevices/c:` and `z:` prefixes for Wine and Steam compatdata prefixes; drive symlinks created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call time. `fopen`, `fopen64`, `freopen`, `creat` and the standard file/directory hooks are intercepted.
 - The merged layer must hard-link mod sources; failure is an explicit layer-build error, never a silent copy.

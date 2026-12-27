@@ -26,6 +26,24 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+fn sha256(path: &Path) -> String {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("run sha256sum");
+    assert!(
+        output.status.success(),
+        "sha256sum {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()
+        .expect("sha256sum hash")
+        .to_string()
+}
+
 fn tree(root: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -244,7 +262,7 @@ echo mod-dir-changed > mod-dir.txt
 [ "$(cat mod-dir.txt)" = mod-dir-changed ]
 cd "$R"
 
-# Delete-then-recreate an active mod file: whiteout, then a new Overwrite object.
+# Delete-then-recreate an active mod file: whiteout, then update the layer file in place.
 rm "$R/mod-only.txt"
 if cat "$R/mod-only.txt" >/dev/null 2>&1; then exit 1; fi
 echo recreated > "$R/mod-only.txt"
@@ -305,7 +323,7 @@ echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
     );
     assert_eq!(
         fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
-        "mod-only"
+        "recreated\n"
     );
     assert!(!upper.join("real.txt").exists());
     assert!(!upper.join("rename-target.txt").exists());
@@ -323,10 +341,7 @@ echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
         fs::read_to_string(upper.join("over.txt")).unwrap(),
         "second\n"
     );
-    assert_eq!(
-        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
-        "recreated\n"
-    );
+    assert!(!upper.join("mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
     assert_eq!(
         fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
@@ -494,6 +509,565 @@ fn built_layer_writes_modify_winning_source_in_place() {
 }
 
 #[test]
+fn isl_temp_write_rename_updates_active_layer_pak_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("isl-rename");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let pak_rel = "Stalker2/Content/Paks/Medicine.pak";
+    let mod_src = dir.join("mods/medicine/files").join(pak_rel);
+    let old: String = "old-pak-content\n".repeat(256);
+    assert_eq!(old.len(), 4096);
+    write(&mod_src, &old);
+    let layer_pak = layer.join(pak_rel);
+    fs::create_dir_all(layer_pak.parent().unwrap()).unwrap();
+    fs::hard_link(&mod_src, &layer_pak).unwrap();
+    let old_ino = fs::metadata(&mod_src).unwrap().ino();
+    let old_sha = sha256(&mod_src);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "isl_probe",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int write_all(const char *path, const void *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    const char *p = (const char *)data;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int read_all(const char *path, char *buf, size_t cap, ssize_t *out) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, cap);
+    close(fd);
+    if (n < 0) return -1;
+    *out = n;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    enum { NEW_LEN = 8191 };
+    static char newdata[NEW_LEN];
+    static char buf[16384];
+    for (size_t i = 0; i < (size_t)NEW_LEN; i++) newdata[i] = (char)('a' + (int)(i % 26));
+    char pak[4096], tmp[4096], bak[4096];
+    snprintf(pak, sizeof pak, "%s/Stalker2/Content/Paks/Medicine.pak", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", pak);
+    snprintf(bak, sizeof bak, "%s.bak", pak);
+    ssize_t n = 0;
+    if (read_all(pak, buf, sizeof buf, &n) != 0 || n <= 0) return 10;
+    if (write_all(bak, "backup-old-pak", 14) != 0) return 11;
+    if (write_all(tmp, newdata, (size_t)NEW_LEN) != 0) return 12;
+    if (unlink(pak) != 0) return 13;
+    errno = 0;
+    if (open(pak, O_RDONLY) >= 0) return 14;
+    if (errno != ENOENT) return 15;
+    if (rename(tmp, pak) != 0) return 16;
+    if (read_all(pak, buf, sizeof buf, &n) != 0) return 17;
+    if ((size_t)n != (size_t)NEW_LEN || memcmp(buf, newdata, (size_t)NEW_LEN) != 0) return 18;
+    if (read_all(bak, buf, sizeof buf, &n) != 0) return 19;
+    if (n != 14 || memcmp(buf, "backup-old-pak", 14) != 0) return 20;
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let new_bytes: Vec<u8> = (0..8191).map(|i| b'a' + (i % 26) as u8).collect();
+    let expected = dir.join("expected-new-pak");
+    fs::write(&expected, &new_bytes).unwrap();
+    let new_sha = sha256(&expected);
+    assert_ne!(new_sha, old_sha);
+
+    assert_eq!(fs::metadata(&mod_src).unwrap().ino(), old_ino);
+    assert_eq!(fs::metadata(&layer_pak).unwrap().ino(), old_ino);
+    assert_eq!(fs::read(&mod_src).unwrap(), new_bytes);
+    assert_eq!(fs::read(&layer_pak).unwrap(), new_bytes);
+    assert_eq!(fs::metadata(&mod_src).unwrap().len(), 8191);
+    assert_eq!(sha256(&mod_src), new_sha);
+    assert_eq!(sha256(&layer_pak), new_sha);
+
+    assert!(!upper.join(pak_rel).exists(), "pak landed in Overwrite");
+    assert!(
+        !upper
+            .join("Stalker2/Content/Paks/Medicine.pak.tmp")
+            .exists(),
+        "temp file stayed in Overwrite"
+    );
+    assert!(
+        !layer
+            .join("Stalker2/Content/Paks/Medicine.pak.tmp")
+            .exists(),
+        "temp file stayed in layer"
+    );
+    assert!(
+        !upper.join(".s2mm-whiteout").join(pak_rel).exists(),
+        "whiteout marker survived rename recreate"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("Stalker2/Content/Paks/Medicine.pak.bak")).unwrap(),
+        "backup-old-pak"
+    );
+    assert!(!root.join(pak_rel).exists(), "real pak was created");
+    assert!(!root.join("Stalker2").exists(), "real folder was modified");
+}
+
+#[test]
+fn recreate_and_rename_matrix_updates_layer_and_preserves_routing() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("recreate-matrix");
+    let root = dir.join("root");
+    let upper = dir.join("upper");
+    let layer = dir.join("layer");
+    let mods = dir.join("mods/m/files");
+    write(&root.join("base/rename-base.txt"), "base-orig");
+
+    let entries = [
+        ("temp-rename.txt", "old-temp"),
+        ("whiteout-rename.txt", "old-whiteout"),
+        ("layer-src.txt", "layer-source"),
+        ("layer-from.txt", "layer-from-content"),
+        ("layer-to.txt", "layer-dest-old"),
+        ("open-recreate.txt", "old-open-long-content"),
+        ("failed-rplus.txt", "failed-source"),
+        ("delete-only.txt", "delete-source"),
+    ];
+    for (rel, content) in entries {
+        let src = mods.join(rel);
+        write(&src, content);
+        let dst = layer.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+    }
+    let inode = |rel: &str| fs::metadata(mods.join(rel)).unwrap().ino();
+    let before = [
+        inode("temp-rename.txt"),
+        inode("whiteout-rename.txt"),
+        inode("layer-src.txt"),
+        inode("layer-from.txt"),
+        inode("layer-to.txt"),
+        inode("open-recreate.txt"),
+        inode("failed-rplus.txt"),
+        inode("delete-only.txt"),
+    ];
+    let before_root = tree(&root);
+    let before_layer = tree(&layer);
+    shim(&dir);
+
+    let probe = compile_c_probe(
+        &dir,
+        "recreate_matrix_probe",
+        r#"#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "recreate_matrix_probe: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int check_read(const char *path, const char *expected, size_t len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[256];
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n < 0 || (size_t)n != len) return -1;
+    return memcmp(buf, expected, len) == 0 ? 0 : -1;
+}
+
+static int check_enoent(const char *path) {
+    errno = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    return errno == ENOENT ? 1 : 0;
+}
+
+static int dir_contains(const char *dir, const char *name) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, name)) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096], tmp[4096], src[4096], dst[4096];
+
+    snprintf(p, sizeof p, "%s/temp-rename.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (write_all(tmp, "temp-renamed", 12) != 0) return fail("create temp-rename tmp");
+    if (rename(tmp, p) != 0) return fail("rename temp-rename");
+    if (check_read(p, "temp-renamed", 12) != 0) return fail("read temp-rename");
+
+    snprintf(p, sizeof p, "%s/whiteout-rename.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (unlink(p) != 0) return fail("unlink whiteout-rename");
+    if (!check_enoent(p)) return fail("whiteout-rename still visible");
+    if (write_all(tmp, "whiteout-renamed", 16) != 0) return fail("create whiteout-rename tmp");
+    if (rename(tmp, p) != 0) return fail("rename whiteout-rename");
+    if (check_read(p, "whiteout-renamed", 16) != 0) return fail("read whiteout-rename");
+
+    snprintf(p, sizeof p, "%s/base/rename-base.txt", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    if (write_all(tmp, "base-renamed", 12) != 0) return fail("create base tmp");
+    if (rename(tmp, p) != 0) return fail("rename base");
+    if (check_read(p, "base-renamed", 12) != 0) return fail("read base");
+
+    snprintf(src, sizeof src, "%s/layer-src.txt", root);
+    snprintf(dst, sizeof dst, "%s/layer-src.bak", root);
+    if (rename(src, dst) != 0) return fail("rename layer-src to backup");
+    if (check_read(dst, "layer-source", 12) != 0) return fail("read layer-src backup");
+    if (!check_enoent(src)) return fail("layer-src source still visible");
+
+    snprintf(src, sizeof src, "%s/layer-from.txt", root);
+    snprintf(dst, sizeof dst, "%s/layer-to.txt", root);
+    if (rename(src, dst) != 0) return fail("rename layer-from to layer-to");
+    if (check_read(dst, "layer-from-content", 18) != 0) return fail("read layer-to");
+    if (!check_enoent(src)) return fail("layer-from source still visible");
+
+    snprintf(p, sizeof p, "%s/open-recreate.txt", root);
+    if (unlink(p) != 0) return fail("unlink open-recreate");
+    if (!check_enoent(p)) return fail("open-recreate still visible");
+    {
+        int fd = open(p, O_WRONLY | O_CREAT, 0644);
+        if (fd < 0) return fail("open O_CREAT open-recreate");
+        if (write(fd, "short", 5) != 5) {
+            close(fd);
+            return fail("write open-recreate");
+        }
+        if (close(fd) != 0) return fail("close open-recreate");
+    }
+    if (check_read(p, "short", 5) != 0) return fail("read open-recreate");
+
+    snprintf(p, sizeof p, "%s/failed-rplus.txt", root);
+    if (unlink(p) != 0) return fail("unlink failed-rplus");
+    errno = 0;
+    {
+        int fd = open(p, O_RDWR);
+        if (fd >= 0) {
+            close(fd);
+            return fail("rplus unexpectedly opened");
+        }
+        if (errno != ENOENT) return fail("rplus errno not ENOENT");
+    }
+    if (!check_enoent(p)) return fail("failed-rplus not hidden");
+
+    snprintf(p, sizeof p, "%s/delete-only.txt", root);
+    if (unlink(p) != 0) return fail("unlink delete-only");
+    if (!check_enoent(p)) return fail("delete-only still readable");
+    {
+        int seen = dir_contains(root, "delete-only.txt");
+        if (seen < 0) return fail("opendir root");
+        if (seen) return fail("delete-only visible in readdir");
+    }
+    return 0;
+}
+"#,
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", dir.join("vfs.so"))
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let src_inode = |rel: &str| fs::metadata(mods.join(rel)).unwrap().ino();
+    let layer_inode = |rel: &str| fs::metadata(layer.join(rel)).unwrap().ino();
+
+    assert_eq!(tree(&root), before_root, "matrix probe changed root");
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "matrix probe changed layer entries"
+    );
+
+    assert_eq!(
+        fs::read_to_string(mods.join("temp-rename.txt")).unwrap(),
+        "temp-renamed"
+    );
+    assert_eq!(src_inode("temp-rename.txt"), before[0]);
+    assert_eq!(layer_inode("temp-rename.txt"), before[0]);
+    assert_eq!(
+        fs::read_to_string(layer.join("temp-rename.txt")).unwrap(),
+        "temp-renamed"
+    );
+    assert!(!upper.join("temp-rename.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("whiteout-rename.txt")).unwrap(),
+        "whiteout-renamed"
+    );
+    assert_eq!(src_inode("whiteout-rename.txt"), before[1]);
+    assert_eq!(layer_inode("whiteout-rename.txt"), before[1]);
+    assert!(!upper.join("whiteout-rename.txt").exists());
+    assert!(!upper.join(".s2mm-whiteout/whiteout-rename.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(root.join("base/rename-base.txt")).unwrap(),
+        "base-orig"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("base/rename-base.txt")).unwrap(),
+        "base-renamed"
+    );
+    assert!(!upper.join("base/rename-base.txt.tmp").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-src.txt")).unwrap(),
+        "layer-source"
+    );
+    assert_eq!(src_inode("layer-src.txt"), before[2]);
+    assert_eq!(layer_inode("layer-src.txt"), before[2]);
+    assert_eq!(
+        fs::read_to_string(upper.join("layer-src.bak")).unwrap(),
+        "layer-source"
+    );
+    assert!(!layer.join("layer-src.bak").exists());
+    assert!(upper.join(".s2mm-whiteout/layer-src.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-from.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert_eq!(src_inode("layer-from.txt"), before[3]);
+    assert_eq!(
+        fs::read_to_string(mods.join("layer-to.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert_eq!(src_inode("layer-to.txt"), before[4]);
+    assert_eq!(layer_inode("layer-to.txt"), before[4]);
+    assert_eq!(
+        fs::read_to_string(layer.join("layer-to.txt")).unwrap(),
+        "layer-from-content"
+    );
+    assert!(!upper.join("layer-to.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/layer-from.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("open-recreate.txt")).unwrap(),
+        "short"
+    );
+    assert_eq!(src_inode("open-recreate.txt"), before[5]);
+    assert_eq!(layer_inode("open-recreate.txt"), before[5]);
+    assert_eq!(
+        fs::metadata(mods.join("open-recreate.txt")).unwrap().len(),
+        5
+    );
+    assert!(!upper.join("open-recreate.txt").exists());
+    assert!(!upper.join(".s2mm-whiteout/open-recreate.txt").exists());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("failed-rplus.txt")).unwrap(),
+        "failed-source"
+    );
+    assert_eq!(src_inode("failed-rplus.txt"), before[6]);
+    assert_eq!(layer_inode("failed-rplus.txt"), before[6]);
+    assert!(!upper.join("failed-rplus.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/failed-rplus.txt").is_file());
+
+    assert_eq!(
+        fs::read_to_string(mods.join("delete-only.txt")).unwrap(),
+        "delete-source"
+    );
+    assert_eq!(src_inode("delete-only.txt"), before[7]);
+    assert_eq!(layer_inode("delete-only.txt"), before[7]);
+    assert!(!upper.join("delete-only.txt").exists());
+    assert!(upper.join(".s2mm-whiteout/delete-only.txt").is_file());
+}
+
+#[test]
+fn thirty_two_bit_isl_rename_and_truncate_update_layer_source_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = temp("write-32");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let mods = dir.join("mods/m32/files");
+    let pak_rel = "Stalker2/Content/Paks/Medicine32.pak";
+    let pak_src = mods.join(pak_rel);
+    write(&pak_src, &"old-32\n".repeat(1024));
+    let pak_layer = layer.join(pak_rel);
+    fs::create_dir_all(pak_layer.parent().unwrap()).unwrap();
+    fs::hard_link(&pak_src, &pak_layer).unwrap();
+    let trunc_rel = "direct-trunc.txt";
+    let trunc_src = mods.join(trunc_rel);
+    write(&trunc_src, "0123456789abcdef");
+    let trunc_layer = layer.join(trunc_rel);
+    fs::hard_link(&trunc_src, &trunc_layer).unwrap();
+    let pak_ino = fs::metadata(&pak_src).unwrap().ino();
+    let trunc_ino = fs::metadata(&trunc_src).unwrap().ino();
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+
+    let probe = compile_c_probe_arch(
+        &dir,
+        "write_probe32",
+        r#"#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "write_probe32: %s\n", stage);
+    return 1;
+}
+
+static int write_all(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    enum { NEW_LEN = 3333 };
+    char newdata[NEW_LEN];
+    static char buf[8192];
+    for (size_t i = 0; i < (size_t)NEW_LEN; i++) newdata[i] = (char)('A' + (int)(i % 26));
+    char pak[4096], tmp[4096], trunc[4096];
+    snprintf(pak, sizeof pak, "%s/Stalker2/Content/Paks/Medicine32.pak", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", pak);
+    snprintf(trunc, sizeof trunc, "%s/direct-trunc.txt", root);
+    if (write_all(tmp, newdata, (size_t)NEW_LEN) != 0) return fail("write tmp");
+    if (unlink(pak) != 0) return fail("unlink pak");
+    errno = 0;
+    {
+        int pfd = open(pak, O_RDONLY);
+        if (pfd >= 0) {
+            close(pfd);
+            return fail("whiteout did not hide pak");
+        }
+    }
+    if (rename(tmp, pak) != 0) return fail("rename tmp over pak");
+    int fd = open(pak, O_RDONLY);
+    if (fd < 0) return fail("open pak after rename");
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n != (ssize_t)NEW_LEN || memcmp(buf, newdata, (size_t)NEW_LEN) != 0)
+        return fail("pak content");
+    fd = open(trunc, O_WRONLY | O_TRUNC);
+    if (fd < 0) return fail("open trunc");
+    if (write(fd, "small", 5) != 5) {
+        close(fd);
+        return fail("write trunc");
+    }
+    if (close(fd) != 0) return fail("close trunc");
+    fd = open(trunc, O_RDONLY);
+    if (fd < 0) return fail("reopen trunc");
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n != 5 || memcmp(buf, "small", 5) != 0) return fail("trunc content");
+    return 0;
+}
+"#,
+        &["-m32"],
+    );
+    let output = Command::new(&probe)
+        .arg(&root)
+        .env("LD_PRELOAD", &shim32)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let new_bytes: Vec<u8> = (0..3333).map(|i| b'A' + (i % 26) as u8).collect();
+    assert_eq!(fs::read(&pak_src).unwrap(), new_bytes);
+    assert_eq!(fs::read(&pak_layer).unwrap(), new_bytes);
+    assert_eq!(fs::metadata(&pak_src).unwrap().ino(), pak_ino);
+    assert_eq!(fs::metadata(&pak_layer).unwrap().ino(), pak_ino);
+    assert_eq!(fs::metadata(&pak_src).unwrap().len(), 3333);
+    assert!(!upper.join(pak_rel).exists());
+    assert!(!upper
+        .join("Stalker2/Content/Paks/Medicine32.pak.tmp")
+        .exists());
+    assert!(!upper.join(".s2mm-whiteout").join(pak_rel).exists());
+    assert_eq!(fs::read_to_string(&trunc_src).unwrap(), "small");
+    assert_eq!(fs::read_to_string(&trunc_layer).unwrap(), "small");
+    assert_eq!(fs::metadata(&trunc_src).unwrap().ino(), trunc_ino);
+    assert_eq!(fs::metadata(&trunc_layer).unwrap().ino(), trunc_ino);
+    assert!(!upper.join(trunc_rel).exists());
+    assert!(!root.join("Stalker2").exists());
+    assert!(!root.join(trunc_rel).exists());
+}
+
+#[test]
 fn failed_read_write_fopen_and_freopen_keep_whiteout() {
     let dir = temp("rplus");
     let root = dir.join("root");
@@ -617,9 +1191,10 @@ int main(int argc, char **argv) {
     );
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
         "recreated"
     );
+    assert!(!upper.join("mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
 }
 
