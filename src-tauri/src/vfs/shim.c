@@ -15,8 +15,9 @@
 //
 // Environment:
 //   S2MM_VFS_ROOT        absolute path of the real game directory
-//   S2MM_VFS_UPPER       writable Overwrite directory
+//   S2MM_VFS_UPPER       writable Overwrite directory (root-keyed layout)
 //   S2MM_VFS_LAYER       read-only merged mod layer
+//   S2MM_VFS_UPPER_ROOTS '|'-separated virtual-prefix=root-folder mappings
 //   S2MM_VFS_ALIAS       '|'-separated additional path prefixes for ROOT
 //                        (e.g. <prefix>/dosdevices/c:/GOG Games/STALKER2)
 //   S2MM_VFS_LOG         optional debug log file
@@ -164,6 +165,83 @@ static struct wnode *g_whiteouts;
 static struct timespec g_wo_stamp;
 static int g_wo_stamp_valid;
 
+#define S2MM_MAX_UPPER_ROOTS 8
+#define S2MM_UPPER_ROOT_DEFAULT \
+    "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+
+struct upper_root_rule {
+    char virt[PMAX];
+    char phys[128];
+};
+static struct upper_root_rule g_upper_rules[S2MM_MAX_UPPER_ROOTS];
+static int g_upper_rule_count;
+
+static int has_internal_component(const char *rel);
+
+static int valid_phys_folder(const char *name) {
+    size_t n = strlen(name);
+    if (n == 0 || n >= sizeof(g_upper_rules[0].phys)) return 0;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
+    if (strchr(name, '/') || strchr(name, '\\') || strchr(name, ':')) return 0;
+    if (!strncasecmp(name, ".s2mm-", 6)) return 0;
+    return 1;
+}
+
+static int valid_virtual_prefix(const char *virt) {
+    if (!*virt) return 1;
+    if (virt[0] == '/' || strchr(virt, '\\')) return 0;
+    const char *p = virt;
+    while (*p) {
+        const char *q = strchr(p, '/');
+        size_t n = q ? (size_t)(q - p) : strlen(p);
+        if (n == 0) return 0;
+        if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.'))
+            return 0;
+        if (n >= 6 && !strncasecmp(p, ".s2mm-", 6)) return 0;
+        if (!q) break;
+        p = q + 1;
+    }
+    return strlen(virt) < PMAX;
+}
+
+static int parse_upper_roots(const char *value) {
+    g_upper_rule_count = 0;
+    if (!value || !*value) value = S2MM_UPPER_ROOT_DEFAULT;
+    char tmp[PMAX * 2];
+    if (strlen(value) >= sizeof tmp) return 0;
+    snprintf(tmp, sizeof tmp, "%s", value);
+    char *save = NULL;
+    int has_fallback = 0;
+    for (char *part = strtok_r(tmp, "|", &save); part;
+         part = strtok_r(NULL, "|", &save)) {
+        if (!*part) continue;
+        char *eq = strchr(part, '=');
+        if (!eq) return 0;
+        *eq = 0;
+        const char *virt = part;
+        const char *phys = eq + 1;
+        if (!valid_virtual_prefix(virt) || !valid_phys_folder(phys)) return 0;
+        if (!*virt) {
+            if (has_fallback) return 0;
+            has_fallback = 1;
+        }
+        if (g_upper_rule_count >= S2MM_MAX_UPPER_ROOTS) return 0;
+        snprintf(g_upper_rules[g_upper_rule_count].virt, PMAX, "%s", virt);
+        snprintf(g_upper_rules[g_upper_rule_count].phys,
+                 sizeof(g_upper_rules[g_upper_rule_count].phys), "%s", phys);
+        g_upper_rule_count++;
+    }
+    if (g_upper_rule_count == 0) return 0;
+    if (!has_fallback) {
+        if (g_upper_rule_count >= S2MM_MAX_UPPER_ROOTS) return 0;
+        g_upper_rules[g_upper_rule_count].virt[0] = 0;
+        snprintf(g_upper_rules[g_upper_rule_count].phys,
+                 sizeof(g_upper_rules[g_upper_rule_count].phys), "%s", "GameRoot");
+        g_upper_rule_count++;
+    }
+    return 1;
+}
+
 static void load_syms(void) {
 #define LOAD(name, type) *(void **)(&r_##name) = dlsym(RTLD_NEXT, #name)
     LOAD(open, open_fn);
@@ -300,6 +378,10 @@ static void init_once(void) {
     const char *log = getenv("S2MM_VFS_LOG");
     if (log && *log && r_open) g_log_fd = r_open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (!root || !upper || !layer || root[0] != '/' || upper[0] != '/' || layer[0] != '/') {
+        g_enabled = 0;
+        return;
+    }
+    if (!parse_upper_roots(getenv("S2MM_VFS_UPPER_ROOTS"))) {
         g_enabled = 0;
         return;
     }
@@ -483,8 +565,179 @@ static int has_internal_component(const char *rel) {
         const char *s = p;
         while (*p && *p != '/') p++;
         size_t n = (size_t)(p - s);
-        if (n >= 6 && memcmp(s, ".s2mm-", 6) == 0) return 1;
+        if (n >= 6 && !strncasecmp(s, ".s2mm-", 6)) return 1;
         if (*p == '/') p++;
+    }
+    return 0;
+}
+
+// Virtual prefix matching preserves the remaining relative path casing while
+// comparing root components case-insensitively.
+static int upper_vprefix_match(const char *vrel, const char *prefix,
+                               const char **rest) {
+    if (!*prefix) {
+        *rest = vrel;
+        return 1;
+    }
+    const char *v = vrel;
+    const char *p = prefix;
+    while (*p) {
+        const char *pe = strchr(p, '/');
+        size_t plen = pe ? (size_t)(pe - p) : strlen(p);
+        const char *ve = strchr(v, '/');
+        size_t vlen = ve ? (size_t)(ve - v) : strlen(v);
+        if (vlen != plen || strncasecmp(v, p, plen) != 0) return 0;
+        if (!pe) {
+            *rest = ve ? ve + 1 : v + vlen;
+            return 1;
+        }
+        if (!ve) return 0;
+        p = pe + 1;
+        v = ve + 1;
+    }
+    return 0;
+}
+
+// True when vrel is a proper component prefix of prefix; *next points at the
+// first prefix component below vrel.
+static int upper_vrel_ancestor(const char *vrel, const char *prefix,
+                               const char **next) {
+    if (!*prefix) return 0;
+    if (!*vrel) {
+        *next = prefix;
+        return 1;
+    }
+    const char *v = vrel;
+    const char *p = prefix;
+    while (*v) {
+        const char *ve = strchr(v, '/');
+        size_t vlen = ve ? (size_t)(ve - v) : strlen(v);
+        const char *pe = strchr(p, '/');
+        if (!pe) return 0;
+        size_t plen = (size_t)(pe - p);
+        if (vlen != plen || strncasecmp(v, p, vlen) != 0) return 0;
+        if (!ve) {
+            *next = pe + 1;
+            return **next ? 1 : 0;
+        }
+        v = ve + 1;
+        p = pe + 1;
+    }
+    return 0;
+}
+
+static int upper_storage_rel(const char *vrel, char *out, size_t cap) {
+    if (!vrel || has_internal_component(vrel)) return 0;
+    int best = -1;
+    size_t best_len = 0;
+    const char *best_rest = NULL;
+    int fallback = -1;
+    for (int i = 0; i < g_upper_rule_count; i++) {
+        const char *virt = g_upper_rules[i].virt;
+        if (!*virt) {
+            if (fallback < 0) fallback = i;
+            continue;
+        }
+        const char *rest = NULL;
+        if (!upper_vprefix_match(vrel, virt, &rest)) continue;
+        size_t len = strlen(virt);
+        if (best < 0 || len > best_len) {
+            best = i;
+            best_len = len;
+            best_rest = rest;
+        }
+    }
+    int n;
+    if (best >= 0) {
+        const char *phys = g_upper_rules[best].phys;
+        if (best_rest && *best_rest)
+            n = snprintf(out, cap, "%s/%s", phys, best_rest);
+        else
+            n = snprintf(out, cap, "%s", phys);
+    } else if (fallback >= 0) {
+        const char *phys = g_upper_rules[fallback].phys;
+        if (*vrel)
+            n = snprintf(out, cap, "%s/%s", phys, vrel);
+        else
+            n = snprintf(out, cap, "%s", phys);
+    } else {
+        return 0;
+    }
+    return n >= 0 && (size_t)n < cap;
+}
+
+static int upper_full_path(const char *vrel, char *out, size_t cap) {
+    char rel[PMAX];
+    if (!upper_storage_rel(vrel, rel, sizeof rel)) return 0;
+    int n = snprintf(out, cap, "%s/%s", g_upper, rel);
+    return n >= 0 && (size_t)n < cap;
+}
+
+// Reverse a storage path relative to Overwrite back to a virtual game-relative
+// path. Unknown root folders and internal components are rejected.
+static int upper_reverse_rel(const char *storage, char *virt, size_t cap) {
+    if (!storage) return 0;
+    if (!*storage) {
+        if (cap < 1) return 0;
+        virt[0] = 0;
+        return 1;
+    }
+    if (has_internal_component(storage)) return 0;
+    const char *slash = strchr(storage, '/');
+    size_t root_len = slash ? (size_t)(slash - storage) : strlen(storage);
+    const char *rest = slash ? slash + 1 : "";
+    if (slash && !*rest) return 0;
+    const char *p = rest;
+    while (*p) {
+        const char *q = strchr(p, '/');
+        size_t n = q ? (size_t)(q - p) : strlen(p);
+        if (n == 0 || (n == 1 && p[0] == '.') ||
+            (n == 2 && p[0] == '.' && p[1] == '.'))
+            return 0;
+        if (!q) break;
+        p = q + 1;
+    }
+    int found = -1;
+    for (int i = 0; i < g_upper_rule_count; i++) {
+        const char *phys = g_upper_rules[i].phys;
+        if (strlen(phys) == root_len && strncasecmp(storage, phys, root_len) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) return 0;
+    const char *virtp = g_upper_rules[found].virt;
+    int n;
+    if (!*virtp) {
+        n = snprintf(virt, cap, "%s", rest);
+    } else if (*rest) {
+        n = snprintf(virt, cap, "%s/%s", virtp, rest);
+    } else {
+        n = snprintf(virt, cap, "%s", virtp);
+    }
+    if (n < 0 || (size_t)n >= cap) return 0;
+    if (has_internal_component(virt)) return 0;
+    return 1;
+}
+
+// For a virtual directory that is an ancestor of a mapped root (for example
+// Stalker2/Content/Paks with an upper ~mods folder), returns the physical root
+// folder path so the virtual ancestor still exists.
+static int upper_ancestor_dir(const char *vrel, char *out, size_t cap) {
+    for (int i = 0; i < g_upper_rule_count; i++) {
+        const char *virt = g_upper_rules[i].virt;
+        if (!*virt) continue;
+        const char *next = NULL;
+        if (!upper_vrel_ancestor(vrel, virt, &next)) continue;
+        char root_path[PMAX];
+        int n = snprintf(root_path, sizeof root_path, "%s/%s", g_upper,
+                         g_upper_rules[i].phys);
+        if (n < 0 || (size_t)n >= sizeof root_path) continue;
+        struct stat64 st;
+        if (r_stat64 && r_stat64(root_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (out) snprintf(out, cap, "%s", root_path);
+            return 1;
+        }
     }
     return 0;
 }
@@ -608,12 +861,20 @@ static int virtual_rel_with(const char *path, char *norm, const char **rel, int 
     m = match_backing_prefix(norm, g_upper, allow_backing_root, rel);
     if (m == VFS_REJECTED) return VFS_REJECTED;
     if (m == VFS_MATCH) {
+        char vbuf[PMAX];
+        if (!upper_reverse_rel(*rel, vbuf, sizeof vbuf)) return VFS_REJECTED;
+        snprintf(norm, PMAX, "%s", vbuf);
+        *rel = norm;
         vlog("U %s -> %s\n", candidate, *rel);
         return VFS_MATCH;
     }
     m = match_backing_prefix(norm, g_upper_real, allow_backing_root, rel);
     if (m == VFS_REJECTED) return VFS_REJECTED;
     if (m == VFS_MATCH) {
+        char vbuf[PMAX];
+        if (!upper_reverse_rel(*rel, vbuf, sizeof vbuf)) return VFS_REJECTED;
+        snprintf(norm, PMAX, "%s", vbuf);
+        *rel = norm;
         vlog("U %s -> %s\n", candidate, *rel);
         return VFS_MATCH;
     }
@@ -781,12 +1042,18 @@ static int resolve_read(const char *rel, char *out) {
         return -1;
     }
     char up[PMAX], lay[PMAX], base[PMAX];
-    join_path(up, g_upper, rel);
+    if (!upper_full_path(rel, up, sizeof up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     join_path(lay, g_layer, rel);
     join_path(base, g_root, rel);
 
     struct stat64 su, sl, sb;
     int hu = lstat_or_zero(up, &su);
+    if (!hu && upper_ancestor_dir(rel, up, sizeof up)) {
+        hu = lstat_or_zero(up, &su);
+    }
     int hl = lstat_or_zero(lay, &sl);
     int hb = lstat_or_zero(base, &sb);
 
@@ -883,7 +1150,10 @@ static int copy_file(const char *src, const char *dst) {
 
 static int mkdir_one(const char *rel) {
     char path[PMAX], parent[PMAX];
-    join_path(path, g_upper, rel);
+    if (!upper_full_path(rel, path, sizeof path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     snprintf(parent, sizeof parent, "%s", path);
     char *slash = strrchr(parent, '/');
     if (slash && slash != parent) {
@@ -907,7 +1177,10 @@ static int reject_virtual_root(const char *rel) {
 static int resolve_write(const char *rel, char *out, int create) {
     if (reject_virtual_root(rel)) return -1;
     char up[PMAX], lay[PMAX], base[PMAX];
-    join_path(up, g_upper, rel);
+    if (!upper_full_path(rel, up, sizeof up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     join_path(lay, g_layer, rel);
     join_path(base, g_root, rel);
 
@@ -959,13 +1232,30 @@ static int resolve_write(const char *rel, char *out, int create) {
 // corresponding Overwrite or mod-layer path, so a failed open never
 // resurrects a deletion.
 static void clear_resolved_whiteout(const char *resolved) {
-    const char *roots[2] = {g_upper, g_layer};
+    const char *layer_roots[2] = {g_layer, g_layer_real};
     for (int i = 0; i < 2; i++) {
-        size_t n = strlen(roots[i]);
-        if (strncmp(resolved, roots[i], n) != 0 || resolved[n] != '/') continue;
+        size_t n = strlen(layer_roots[i]);
+        if (!layer_roots[i][0] || strncmp(resolved, layer_roots[i], n) != 0 ||
+            resolved[n] != '/')
+            continue;
         const char *rel = resolved + n + 1;
-        if (*rel) drop_whiteout(rel);
-        return;
+        if (*rel) {
+            drop_whiteout(rel);
+            return;
+        }
+    }
+    const char *upper_roots[2] = {g_upper, g_upper_real};
+    for (int i = 0; i < 2; i++) {
+        size_t n = strlen(upper_roots[i]);
+        if (!upper_roots[i][0] || strncmp(resolved, upper_roots[i], n) != 0 ||
+            resolved[n] != '/')
+            continue;
+        const char *storage = resolved + n + 1;
+        char virt[PMAX];
+        if (upper_reverse_rel(storage, virt, sizeof virt) && *virt) {
+            drop_whiteout(virt);
+            return;
+        }
     }
 }
 
@@ -1036,8 +1326,8 @@ static int exists_any(const char *rel) {
     if (whiteouted(rel)) return 0;
     char p[PMAX];
     struct stat64 st;
-    join_path(p, g_upper, rel);
-    if (r_lstat64(p, &st) == 0) return 1;
+    if (upper_full_path(rel, p, sizeof p) && r_lstat64(p, &st) == 0) return 1;
+    if (upper_ancestor_dir(rel, p, sizeof p)) return 1;
     join_path(p, g_layer, rel);
     if (r_lstat64(p, &st) == 0) return 1;
     join_path(p, g_root, rel);
@@ -1152,6 +1442,40 @@ static void names_scan_dir(struct names *ns, const char *path, const char *rel, 
     r_closedir(d);
 }
 
+static void vdir_scan_upper(struct names *ns, const char *vrel) {
+    char p[PMAX];
+    if (upper_full_path(vrel, p, sizeof p))
+        names_scan_dir(ns, p, vrel, 1);
+    // Surface virtual ancestors of mapped root folders even when only the
+    // deeper physical root folder exists in Overwrite.
+    for (int i = 0; i < g_upper_rule_count; i++) {
+        const char *virt = g_upper_rules[i].virt;
+        if (!*virt) continue;
+        const char *next = NULL;
+        if (!upper_vrel_ancestor(vrel, virt, &next)) continue;
+        const char *slash = strchr(next, '/');
+        size_t nlen = slash ? (size_t)(slash - next) : strlen(next);
+        if (nlen == 0 || nlen > NAME_MAX) continue;
+        char root_path[PMAX];
+        int rp = snprintf(root_path, sizeof root_path, "%s/%s", g_upper,
+                          g_upper_rules[i].phys);
+        if (rp < 0 || (size_t)rp >= sizeof root_path) continue;
+        struct stat64 st;
+        if (!r_stat64 || r_stat64(root_path, &st) != 0 ||
+            !S_ISDIR(st.st_mode))
+            continue;
+        char name[NAME_MAX + 1];
+        memcpy(name, next, nlen);
+        name[nlen] = 0;
+        char child[PMAX];
+        int cn = *vrel ? snprintf(child, sizeof child, "%s/%s", vrel, name)
+                       : snprintf(child, sizeof child, "%s", name);
+        if (cn < 0 || (size_t)cn >= sizeof child) continue;
+        if (whiteouted(child)) continue;
+        names_add(ns, name, DT_DIR);
+    }
+}
+
 static void vdir_build(struct vdir *v) {
     struct names ns = {0};
     names_add(&ns, ".", DT_DIR);
@@ -1160,8 +1484,7 @@ static void vdir_build(struct vdir *v) {
     // Highest priority first: upper, layer, real. Type lookups follow the
     // same precedence because names_seen keeps the first occurrence.
     char p[PMAX];
-    join_path(p, g_upper, v->rel);
-    names_scan_dir(&ns, p, v->rel, 1);
+    vdir_scan_upper(&ns, v->rel);
     join_path(p, g_layer, v->rel);
     names_scan_dir(&ns, p, v->rel, 1);
     join_path(p, g_root, v->rel);
@@ -1229,13 +1552,20 @@ static void vdir_child_name64(struct vdir *v, struct dirent64 *de, const char *n
 static ino64_t vdir_entry_ino(const struct vdir *v, const struct ventry *e) {
     if (!strcmp(e->name, ".") || !strcmp(e->name, "..")) return 0;
     struct stat64 st;
-    const char *bases[3] = {g_upper, g_layer, g_root};
-    for (int i = 0; i < 3; i++) {
-        char full[PMAX];
-        join_path(full, bases[i], v->rel);
-        snprintf(full + strlen(full), PMAX - strlen(full), "/%s", e->name);
-        if (r_lstat64(full, &st) == 0) return (ino64_t)st.st_ino;
-    }
+    char child[PMAX];
+    int cn = *v->rel ? snprintf(child, sizeof child, "%s/%s", v->rel, e->name)
+                     : snprintf(child, sizeof child, "%s", e->name);
+    if (cn < 0 || (size_t)cn >= sizeof child) return 0;
+    char full[PMAX];
+    if (upper_full_path(child, full, sizeof full) && r_lstat64(full, &st) == 0)
+        return (ino64_t)st.st_ino;
+    if (upper_ancestor_dir(child, full, sizeof full) &&
+        r_lstat64(full, &st) == 0)
+        return (ino64_t)st.st_ino;
+    join_path(full, g_layer, child);
+    if (r_lstat64(full, &st) == 0) return (ino64_t)st.st_ino;
+    join_path(full, g_root, child);
+    if (r_lstat64(full, &st) == 0) return (ino64_t)st.st_ino;
     return 0;
 }
 
@@ -1715,7 +2045,10 @@ static int mkdir_rel(const char *rel, mode_t mode) {
         return -1;
     }
     char up[PMAX];
-    join_path(up, g_upper, rel);
+    if (!upper_full_path(rel, up, sizeof up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     mkdirs_for(up);
     int rc = r_mkdir(up, mode);
     if (rc == 0) clear_resolved_whiteout(up);
@@ -1772,7 +2105,10 @@ static int same_file(const char *a, const char *b) {
 static int unlink_common(const char *rel, int is_dir) {
     if (reject_virtual_root(rel)) return -1;
     char up[PMAX];
-    join_path(up, g_upper, rel);
+    if (!upper_full_path(rel, up, sizeof up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     struct stat64 st;
     int has_upper = r_lstat64(up, &st) == 0;
     if (has_upper) {
@@ -1846,7 +2182,10 @@ static int rename_internal(const char *src, const char *dst) {
     char up_dst[PMAX];
     if (resolve_write(dst, up_dst, 1) != 0) return -1;
     char up_src[PMAX];
-    join_path(up_src, g_upper, src);
+    if (!upper_full_path(src, up_src, sizeof up_src)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     struct stat64 st;
     if (r_lstat64(up_src, &st) == 0) {
         if (same_file(up_src, up_dst)) return 0;
@@ -1969,11 +2308,17 @@ static int link_rel(const char *a, const char *b) {
     if (resolve_write(a, src_path, 0) != 0) return -1;
     if (!path_under(src_path, g_upper)) {
         char copy[PMAX];
-        join_path(copy, g_upper, a);
+        if (!upper_full_path(a, copy, sizeof copy)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
         if (copy_file(src_path, copy) != 0) return -1;
         snprintf(src_path, sizeof src_path, "%s", copy);
     }
-    join_path(dst_up, g_upper, b);
+    if (!upper_full_path(b, dst_up, sizeof dst_up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     mkdirs_for(dst_up);
     int rc = r_link(src_path, dst_up);
     if (rc == 0) clear_resolved_whiteout(dst_up);
@@ -2032,7 +2377,10 @@ int linkat(int olddir, const char *src, int newdir, const char *dst, int flags) 
 static int symlink_rel(const char *target, const char *rel) {
     if (reject_virtual_root(rel)) return -1;
     char up[PMAX];
-    join_path(up, g_upper, rel);
+    if (!upper_full_path(rel, up, sizeof up)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     mkdirs_for(up);
     int rc = r_symlink(target, up);
     if (rc == 0) clear_resolved_whiteout(up);

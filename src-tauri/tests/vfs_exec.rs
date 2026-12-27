@@ -104,6 +104,41 @@ fn vfs_exec_command_uses_protocol_arg_and_spec_environment() {
 }
 
 #[test]
+fn vfs_exec_sets_default_upper_root_mapping_env() {
+    let root = temp("roots-env");
+    let game = root.join("game");
+    fs::create_dir_all(&game).unwrap();
+    let upper = root.join("overwrite");
+    fs::create_dir_all(&upper).unwrap();
+    let data = root.join("data");
+    let work = make_work(&data, "roots-env").unwrap();
+    let spec = ExecSpec {
+        game: game.to_string_lossy().into_owned(),
+        upper: upper.to_string_lossy().into_owned(),
+        work: work.to_string_lossy().into_owned(),
+        layers: vec![],
+        cwd: game.to_string_lossy().into_owned(),
+        argv: vec![
+            "sh".into(),
+            "-c".into(),
+            "printf '%s|%s' \"$S2MM_VFS_UPPER_ROOTS\" \"$S2MM_CUSTOM\"".into(),
+        ],
+        env: vec![("S2MM_CUSTOM".into(), "kept".into())],
+    };
+    let output = helper(&spec).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot|kept"
+    );
+    assert!(remove_root(&root));
+}
+
+#[test]
 fn vfs_exec_rejects_invalid_specs_without_hanging() {
     let output = Command::new(BIN)
         .arg("vfs-exec")

@@ -156,6 +156,11 @@ fn assert_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, label: &st
         path(&fixture.data.join("overwrite")),
         "{label} VFS upper"
     );
+    assert_eq!(
+        env["S2MM_VFS_UPPER_ROOTS"],
+        "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot",
+        "{label} VFS upper roots"
+    );
     assert!(
         env["S2MM_VFS_ALIAS"]
             .as_str()
@@ -201,6 +206,10 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
+    assert_eq!(
+        env["S2MM_VFS_UPPER_ROOTS"],
+        "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+    );
     assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()));
     assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "log/dump passthrough must not be configured");
     let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
@@ -327,6 +336,7 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")), "{method} VFS layer");
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
+    assert_eq!(env["S2MM_VFS_UPPER_ROOTS"], "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot", "{method} VFS upper roots");
     assert!(env["S2MM_VFS_ALIAS"].as_str().is_some_and(|value| !value.is_empty()), "{method} VFS alias");
     assert!(env.get("S2MM_VFS_PASSTHROUGH").is_none(), "{method} passthrough must not be configured");
     let shared = env["PRESSURE_VESSEL_FILESYSTEMS_RW"].as_str().expect("shared paths");
@@ -624,6 +634,79 @@ fn add_fixture_mod(fixture: &LaunchFixture) {
 }
 
 #[test]
+fn overwrite_cli_migrates_old_layout_and_reports_logical_paths() {
+    let fixture = launch_fixture("gog");
+    let overwrite = fixture.data.join("overwrite");
+    for (rel, bytes) in [
+        ("Stalker2/Content/Paks/~mods/Old.pak", b"pak".as_slice()),
+        ("Stalker2/Binaries/Win64/X.dll", b"dll".as_slice()),
+        ("Custom/Readme.txt", b"readme".as_slice()),
+        (".s2mm-whiteout/Stalker2/Config/engine.ini", b"".as_slice()),
+    ] {
+        let path = overwrite.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let output = run_fixture(&fixture, &["overwrite", "list", "--json"]);
+    assert!(
+        output.status.success(),
+        "overwrite list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        value["files"],
+        serde_json::json!([
+            "Custom/Readme.txt",
+            "Stalker2/Binaries/Win64/X.dll",
+            "Stalker2/Content/Paks/~mods/Old.pak",
+        ])
+    );
+    assert_eq!(
+        std::fs::read(overwrite.join("~mods/Old.pak")).unwrap(),
+        b"pak"
+    );
+    assert_eq!(
+        std::fs::read(overwrite.join("Win64/X.dll")).unwrap(),
+        b"dll"
+    );
+    assert_eq!(
+        std::fs::read(overwrite.join("GameRoot/Custom/Readme.txt")).unwrap(),
+        b"readme"
+    );
+    assert!(overwrite.join(".s2mm-layout").is_file());
+    assert!(!overwrite.join("Stalker2").exists());
+    assert!(!overwrite.join("Custom").exists());
+    assert!(overwrite
+        .join(".s2mm-whiteout/Stalker2/Config/engine.ini")
+        .is_file());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn overwrite_cli_migration_collision_fails_without_changes() {
+    let fixture = launch_fixture("gog");
+    let overwrite = fixture.data.join("overwrite");
+    let old = overwrite.join("Stalker2/Content/Paks/~mods/Old.pak");
+    let existing = overwrite.join("~mods/Old.pak");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    std::fs::write(&old, b"old").unwrap();
+    std::fs::write(&existing, b"existing").unwrap();
+    let output = run_fixture(&fixture, &["overwrite", "list"]);
+    assert!(!output.status.success(), "collision must refuse migration");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("migration refused"),
+        "collision error must be clear: {stderr}"
+    );
+    assert_eq!(std::fs::read(&old).unwrap(), b"old");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"existing");
+    assert!(!overwrite.join(".s2mm-layout").exists());
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
 fn vfs_run_dry_run_prints_command_cwd_and_vfs_env_without_staging() {
     let fixture = launch_fixture("gog");
     let (success, stdout, stderr) = dry_run(
@@ -652,6 +735,10 @@ fn vfs_run_dry_run_prints_command_cwd_and_vfs_env_without_staging() {
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
     assert_eq!(
+        env["S2MM_VFS_UPPER_ROOTS"],
+        "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+    );
+    assert_eq!(
         env["S2MM_VFS_LAYER"],
         path(&fixture.data.join("vfs/layers/merged"))
     );
@@ -677,7 +764,10 @@ fn vfs_run_runs_native_command_through_vfs_without_profile_and_cleans_up() {
         state["settings"]["gameProfile"] = serde_json::Value::Null;
     });
     std::fs::remove_file(&fixture.umu).unwrap();
-    let paks = fixture.data.join("overwrite/Stalker2/Content/Paks");
+    let overwrite = fixture.data.join("overwrite");
+    std::fs::create_dir_all(&overwrite).unwrap();
+    std::fs::write(overwrite.join(".s2mm-layout"), b"v2\n").unwrap();
+    let paks = overwrite.join("GameRoot/Stalker2/Content/Paks");
     std::fs::create_dir_all(&paks).unwrap();
     std::fs::write(paks.join("overlay.txt"), "from overwrite").unwrap();
     add_fixture_mod(&fixture);

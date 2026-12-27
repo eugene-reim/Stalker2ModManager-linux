@@ -2,12 +2,16 @@
 //!
 //! Physical consumers:
 //! - root-layout mod library: `mods/<id>/files/<root>/<rel>`
-//! - Overwrite and VFS upper storage (later task): `<data>/overwrite/<root>/<rel>`
+//! - Overwrite and VFS upper storage: `<data>/overwrite/<root>/<rel>`
 //!
 //! Virtual logical paths stay game-relative (for example
 //! `Stalker2/Content/Paks/~mods/Foo.pak`).
 
-use anyhow::{bail, Result};
+use crate::tr;
+use anyhow::{bail, Context, Result};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// Root folder name -> virtual game-relative prefix. `GameRoot` uses the empty
 /// prefix and therefore matches everything not owned by a longer prefix.
@@ -16,6 +20,22 @@ pub const ROOT_TABLE: [(&str, &str); 3] = [
     ("Win64", "Stalker2/Binaries/Win64"),
     ("GameRoot", ""),
 ];
+
+/// Hidden layout version marker stored at the Overwrite root.
+pub const OVERWRITE_LAYOUT_MARKER: &str = ".s2mm-layout";
+/// Current Overwrite physical layout version.
+pub const OVERWRITE_LAYOUT_VERSION: &str = "v2";
+
+/// Result of [`migrate_overwrite`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverwriteMigration {
+    /// The current layout marker was already present.
+    Current,
+    /// The Overwrite directory was empty or missing; a current marker was written.
+    Initialized,
+    /// Old full-game-relative entries were migrated to root-keyed storage.
+    Migrated { files: usize },
+}
 
 fn validate_relative(path: &str) -> Result<Vec<String>> {
     if path.is_empty() {
@@ -110,13 +130,421 @@ pub fn root_path_to_virtual(root_rel: &str) -> Result<String> {
 }
 
 /// Serializes the mapping for the VFS environment (`virtual_prefix=physical_prefix`).
-#[allow(dead_code)]
 pub fn env_mapping() -> String {
     ROOT_TABLE
         .iter()
         .map(|(root, prefix)| format!("{prefix}={root}"))
         .collect::<Vec<_>>()
         .join("|")
+}
+
+/// Storage path relative to Overwrite for a virtual game-relative path.
+pub fn overwrite_rel(virtual_rel: &str) -> Result<String> {
+    virtual_to_root_path(virtual_rel)
+}
+
+/// Virtual game-relative path for a storage path relative to Overwrite.
+pub fn overwrite_virtual(physical_rel: &str) -> Result<String> {
+    root_path_to_virtual(physical_rel)
+}
+
+/// Absolute storage path under `overwrite` for a virtual game-relative path.
+pub fn overwrite_path(overwrite: &Path, virtual_rel: &str) -> Result<PathBuf> {
+    Ok(overwrite.join(overwrite_rel(virtual_rel)?))
+}
+
+/// Like [`overwrite_rel`] but also resolves an exact virtual root directory
+/// (for example `Stalker2/Content/Paks/~mods`) to its root folder name.
+pub fn virtual_dir_root_path(virtual_rel: &str) -> Result<String> {
+    let parts = validate_relative(virtual_rel)?;
+    for (root, prefix) in ROOT_TABLE {
+        if prefix.is_empty() {
+            continue;
+        }
+        let prefix_parts: Vec<&str> = prefix.split('/').collect();
+        if parts.len() == prefix_parts.len()
+            && parts
+                .iter()
+                .zip(prefix_parts.iter())
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        {
+            return Ok(root.to_string());
+        }
+    }
+    virtual_to_root_path(virtual_rel)
+}
+
+fn strip_prefix_ci(value: &str, prefix: &str) -> Option<String> {
+    let mut rest = value;
+    for part in prefix.split('/') {
+        if rest.len() < part.len()
+            || !rest.as_bytes()[..part.len()].eq_ignore_ascii_case(part.as_bytes())
+        {
+            return None;
+        }
+        let tail = &rest[part.len()..];
+        if part.is_empty() {
+            continue;
+        }
+        if tail.is_empty() {
+            return Some(String::new());
+        }
+        if !tail.starts_with('/') {
+            return None;
+        }
+        rest = &tail[1..];
+    }
+    Some(rest.to_string())
+}
+
+fn old_overwrite_rel(old_rel: &str) -> String {
+    for (root, prefix) in ROOT_TABLE {
+        if prefix.is_empty() {
+            continue;
+        }
+        if let Some(rest) = strip_prefix_ci(old_rel, prefix) {
+            if rest.is_empty() {
+                return root.to_string();
+            }
+            return format!("{root}/{rest}");
+        }
+    }
+    format!("GameRoot/{old_rel}")
+}
+
+fn validate_storage_rel(rel: &str, allow_root_folder: bool) -> Result<()> {
+    if rel.is_empty() {
+        bail!("Path must not be empty");
+    }
+    let normalized = rel.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains('\0') {
+        bail!("Path must be relative: {rel}");
+    }
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if allow_root_folder
+        && parts.len() == 1
+        && ROOT_TABLE
+            .iter()
+            .any(|(root, _)| root.eq_ignore_ascii_case(parts[0]))
+    {
+        return Ok(());
+    }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            bail!("Path contains an invalid component: {rel}");
+        }
+        if part.to_ascii_lowercase().starts_with(".s2mm-") {
+            bail!("Path contains a reserved internal component: {rel}");
+        }
+    }
+    Ok(())
+}
+
+fn is_internal_component(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with(".s2mm-")
+}
+
+fn marker_path(overwrite: &Path) -> PathBuf {
+    overwrite.join(OVERWRITE_LAYOUT_MARKER)
+}
+
+fn write_layout_marker(overwrite: &Path) -> Result<()> {
+    let marker = marker_path(overwrite);
+    fs::write(&marker, format!("{OVERWRITE_LAYOUT_VERSION}\n")).with_context(|| {
+        tr!(
+            "Writing Overwrite layout marker {}",
+            "Запись маркера раскладки Overwrite {}",
+            marker.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn ensure_dir(path: &Path, created: &mut Vec<PathBuf>) -> Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut current = path;
+    while !current.exists() {
+        missing.push(current.to_path_buf());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent;
+    }
+    if current.exists() && !current.is_dir() {
+        bail!(tr!(
+            "Overwrite layout migration collision: {} exists and is not a directory",
+            "Конфликт миграции раскладки Overwrite: {} существует и не является папкой",
+            current.display()
+        ));
+    }
+    for dir in missing.into_iter().rev() {
+        fs::create_dir(&dir).with_context(|| {
+            tr!(
+                "Creating Overwrite directory {}",
+                "Создание папки Overwrite {}",
+                dir.display()
+            )
+        })?;
+        created.push(dir);
+    }
+    Ok(())
+}
+
+struct PlannedMove {
+    source: PathBuf,
+    target: PathBuf,
+    source_rel: String,
+    target_rel: String,
+}
+
+/// Migrates a pre-v2 Overwrite directory (full game-relative paths) to the
+/// root-keyed layout. The operation is all-or-nothing on detected collisions;
+/// a current `.s2mm-layout` marker makes it a no-op.
+pub fn migrate_overwrite(overwrite: &Path) -> Result<OverwriteMigration> {
+    let marker = marker_path(overwrite);
+    if overwrite.exists() {
+        if marker.exists() {
+            let raw = fs::read_to_string(&marker).with_context(|| {
+                tr!(
+                    "Reading Overwrite layout marker {}",
+                    "Чтение маркера раскладки Overwrite {}",
+                    marker.display()
+                )
+            })?;
+            let version = raw.trim();
+            if version == OVERWRITE_LAYOUT_VERSION || version == "2" {
+                return Ok(OverwriteMigration::Current);
+            }
+            bail!(tr!(
+                "Unsupported Overwrite layout version “{}” in {}",
+                "Неподдерживаемая версия раскладки Overwrite «{}» в {}",
+                if version.is_empty() {
+                    "<empty>"
+                } else {
+                    version
+                },
+                marker.display()
+            ));
+        }
+    } else {
+        fs::create_dir_all(overwrite).with_context(|| {
+            tr!(
+                "Creating Overwrite folder {}",
+                "Создание папки Overwrite {}",
+                overwrite.display()
+            )
+        })?;
+    }
+
+    let mut entries = Vec::new();
+    let mut dirs = Vec::new();
+    let mut has_file = BTreeSet::new();
+    for item in walkdir::WalkDir::new(overwrite)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !is_internal_component(&entry.file_name().to_string_lossy())
+        })
+    {
+        let entry = item.with_context(|| {
+            tr!(
+                "Scanning Overwrite {}",
+                "Сканирование Overwrite {}",
+                overwrite.display()
+            )
+        })?;
+        if entry.depth() == 0 {
+            continue;
+        }
+        let rel = crate::util::rel_path(overwrite, entry.path()).replace('\\', "/");
+        if entry.file_type().is_dir() {
+            dirs.push((rel, entry.path().to_path_buf()));
+        } else {
+            has_file.insert(rel.clone());
+            entries.push((rel, entry.path().to_path_buf()));
+        }
+    }
+    let mut dirs_with_files = BTreeSet::new();
+    for file in &has_file {
+        let mut current = file.as_str();
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            dirs_with_files.insert(parent.to_string());
+            current = parent;
+        }
+    }
+
+    let mut planned = Vec::new();
+    let mut planned_dirs = Vec::new();
+    let mut targets = BTreeSet::new();
+    for (old_rel, source) in &entries {
+        let target_rel = old_overwrite_rel(old_rel);
+        validate_storage_rel(&target_rel, false).with_context(|| {
+            tr!(
+                "Cannot migrate Overwrite path {}: unsupported storage path {}",
+                "Не удалось перенести путь Overwrite {}: неподдерживаемый путь хранения {}",
+                old_rel,
+                target_rel
+            )
+        })?;
+        if !targets.insert(target_rel.to_ascii_lowercase()) {
+            bail!(tr!(
+                "Overwrite layout migration collision: {} and another entry both map to {}",
+                "Конфликт миграции раскладки Overwrite: {} и другая запись указывают на {}",
+                old_rel,
+                target_rel
+            ));
+        }
+        planned.push(PlannedMove {
+            source: source.clone(),
+            target: overwrite.join(&target_rel),
+            source_rel: old_rel.clone(),
+            target_rel,
+        });
+    }
+    for (old_rel, _) in &dirs {
+        if dirs_with_files.contains(old_rel) {
+            continue;
+        }
+        let target_rel = old_overwrite_rel(old_rel);
+        validate_storage_rel(&target_rel, true).with_context(|| {
+            tr!(
+                "Cannot migrate Overwrite directory {}: unsupported storage path {}",
+                "Не удалось перенести папку Overwrite {}: неподдерживаемый путь хранения {}",
+                old_rel,
+                target_rel
+            )
+        })?;
+        if targets.insert(target_rel.to_ascii_lowercase()) {
+            planned_dirs.push((old_rel.clone(), overwrite.join(&target_rel), target_rel));
+        }
+    }
+
+    // Preflight every target and ancestor before moving anything.
+    for plan in &planned {
+        if fs::symlink_metadata(&plan.target).is_ok() {
+            bail!(
+                tr!(
+                    "Overwrite layout migration refused: target {} already exists for {}. No files were changed.",
+                    "Миграция раскладки Overwrite отклонена: целевой путь {} уже существует для {}. Файлы не изменены.",
+                    plan.target_rel,
+                    plan.source_rel
+                )
+            );
+        }
+        check_target_ancestors(overwrite, &plan.target_rel, &plan.source_rel)?;
+    }
+    for (old_rel, target, target_rel) in &planned_dirs {
+        match fs::symlink_metadata(target) {
+            Ok(meta) => {
+                let non_empty = meta.is_dir()
+                    && fs::read_dir(target)
+                        .map(|mut entries| entries.next().is_some())
+                        .unwrap_or(true);
+                if !meta.is_dir() || non_empty {
+                    bail!(
+                        tr!(
+                            "Overwrite layout migration refused: non-empty target {} already exists for directory {}. No files were changed.",
+                            "Миграция раскладки Overwrite отклонена: непустой целевой путь {} уже существует для папки {}. Файлы не изменены.",
+                            target_rel,
+                            old_rel
+                        )
+                    );
+                }
+            }
+            Err(_) => check_target_ancestors(overwrite, target_rel, old_rel)?,
+        }
+    }
+
+    if planned.is_empty() && planned_dirs.is_empty() {
+        write_layout_marker(overwrite)?;
+        return Ok(OverwriteMigration::Initialized);
+    }
+
+    let mut created = Vec::new();
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let applied = (|| -> Result<()> {
+        for (_, target, target_rel) in &planned_dirs {
+            let _ = target_rel;
+            ensure_dir(target, &mut created)?;
+        }
+        for plan in &planned {
+            if let Some(parent) = plan.target.parent() {
+                ensure_dir(parent, &mut created)?;
+            }
+            fs::rename(&plan.source, &plan.target).with_context(|| {
+                tr!(
+                    "Moving Overwrite file {} to {}",
+                    "Перемещение файла Overwrite {} в {}",
+                    plan.source_rel,
+                    plan.target_rel
+                )
+            })?;
+            moved.push((plan.source.clone(), plan.target.clone()));
+        }
+        write_layout_marker(overwrite)
+    })();
+
+    if let Err(error) = applied {
+        let mut rollback_errors = Vec::new();
+        for (source, target) in moved.into_iter().rev() {
+            if let Err(rollback) = fs::rename(&target, &source) {
+                rollback_errors.push(format!(
+                    "{} -> {}: {rollback}",
+                    target.display(),
+                    source.display()
+                ));
+            }
+        }
+        for dir in created.into_iter().rev() {
+            let _ = fs::remove_dir(&dir);
+        }
+        if rollback_errors.is_empty() {
+            return Err(error);
+        }
+        return Err(error.context(tr!(
+            "Rolling back Overwrite migration failed: {}",
+            "Откат миграции Overwrite не удался: {}",
+            rollback_errors.join("; ")
+        )));
+    }
+
+    let mut old_dirs: Vec<PathBuf> = dirs
+        .iter()
+        .map(|(_, path)| path.clone())
+        .filter(|path| path != overwrite)
+        .collect();
+    old_dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in old_dirs {
+        let _ = fs::remove_dir(&dir);
+    }
+    Ok(OverwriteMigration::Migrated {
+        files: planned.len(),
+    })
+}
+
+fn check_target_ancestors(overwrite: &Path, target_rel: &str, source_rel: &str) -> Result<()> {
+    let mut current = overwrite.to_path_buf();
+    let parts: Vec<&str> = target_rel.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if !meta.is_dir() => {
+                bail!(
+                    tr!(
+                        "Overwrite layout migration refused: {} for {} is not a directory. No files were changed.",
+                        "Миграция раскладки Overwrite отклонена: {} для {} не является папкой. Файлы не изменены.",
+                        current.display(),
+                        source_rel
+                    )
+                );
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,4 +676,207 @@ mod tests {
             "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
         );
     }
+
+    fn temp_overwrite(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "s2mm-roots-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn write_file(path: &std::path::Path, content: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn overwrite_storage_helpers_use_the_root_layout() {
+        for (virtual_path, storage) in [
+            ("Stalker2/Content/Paks/~mods/Foo.pak", "~mods/Foo.pak"),
+            (
+                "Stalker2/Binaries/Win64/ue4ss/Mods/X/main.lua",
+                "Win64/ue4ss/Mods/X/main.lua",
+            ),
+            (
+                "Stalker2/Content/GameLite/GameData.cfg",
+                "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+            ),
+            ("Custom/Readme.txt", "GameRoot/Custom/Readme.txt"),
+        ] {
+            assert_eq!(overwrite_rel(virtual_path).unwrap(), storage);
+            assert_eq!(overwrite_virtual(storage).unwrap(), virtual_path);
+        }
+        assert_eq!(
+            virtual_dir_root_path("Stalker2/Content/Paks/~mods").unwrap(),
+            "~mods"
+        );
+        assert_eq!(
+            virtual_dir_root_path("Stalker2/Binaries/Win64").unwrap(),
+            "Win64"
+        );
+        assert_eq!(
+            virtual_dir_root_path("Stalker2/Content/Paks").unwrap(),
+            "GameRoot/Stalker2/Content/Paks"
+        );
+        assert!(overwrite_rel("../escape").is_err());
+        assert!(overwrite_virtual("Unknown/Foo.pak").is_err());
+    }
+
+    #[test]
+    fn migrates_clean_old_overwrite_fixture_once() {
+        let root = temp_overwrite("migrate");
+        let files = [
+            ("Stalker2/Content/Paks/~mods/Foo.pak", b"pak".as_slice()),
+            (
+                "Stalker2/Binaries/Win64/ue4ss/Mods/X/main.lua",
+                b"lua".as_slice(),
+            ),
+            ("Stalker2/Content/GameLite/GameData.cfg", b"cfg".as_slice()),
+            ("Custom/Readme.txt", b"readme".as_slice()),
+        ];
+        for (rel, bytes) in files {
+            write_file(&root.join(rel), bytes);
+        }
+        write_file(&root.join(".s2mm-whiteout/Stalker2/Config/engine.ini"), b"");
+        write_file(&root.join(".s2mm-reserved/state.txt"), b"meta");
+        std::fs::create_dir_all(root.join("Stalker2/Empty")).unwrap();
+
+        assert_eq!(
+            migrate_overwrite(&root).unwrap(),
+            OverwriteMigration::Migrated { files: 4 }
+        );
+        for (storage, bytes) in [
+            ("~mods/Foo.pak", b"pak".as_slice()),
+            ("Win64/ue4ss/Mods/X/main.lua", b"lua".as_slice()),
+            (
+                "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+                b"cfg".as_slice(),
+            ),
+            ("GameRoot/Custom/Readme.txt", b"readme".as_slice()),
+        ] {
+            assert_eq!(
+                std::fs::read(root.join(storage)).unwrap(),
+                bytes,
+                "migrated {storage}"
+            );
+        }
+        assert!(root.join("GameRoot/Stalker2/Empty").is_dir());
+        for old in [
+            "Stalker2/Content/Paks/~mods/Foo.pak",
+            "Stalker2/Binaries/Win64/ue4ss/Mods/X/main.lua",
+            "Stalker2/Content/GameLite/GameData.cfg",
+            "Custom/Readme.txt",
+        ] {
+            assert!(!root.join(old).exists(), "old path removed: {old}");
+        }
+        assert!(root
+            .join(".s2mm-whiteout/Stalker2/Config/engine.ini")
+            .is_file());
+        assert_eq!(
+            std::fs::read(root.join(".s2mm-reserved/state.txt")).unwrap(),
+            b"meta"
+        );
+        let marker = root.join(OVERWRITE_LAYOUT_MARKER);
+        assert!(marker.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap().trim(),
+            OVERWRITE_LAYOUT_VERSION
+        );
+
+        assert_eq!(
+            migrate_overwrite(&root).unwrap(),
+            OverwriteMigration::Current
+        );
+        assert!(root.join("~mods/Foo.pak").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn initializes_empty_or_missing_overwrite_with_layout_marker() {
+        let root = temp_overwrite("empty");
+        assert_eq!(
+            migrate_overwrite(&root).unwrap(),
+            OverwriteMigration::Initialized
+        );
+        assert!(root.join(OVERWRITE_LAYOUT_MARKER).is_file());
+        assert_eq!(
+            migrate_overwrite(&root).unwrap(),
+            OverwriteMigration::Current
+        );
+
+        let existing = temp_overwrite("existing-empty");
+        std::fs::create_dir_all(&existing).unwrap();
+        assert_eq!(
+            migrate_overwrite(&existing).unwrap(),
+            OverwriteMigration::Initialized
+        );
+        assert!(existing.join(OVERWRITE_LAYOUT_MARKER).is_file());
+        assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&existing).unwrap();
+    }
+
+    #[test]
+    fn migration_collision_refuses_without_losing_data() {
+        let root = temp_overwrite("collision");
+        let old = root.join("Stalker2/Content/Paks/~mods/Foo.pak");
+        let old_other = root.join("Stalker2/Config/engine.ini");
+        write_file(&old, b"old");
+        write_file(&old_other, b"engine");
+        write_file(&root.join("~mods/Foo.pak"), b"existing");
+
+        let error = migrate_overwrite(&root).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Foo.pak"),
+            "collision error names the path: {error:#}"
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        assert_eq!(std::fs::read(&old_other).unwrap(), b"engine");
+        assert_eq!(
+            std::fs::read(root.join("~mods/Foo.pak")).unwrap(),
+            b"existing"
+        );
+        assert!(!root.join("GameRoot/Stalker2/Config/engine.ini").exists());
+        assert!(!root.join(OVERWRITE_LAYOUT_MARKER).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn migration_rejects_unsupported_marker_version_without_changes() {
+        let root = temp_overwrite("version");
+        let old = root.join("Stalker2/Config/engine.ini");
+        write_file(&old, b"engine");
+        write_file(&root.join(OVERWRITE_LAYOUT_MARKER), b"v99\n");
+
+        let error = migrate_overwrite(&root).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("v99") || format!("{error:#}").contains("version"),
+            "unsupported version error: {error:#}"
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"engine");
+        assert!(!root.join("GameRoot").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn migration_refuses_non_empty_directory_target_without_changes() {
+        let root = temp_overwrite("dir-collision");
+        std::fs::create_dir_all(root.join("Stalker2/Empty")).unwrap();
+        write_file(&root.join("GameRoot/Stalker2/Empty/keep.txt"), b"keep");
+
+        let error = migrate_overwrite(&root).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("migration refused"),
+            "directory collision error: {error:#}"
+        );
+        assert!(root.join("Stalker2/Empty").is_dir());
+        assert_eq!(
+            std::fs::read(root.join("GameRoot/Stalker2/Empty/keep.txt")).unwrap(),
+            b"keep"
+        );
+        assert!(!root.join(OVERWRITE_LAYOUT_MARKER).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 }

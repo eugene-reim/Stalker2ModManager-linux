@@ -270,17 +270,11 @@ fn overwrite_create_mod_preserves_root_layout_files() {
     let data = tmp.join("data");
     let overwrite = data.join("overwrite");
     let fixtures: [(&str, &[u8]); 4] = [
+        ("~mods/Wrapper Folder/Weird Name_P.pak", b"pak"),
+        ("Win64/ue4ss/Mods/Lua Mod/Scripts/main.lua", b"lua"),
+        ("Win64/Nonstandard Name.dll", b"dll"),
         (
-            "Stalker2/Content/Paks/~mods/Wrapper Folder/Weird Name_P.pak",
-            b"pak",
-        ),
-        (
-            "Stalker2/Binaries/Win64/ue4ss/Mods/Lua Mod/Scripts/main.lua",
-            b"lua",
-        ),
-        ("Stalker2/Binaries/Win64/Nonstandard Name.dll", b"dll"),
-        (
-            "Stalker2/Content/GameLite/GameData/Weird Config.cfg",
+            "GameRoot/Stalker2/Content/GameLite/GameData/Weird Config.cfg",
             b"cfg",
         ),
     ];
@@ -289,6 +283,10 @@ fn overwrite_create_mod_preserves_root_layout_files() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
     }
+    std::fs::write(overwrite.join(".s2mm-layout"), b"v2\n").unwrap();
+    let whiteout = overwrite.join(".s2mm-whiteout/Stalker2/Content/GameLite/GameData.cfg");
+    std::fs::create_dir_all(whiteout.parent().unwrap()).unwrap();
+    std::fs::write(&whiteout, b"").unwrap();
 
     let mut core = core_for(&data, &game_root);
     let id = crate::overwrite_create_mod_impl(&mut core, "From Overwrite").unwrap();
@@ -332,6 +330,16 @@ fn overwrite_create_mod_preserves_root_layout_files() {
         core.overwrite_files().is_empty(),
         "Overwrite must be cleared"
     );
+    assert!(
+        overwrite.join(".s2mm-layout").is_file(),
+        "Overwrite layout marker must survive clearing"
+    );
+    assert!(
+        !overwrite.join("~mods").exists()
+            && !overwrite.join("Win64").exists()
+            && !overwrite.join("GameRoot").exists(),
+        "root data folders must be cleared after create-mod"
+    );
 
     let g = game::inspect(&game_root, &core.db.settings);
     let plan = plan::build_with_overwrite(&core.db, &g, &data.join("mods"), Some(&overwrite));
@@ -364,8 +372,8 @@ fn overwrite_create_mod_invalid_path_leaves_overwrite_intact() {
     std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
     let data = tmp.join("data");
     let overwrite = data.join("overwrite");
-    let valid = overwrite.join("Stalker2/Content/Paks/~mods/Valid.pak");
-    let invalid = overwrite.join("Stalker2/Binaries/Win64/bad:name.dll");
+    let valid = overwrite.join("~mods/Valid.pak");
+    let invalid = overwrite.join("Win64/bad:name.dll");
     for (path, bytes) in [(&valid, b"valid".as_slice()), (&invalid, b"bad".as_slice())] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
@@ -473,12 +481,12 @@ fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
 
     let overwrite = data.join("overwrite");
     for (rel, bytes) in [
-        ("Stalker2/Content/Paks/~mods/Foo.pak", b"new".as_slice()),
+        ("~mods/Foo.pak", b"new".as_slice()),
+        ("Win64/ue4ss/Mods/Lua/Scripts/main.lua", b"newlua"),
         (
-            "Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Scripts/main.lua",
-            b"newlua",
+            "GameRoot/Stalker2/Content/GameLite/Settings.cfg",
+            b"newcfg",
         ),
-        ("Stalker2/Content/GameLite/Settings.cfg", b"newcfg"),
     ] {
         let path = overwrite.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -503,8 +511,8 @@ fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
     assert!(core.db.find_mod("rooted").unwrap().updated_at > 0);
 
     // --path matches the displayed logical game-relative path.
-    let foo = overwrite.join("Stalker2/Content/Paks/~mods/Foo.pak");
-    let lua = overwrite.join("Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Scripts/main.lua");
+    let foo = overwrite.join("~mods/Foo.pak");
+    let lua = overwrite.join("Win64/ue4ss/Mods/Lua/Scripts/main.lua");
     std::fs::create_dir_all(foo.parent().unwrap()).unwrap();
     std::fs::create_dir_all(lua.parent().unwrap()).unwrap();
     std::fs::write(&foo, b"new2").unwrap();
@@ -561,7 +569,7 @@ fn overwrite_sync_into_logical_layout_mod_keeps_classifier_path() {
         enabled: true,
     });
 
-    let overwrite_file = data.join("overwrite/Stalker2/Content/Paks/~mods/a.pak");
+    let overwrite_file = data.join("overwrite/~mods/a.pak");
     std::fs::create_dir_all(overwrite_file.parent().unwrap()).unwrap();
     std::fs::write(&overwrite_file, b"new").unwrap();
     assert_eq!(
@@ -576,6 +584,99 @@ fn overwrite_sync_into_logical_layout_mod_keeps_classifier_path() {
     assert_eq!(std::fs::read(files.join("a.pak")).unwrap(), b"new");
     assert!(!files.join("~mods").exists());
     assert!(core.overwrite_files().is_empty());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn overwrite_files_and_clear_use_root_layout_and_keep_internal_metadata() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-list-clear-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    let data = tmp.join("data");
+    let overwrite = data.join("overwrite");
+    for (rel, bytes) in [
+        ("~mods/Foo.pak", b"pak".as_slice()),
+        ("Win64/ue4ss/Mods/X/main.lua", b"lua".as_slice()),
+        ("GameRoot/Stalker2/Config/engine.ini", b"cfg".as_slice()),
+        ("UnknownRoot/stray.txt", b"stray".as_slice()),
+        (".s2mm-layout", b"v2\n".as_slice()),
+        (".s2mm-whiteout/Stalker2/Config/engine.ini", b"".as_slice()),
+        (".s2mm-state", b"keep".as_slice()),
+    ] {
+        let path = overwrite.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let core = core_for(&data, &game_root);
+    assert_eq!(
+        core.overwrite_files(),
+        vec![
+            "Stalker2/Binaries/Win64/ue4ss/Mods/X/main.lua".to_string(),
+            "Stalker2/Config/engine.ini".to_string(),
+            "Stalker2/Content/Paks/~mods/Foo.pak".to_string(),
+        ]
+    );
+    core.clear_overwrite().unwrap();
+    assert!(overwrite.join(".s2mm-layout").is_file());
+    assert!(overwrite.join(".s2mm-state").is_file());
+    assert!(!overwrite.join(".s2mm-whiteout").exists());
+    assert!(!overwrite.join("~mods").exists());
+    assert!(!overwrite.join("Win64").exists());
+    assert!(!overwrite.join("GameRoot").exists());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn overwrite_import_accepts_logical_paths_and_writes_root_storage() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-import-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    let data = tmp.join("data");
+    let mut core = core_for(&data, &game_root);
+    core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+    let overwrite = data.join("overwrite");
+    for (virtual_rel, bytes) in [
+        ("Stalker2/Content/Paks/~mods/Foo.pak", b"pak".as_slice()),
+        ("Stalker2/Binaries/Win64/X.dll", b"dll".as_slice()),
+        ("Stalker2/Config/engine.ini", b"cfg".as_slice()),
+    ] {
+        let src = game_root.join(virtual_rel);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, bytes).unwrap();
+    }
+    assert_eq!(
+        crate::overwrite_import_impl(
+            &mut core,
+            &[
+                "Stalker2/Content/Paks/~mods/Foo.pak".into(),
+                "Stalker2/Binaries/Win64/X.dll".into(),
+                "Stalker2/Config/engine.ini".into(),
+            ]
+        )
+        .unwrap(),
+        3
+    );
+    for (storage, bytes) in [
+        ("~mods/Foo.pak", b"pak".as_slice()),
+        ("Win64/X.dll", b"dll".as_slice()),
+        ("GameRoot/Stalker2/Config/engine.ini", b"cfg".as_slice()),
+    ] {
+        assert_eq!(std::fs::read(overwrite.join(storage)).unwrap(), bytes);
+    }
+    assert_eq!(
+        core.overwrite_files(),
+        vec![
+            "Stalker2/Binaries/Win64/X.dll".to_string(),
+            "Stalker2/Config/engine.ini".to_string(),
+            "Stalker2/Content/Paks/~mods/Foo.pak".to_string(),
+        ]
+    );
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 

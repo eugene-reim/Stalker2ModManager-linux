@@ -29,7 +29,8 @@ pub struct ExecSpec {
     pub layers: Vec<String>,
     pub cwd: String,
     pub argv: Vec<String>,
-    /// Variables set in the child before `exec` (direct launches).
+    /// Variables set in the child before `exec` (direct launches). The child
+    /// always defaults `S2MM_VFS_UPPER_ROOTS` to the shared root mapping.
     #[serde(default)]
     pub env: Vec<(String, String)>,
 }

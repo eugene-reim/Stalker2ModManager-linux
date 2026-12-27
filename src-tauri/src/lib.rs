@@ -18,7 +18,7 @@ pub mod vfs;
 mod pak;
 mod persistence;
 mod plan;
-mod roots;
+pub mod roots;
 // Per-run staging state for VFS launches.
 pub mod staging;
 #[doc(hidden)]
@@ -170,9 +170,33 @@ impl Core {
             .into_iter()
             .flatten()
             .filter(|e| e.file_type().is_file())
-            .map(|e| crate::util::rel_path(&root, e.path()))
-            // VFS bookkeeping is not user-visible Overwrite content.
-            .filter(|rel| !rel.split('/').any(|part| part.starts_with(".s2mm-")))
+            .filter_map(|e| {
+                let rel = crate::util::rel_path(&root, e.path()).replace('\\', "/");
+                // VFS bookkeeping is not user-visible Overwrite content.
+                if rel
+                    .split('/')
+                    .any(|part| part.to_ascii_lowercase().starts_with(".s2mm-"))
+                {
+                    return None;
+                }
+                if let Ok(logical) = crate::roots::root_path_to_virtual(&rel) {
+                    return Some(logical);
+                }
+                // Keep recognized root entries visible even when a deeper
+                // component is invalid, so create-mod/sync can report it.
+                let (root, rest) = rel.split_once('/').unwrap_or((rel.as_str(), ""));
+                crate::roots::ROOT_TABLE.iter().find_map(|(name, prefix)| {
+                    if !name.eq_ignore_ascii_case(root) {
+                        return None;
+                    }
+                    Some(match (prefix.is_empty(), rest.is_empty()) {
+                        (true, true) => String::new(),
+                        (true, false) => rest.to_string(),
+                        (false, true) => (*prefix).to_string(),
+                        (false, false) => format!("{prefix}/{rest}"),
+                    })
+                })
+            })
             .collect();
         out.sort();
         out
@@ -186,6 +210,10 @@ impl Core {
         for entry in std::fs::read_dir(&root)? {
             let entry = entry?;
             let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with(".s2mm-") && name != ".s2mm-whiteout" {
+                continue;
+            }
             if path.is_dir() {
                 std::fs::remove_dir_all(&path)?;
             } else {
@@ -1948,11 +1976,13 @@ fn overwrite_import_impl(c: &mut Core, paths: &[String]) -> Result<usize> {
         if rel.is_empty() {
             continue;
         }
+        let dst = roots::overwrite_path(&root, &rel).with_context(|| {
+            tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", rel)
+        })?;
         let src = g.abs(&rel);
         if !src.is_file() {
             continue;
         }
-        let dst = root.join(&rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1988,19 +2018,20 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
                 continue;
             }
         }
-        let src = c.overwrite_dir().join(&rel);
+        let storage_rel = roots::overwrite_rel(&logical).with_context(|| {
+            tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", logical)
+        })?;
+        let src = c.overwrite_dir().join(&storage_rel);
         if !src.is_file() {
             continue;
         }
         let target_rel = if root_layout {
-            roots::virtual_to_root_path(&logical).with_context(|| {
-                tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", logical)
-            })?
+            storage_rel
         } else {
             by_name
-                .get(&target_basename(&rel))
+                .get(&target_basename(&logical))
                 .cloned()
-                .unwrap_or_else(|| overwrite_mod_logical(&rel))
+                .unwrap_or_else(|| overwrite_mod_logical(&logical))
         };
         let dst = plan::mod_files_dir(&library, mod_id).join(&target_rel);
         if let Some(parent) = dst.parent() {
@@ -2054,13 +2085,13 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     }
     let overwrite_root = c.overwrite_dir();
     let mut transfers: Vec<(String, String)> = Vec::new();
-    for rel in c.overwrite_files() {
-        let virtual_rel = overwrite_relative(&rel);
-        let root_rel = roots::virtual_to_root_path(&virtual_rel).with_context(|| {
+    for logical in c.overwrite_files() {
+        let virtual_rel = overwrite_relative(&logical);
+        let root_rel = roots::overwrite_rel(&virtual_rel).with_context(|| {
             tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", virtual_rel)
         })?;
-        if overwrite_root.join(&rel).is_file() {
-            transfers.push((rel, root_rel));
+        if overwrite_root.join(&root_rel).is_file() {
+            transfers.push((root_rel.clone(), root_rel));
         }
     }
     if transfers.is_empty() {
@@ -3288,6 +3319,7 @@ fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<l
         core.paths.overwrite.to_string_lossy().into_owned(),
     );
     env.insert("S2MM_VFS_LAYER".into(), layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_UPPER_ROOTS".into(), roots::env_mapping());
     env.insert("S2MM_VFS_ALIAS".into(), aliases);
     Ok(launcher::LaunchSpec { argv, cwd, env, removed_env: Vec::new() })
 }
@@ -3675,6 +3707,11 @@ pub fn run_cli() -> Result<()> {
         || (matches!((command, subcommand), ("vfs", Some("launch"))) && args.iter().any(|arg| arg == "--dry-run"))
         || vfs_run.as_ref().is_some_and(|(dry_run, _)| *dry_run);
     let mut core = load_headless_core(launch_dry_run)?;
+    if !launch_dry_run {
+        let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
+        let _operation = staging.lock_operation()?;
+        roots::migrate_overwrite(&core.paths.overwrite)?;
+    }
     match command {
         "state" => {
             let profile = core.db.profile().clone();
@@ -4087,18 +4124,24 @@ pub fn run() {
             // A leftover VFS run or stale lock is recovered before the UI offers
             // another launch.
             let staging = staging::state::Staging::new(&paths.data, &paths.overwrite);
-            let recovery = (|| -> Result<()> {
-                let _operation = staging.lock_operation()?;
-                staging.recover_pending_locked()?;
-                Ok(())
-            })();
-            if let Err(e) = recovery {
+            let (recovery_error, migration_result) = match staging.lock_operation() {
+                Ok(_operation) => {
+                    let recovery_error = staging.recover_pending_locked().err();
+                    (
+                        recovery_error,
+                        roots::migrate_overwrite(&paths.overwrite),
+                    )
+                }
+                Err(e) => (None, Err(e)),
+            };
+            if let Some(e) = recovery_error {
                 recovery_warnings.push(tr!(
                     "VFS recovery failed: {e:#}",
                     "Не удалось восстановить VFS: {e:#}",
                     e = e
                 ));
             }
+            migration_result?;
             match nxm_startup_action(nexus::ENABLED, db.settings.nxm_handler) {
                 NxmStartup::Register => {
                     // Refresh the desktop entry too: the AppImage path can change
@@ -4279,7 +4322,7 @@ mod library_tests {
         let tmp_file = tmp.join("files/GameRoot/file.txt");
         std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
         std::fs::write(&tmp_file, b"content").unwrap();
-        let src = root.join("overwrite/Stalker2/file.txt");
+        let src = root.join("overwrite/GameRoot/Stalker2/file.txt");
         rollback_overwrite_transfer(vec![(src.clone(), tmp_file)], &tmp, &root.join("mod")).unwrap();
         assert_eq!(std::fs::read(&src).unwrap(), b"content");
         assert!(!tmp.exists());
@@ -5286,7 +5329,7 @@ exit 0
         let data = root.join("data");
         let game_root = root.join("game");
         std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
-        let overlay = data.join("overwrite/Stalker2/Tools/Overlay Tool/overlay.exe");
+        let overlay = data.join("overwrite/GameRoot/Stalker2/Tools/Overlay Tool/overlay.exe");
         std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
         std::fs::write(&overlay, b"MZ").unwrap();
         let mut core = core_with_library(&data);

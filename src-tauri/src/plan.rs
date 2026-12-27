@@ -518,10 +518,13 @@ pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrit
             if !entry.file_type().is_file() || overwrite_ignored(entry.path()) {
                 continue;
             }
-            let target = crate::util::rel_path(root, entry.path());
-            if target.is_empty() {
+            let storage_rel = crate::util::rel_path(root, entry.path()).replace('\\', "/");
+            if storage_rel.is_empty() {
                 continue;
             }
+            let Ok(target) = crate::roots::overwrite_virtual(&storage_rel) else {
+                continue;
+            };
             let kind = overwrite_kind(&target);
             let (size, mtime) = file_meta(entry.path());
             let file = PlannedFile {
@@ -753,7 +756,7 @@ mod tests {
         db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
 
         let overwrite = root.join("overwrite");
-        let overwrite_file = overwrite.join("Stalker2/Content/Paks/~mods/a.pak");
+        let overwrite_file = overwrite.join("~mods/a.pak");
         std::fs::create_dir_all(overwrite_file.parent().unwrap()).unwrap();
         std::fs::write(&overwrite_file, b"overwrite").unwrap();
         let game = GameInfo { path: root.join("game").to_string_lossy().into_owned(), ..game() };
@@ -765,6 +768,7 @@ mod tests {
         let winner = plan.files.iter().find(|f| f.target == "Stalker2/Content/Paks/~mods/a.pak").unwrap();
         assert_eq!(winner.mod_id, OVERWRITE_MOD_ID);
         assert_eq!(winner.src, overwrite_file);
+        assert_eq!(winner.logical, "Stalker2/Content/Paks/~mods/a.pak");
         assert!(plan.per_mod.contains_key(OVERWRITE_MOD_ID));
         assert_eq!(plan.per_mod.get(OVERWRITE_MOD_ID).unwrap().files, 1);
         assert_eq!(plan.per_mod.get("m").unwrap().covered, 1);
@@ -773,6 +777,65 @@ mod tests {
         }));
 
         assert!(!game.abs("Stalker2/Content/Paks/~mods/a.pak").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_maps_all_three_roots_and_hides_internal_files() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-overwrite-plan-roots-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let overwrite = root.join("overwrite");
+        for rel in [
+            "~mods/Wrapper/Mod_P.pak",
+            "Win64/ue4ss/Mods/X/Scripts/main.lua",
+            "GameRoot/Stalker2/Content/GameLite/GameData.cfg",
+            ".s2mm-layout",
+            ".s2mm-whiteout/Stalker2/Content/GameLite/GameData.cfg",
+            "UnknownRoot/stray.txt",
+        ] {
+            let path = overwrite.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"data").unwrap();
+        }
+        let game = game();
+        let plan =
+            build_with_overwrite(&Db::default(), &game, &root.join("mods"), Some(&overwrite));
+        let targets: BTreeMap<&str, &PlannedFile> =
+            plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
+        assert_eq!(
+            plan.files.len(),
+            3,
+            "{:?}",
+            plan.files.iter().map(|f| &f.target).collect::<Vec<_>>()
+        );
+        for target in [
+            "Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak",
+            "Stalker2/Binaries/Win64/ue4ss/Mods/X/Scripts/main.lua",
+            "Stalker2/Content/GameLite/GameData.cfg",
+        ] {
+            let file = targets[target];
+            assert_eq!(file.mod_id, OVERWRITE_MOD_ID);
+            assert_eq!(file.logical, target);
+            assert_eq!(
+                file.src,
+                overwrite.join(crate::roots::overwrite_rel(target).unwrap())
+            );
+        }
+        assert_eq!(
+            targets["Stalker2/Content/Paks/~mods/Wrapper/Mod_P.pak"].kind,
+            TargetKind::Pak
+        );
+        assert_eq!(
+            targets["Stalker2/Binaries/Win64/ue4ss/Mods/X/Scripts/main.lua"].kind,
+            TargetKind::Binary
+        );
+        assert_eq!(
+            targets["Stalker2/Content/GameLite/GameData.cfg"].kind,
+            TargetKind::GameFile
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

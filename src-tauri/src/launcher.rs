@@ -292,6 +292,7 @@ fn apply_vfs_env(
     env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
     env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
     env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_UPPER_ROOTS".into(), crate::roots::env_mapping());
     env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(prefix, game).join("|"));
     Ok(())
 }
@@ -561,6 +562,10 @@ mod tests {
         assert_eq!(vfs.env["S2MM_VFS_ROOT"], profile.root);
         assert_eq!(vfs.env["S2MM_VFS_UPPER"], "/data/overwrite");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert_eq!(
+            vfs.env["S2MM_VFS_UPPER_ROOTS"],
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+        );
         assert!(vfs.env.contains_key("S2MM_VFS_ALIAS"));
         assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
     }
