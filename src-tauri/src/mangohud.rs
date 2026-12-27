@@ -477,9 +477,10 @@ mod tests {
             ..Default::default()
         };
         let render = render_config(&settings);
-        assert!(
-            render.contains("position=top-left"),
-            "missing fallback in:\n{render}"
+        assert_eq!(
+            option_lines(&render, "position"),
+            vec!["position=top-left"],
+            "unexpected position lines in:\n{render}"
         );
         assert!(!render.contains("weird"));
 
@@ -487,28 +488,53 @@ mod tests {
             font_size: 500,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("font_size=48"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "font_size"),
+            vec!["font_size=48"],
+            "unexpected font_size lines in:\n{render}"
+        );
         let settings = MangoHudSettings {
             font_size: 1,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("font_size=10"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "font_size"),
+            vec!["font_size=10"],
+            "unexpected font_size lines in:\n{render}"
+        );
 
         let settings = MangoHudSettings {
             background_alpha: -1.0,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("background_alpha=0.00"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "background_alpha"),
+            vec!["background_alpha=0.00"],
+            "unexpected background_alpha lines in:\n{render}"
+        );
         let settings = MangoHudSettings {
             background_alpha: f32::NAN,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("background_alpha=0.50"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "background_alpha"),
+            vec!["background_alpha=0.50"],
+            "unexpected background_alpha lines in:\n{render}"
+        );
         let settings = MangoHudSettings {
             background_alpha: 2.0,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("background_alpha=1.00"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "background_alpha"),
+            vec!["background_alpha=1.00"],
+            "unexpected background_alpha lines in:\n{render}"
+        );
 
         let settings = MangoHudSettings {
             compact: true,
@@ -541,12 +567,21 @@ mod tests {
             fps_limit: 0,
             ..Default::default()
         };
-        assert!(!render_config(&settings).contains("fps_limit="));
+        let render = render_config(&settings);
+        assert!(
+            option_lines(&render, "fps_limit").is_empty(),
+            "unexpected fps_limit lines in:\n{render}"
+        );
         let settings = MangoHudSettings {
             fps_limit: 60,
             ..Default::default()
         };
-        assert!(render_config(&settings).contains("fps_limit=60"));
+        let render = render_config(&settings);
+        assert_eq!(
+            option_lines(&render, "fps_limit"),
+            vec!["fps_limit=60"],
+            "unexpected fps_limit lines in:\n{render}"
+        );
     }
 
     #[test]
