@@ -24,7 +24,19 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useStore, type Page } from "../store";
-import { Button, confirmDialog, Input, Modal, platformLabel, profileName } from "./ui";
+import {
+  Button,
+  Checkbox,
+  confirmDialog,
+  IconButton,
+  Input,
+  Modal,
+  NavItem,
+  Overlay,
+  platformLabel,
+  profileName,
+  TextButton,
+} from "./ui";
 import { Menu, type MenuItem } from "./Menu";
 import { t } from "../i18n";
 
@@ -83,24 +95,24 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
       </div>
       {groups.map((g, gi) => (
         <ul key={gi} className="mb-3 flex flex-col gap-0.5 px-3">
-          {g.title && <li className="label-caps px-3 pb-1 pt-1 text-[11px] text-dim">{g.title}</li>}
+          {g.title && <li className="label-caps px-3 pb-1 pt-1 text-xs text-dim">{g.title}</li>}
           {g.items.map((it) => {
             const active = page === it.id;
             const Icon = it.icon;
             return (
               <li key={it.id}>
-                <button
+                <NavItem
+                  active={active}
                   onClick={() => setPage(it.id)}
-                  aria-current={active ? "page" : undefined}
-                  className={`relative flex h-10 w-full items-center gap-3 rounded-md px-3 text-left text-[14px] transition-colors ${
-                    active ? "bg-raised text-text" : "text-muted hover:bg-hover/60 hover:text-text"
-                  }`}
+                  icon={<Icon size={17} />}
+                  trailing={
+                    it.count !== undefined ? (
+                      <span className={`font-mono text-xs ${it.tone ?? "text-dim"}`}>{it.count}</span>
+                    ) : undefined
+                  }
                 >
-                  {active && <span className="absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent" />}
-                  <Icon size={17} className={active ? "text-accent" : ""} />
-                  <span className="flex-1">{it.label}</span>
-                  {it.count !== undefined && <span className={`font-mono text-xs ${it.tone ?? "text-dim"}`}>{it.count}</span>}
-                </button>
+                  {it.label}
+                </NavItem>
               </li>
             );
           })}
@@ -116,12 +128,12 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
             </span>
           </div>
         ) : (
-          <button className="flex items-center gap-2 hover:text-muted" onClick={() => setPage("settings")}>
+          <TextButton size="sm" className="flex items-center gap-2 text-dim hover:text-muted" onClick={() => setPage("settings")}>
             <span className="h-2 w-2 rounded-full bg-dim" />
             {t("shell.nexus.notConnected")}
-          </button>
+          </TextButton>
         )}
-        <div className="mt-2 font-mono text-[11px]">v{state?.appVersion}</div>
+        <div className="mt-2 font-mono text-xs">v{state?.appVersion}</div>
       </div>
     </nav>
   );
@@ -129,7 +141,7 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
 
 function ProfileMenu() {
   const { state, run, setState } = useStore();
-  const trigger = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [dialog, setDialog] = useState<null | "new" | "rename">(null);
   const [name, setName] = useState("");
@@ -192,32 +204,34 @@ function ProfileMenu() {
     },
   ];
 
+  const triggerButton = () => trigger.current?.querySelector<HTMLButtonElement>("button") ?? null;
   const openMenu = () => {
-    if (!trigger.current) return;
-    const box = trigger.current.getBoundingClientRect();
+    const button = triggerButton();
+    if (!button) return;
+    const box = button.getBoundingClientRect();
     setAnchor({ x: box.left, y: box.bottom + 4 });
   };
 
   return (
-    <div className="relative">
-      <button
-        ref={trigger}
+    <div className="relative" ref={trigger}>
+      <Button
+        variant="secondary"
         onClick={openMenu}
-        className="flex h-9 items-center gap-2 rounded-md border border-line-strong bg-raised px-3 text-sm hover:bg-hover"
         aria-haspopup="menu"
         aria-expanded={!!anchor}
       >
-        <span className="label-caps text-[11px] text-dim">{t("shell.profile.title")}</span>
+        <span className="label-caps text-xs text-dim">{t("shell.profile.title")}</span>
         <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
         <ChevronDown size={15} className="text-dim" />
-      </button>
+      </Button>
       {anchor && (
         <Menu
           x={anchor.x}
           y={anchor.y}
+          size="md"
           items={items}
           ignore={trigger.current}
-          returnFocus={trigger.current}
+          returnFocus={triggerButton()}
           onClose={() => setAnchor(null)}
         />
       )}
@@ -246,7 +260,7 @@ function ProfileMenu() {
           />
           {dialog === "new" && (
             <label className="mt-3 flex items-center gap-2 text-sm text-muted">
-              <input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} className="accent-[var(--color-accent)]" />
+              <Checkbox checked={copy} onChange={setCopy} label={t("shell.profile.copyMods")} />
               {t("shell.profile.copyMods")}
             </label>
           )}
@@ -258,7 +272,8 @@ function ProfileMenu() {
 
 export function TopBar() {
   const { state, run, setState, setPage, refresh } = useStore();
-  const runTrigger = useRef<HTMLButtonElement>(null);
+  const runTrigger = useRef<HTMLSpanElement>(null);
+  const runTriggerButton = () => runTrigger.current?.querySelector<HTMLButtonElement>("button") ?? null;
   const [runAnchor, setRunAnchor] = useState<{ x: number; y: number } | null>(null);
   if (!state) return null;
   const game = state.game;
@@ -300,15 +315,17 @@ export function TopBar() {
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-panel/60 px-5">
       <ProfileMenu />
       {game && (
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<FolderOpen size={15} className="shrink-0 text-dim" />}
           onClick={() => run(() => api.openLocation("game"))}
-          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-muted hover:bg-hover"
+          className="min-w-0 shrink! justify-start gap-2"
           title={t("shell.topbar.openGameFolder")}
         >
-          <FolderOpen size={15} className="shrink-0 text-dim" />
           <span className="min-w-0 truncate font-mono">{game.path}</span>
-          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10.5px] text-dim">{t(platformLabel[game.platform])}</span>
-        </button>
+          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-xs text-dim">{t(platformLabel[game.platform])}</span>
+        </Button>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {owned ? (
@@ -327,29 +344,33 @@ export function TopBar() {
             >
               {t("shell.topbar.run")}
             </Button>
-            <button
-              ref={runTrigger}
-              type="button"
-              aria-label={t("shell.topbar.runMenu")}
-              aria-haspopup="menu"
-              aria-expanded={!!runAnchor}
-              disabled={!game?.valid || external || (!!launchIssue && state.externalTools.length === 0)}
-              onClick={() => {
-                if (!runTrigger.current) return;
-                const box = runTrigger.current.getBoundingClientRect();
-                setRunAnchor({ x: box.right, y: box.bottom + 4 });
-              }}
-              className="flex h-9 items-center rounded-r-md border-l border-accent-ink/20 bg-accent px-2 text-accent-ink disabled:pointer-events-none disabled:opacity-40"
-            >
-              <ChevronDown size={15} />
-            </button>
+            <span ref={runTrigger} className="flex">
+              <IconButton
+                type="button"
+                size="md"
+                label={t("shell.topbar.runMenu")}
+                aria-haspopup="menu"
+                aria-expanded={!!runAnchor}
+                disabled={!game?.valid || external || (!!launchIssue && state.externalTools.length === 0)}
+                onClick={() => {
+                  const button = runTriggerButton();
+                  if (!button) return;
+                  const box = button.getBoundingClientRect();
+                  setRunAnchor({ x: box.right, y: box.bottom + 4 });
+                }}
+                className="rounded-l-none border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
+              >
+                <ChevronDown size={15} />
+              </IconButton>
+            </span>
             {runAnchor && (
               <Menu
                 x={runAnchor.x}
                 y={runAnchor.y}
                 align="end"
+                size="md"
                 ignore={runTrigger.current}
-                returnFocus={runTrigger.current}
+                returnFocus={runTriggerButton()}
                 items={[
                   {
                     key: "run",
@@ -373,9 +394,9 @@ export function TopBar() {
           </div>
         )}
         {!owned && !external && launchIssue && (
-          <button
-            type="button"
-            className="max-w-52 text-right text-xs text-accent hover:underline"
+          <TextButton
+            size="sm"
+            className="max-w-52 text-right"
             title={launchIssue}
             onClick={() => {
               setPage("settings");
@@ -384,10 +405,10 @@ export function TopBar() {
           >
             <span className="block truncate text-muted">{launchIssue}</span>
             <span>{t("settings.section.launch")}</span>
-          </button>
+          </TextButton>
         )}
         {external && (
-          <span className="max-w-56 text-right text-[11px] leading-tight text-dim" title={t("shell.topbar.externalGame")}>
+          <span className="max-w-56 text-right text-xs leading-tight text-dim" title={t("shell.topbar.externalGame")}>
             {t("shell.topbar.externalShort")}
           </span>
         )}
@@ -412,9 +433,9 @@ export function Toasts() {
         >
           <span className="mt-0.5">{icon[item.kind]}</span>
           <p className="flex-1 whitespace-pre-line text-sm leading-snug">{item.message}</p>
-          <button aria-label={t("common.action.close")} onClick={() => dismissToast(item.id)} className="text-dim hover:text-text">
+          <IconButton label={t("common.action.close")} className="-mt-1" onClick={() => dismissToast(item.id)}>
             <X size={15} />
-          </button>
+          </IconButton>
         </div>
       ))}
     </div>
@@ -431,24 +452,24 @@ export function BusyOverlay() {
   }, [busy]);
   if (!busy || !show) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+    <Overlay z={50}>
       <div className="flex items-center gap-3 rounded-lg border border-line-strong bg-raised px-5 py-4 shadow-2xl">
         <Loader2 size={20} className="animate-spin text-accent" />
         <span className="text-sm">{busy}</span>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
 export function DropOverlay({ active }: { active: boolean }) {
   if (!active) return null;
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-bg/80 p-10">
+    <Overlay z={50} className="pointer-events-none p-10">
       <div className="flex h-full w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent-soft">
         <Upload size={44} className="text-accent" />
-        <p className="mt-4 font-display text-3xl font-semibold tracking-wide">{t("shell.drop.title")}</p>
+        <p className="mt-4 font-display text-xl font-semibold tracking-wide">{t("shell.drop.title")}</p>
         <p className="mt-2 text-sm text-muted">{t("shell.drop.formats")}</p>
       </div>
-    </div>
+    </Overlay>
   );
 }
