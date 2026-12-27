@@ -80,7 +80,7 @@ S2MM keeps a recovery copy of its state and metadata. If library entries need to
 
 ### Overwrite
 
-Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite participates in every Run and wins over mods. Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite; logs, crash dumps and shader cache are captured there. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
+Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite participates in every Run and wins over mods. Internally, Overwrite and mods created from it store files under shared root folders (`~mods`, `Win64`, `GameRoot`); the app and CLI still display game-relative paths. Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite; logs, crash dumps and shader cache are captured there. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
 
 ### Mod settings and key bindings
 

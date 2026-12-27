@@ -333,3 +333,57 @@ test("VFS debug skill documents both shims and the dual-preload wrong-ELF warnin
     "debug skill must describe wrong ELF class as harmless for dual preload",
   );
 });
+
+test("docs and skills describe the shared root layout, migration and logical paths", () => {
+  const decision7 = read(
+    "docs/decisions/decision-7 - VFS-per-process-LD_PRELOAD-over-Overwrite-merged-farm-real-folder.md",
+  );
+  assert.match(decision7, /Amendment #115/);
+  assert.match(decision7, /S2MM_VFS_UPPER_ROOTS/);
+  assert.match(decision7, /\.s2mm-layout/);
+  assert.match(decision7, /GameRoot/);
+  assert.match(decision7, /\.s2mm-whiteout/);
+  assert.match(decision7, /root-layout/i);
+  assert.match(decision7, /migrat/i);
+
+  const behavior = read("docs/BEHAVIOR.md");
+  assert.match(behavior, /S2MM_VFS_UPPER_ROOTS/);
+  assert.match(behavior, /<overwrite>\/<root>\/<rel>/);
+  assert.match(behavior, /\.s2mm-layout/);
+  assert.match(behavior, /\.s2mm-whiteout[\s\S]{0,80}game-relative/);
+  assert.match(behavior, /s2mm overwrite list/);
+  assert.match(behavior, /s2mm overwrite sync/);
+  assert.match(behavior, /s2mm overwrite create-mod/);
+  assert.match(behavior, /rootLayout/);
+  assert.match(behavior, /migrat/i);
+  assert.doesNotMatch(behavior, /<data>\/overwrite\/Stalker2\//);
+  assert.doesNotMatch(behavior, /vfsStaging/);
+
+  const debug = read(".opencode/skills/s2mm-vfs-debug/SKILL.md");
+  assert.match(debug, /S2MM_VFS_UPPER_ROOTS/);
+  assert.match(debug, /\.s2mm-layout/);
+  assert.match(debug, /\.s2mm-whiteout\/<full game-relative path>/);
+  assert.match(debug, /s2mm overwrite sync/);
+  assert.match(debug, /rootLayout/);
+  assert.match(debug, /migrat/i);
+  assert.match(debug, /origins/);
+  assert.match(debug, /upperBefore/);
+
+  const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
+  assert.match(game, /\.s2mm-layout/);
+  assert.match(game, /Win64\/UE4SS\.log/);
+  assert.match(game, /Win64\/vkd3d-proton\.cache\.write/);
+  assert.match(game, /root-keyed/);
+  assert.doesNotMatch(game, /<data>\/overwrite\/Stalker2\//);
+
+  const done = read(".opencode/skills/s2mm-done/SKILL.md");
+  assert.match(done, /S2MM_VFS_UPPER_ROOTS/);
+  assert.match(done, /\.s2mm-layout/);
+  assert.match(done, /root-layout/i);
+  assert.match(done, /overwrite\/<root>\/<rel>/);
+
+  assert.match(read("README.md"), /root folders \(`~mods`, `Win64`, `GameRoot`\)/);
+  const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /#115/);
+  assert.match(changelog, /S2MM_VFS_UPPER_ROOTS/);
+});

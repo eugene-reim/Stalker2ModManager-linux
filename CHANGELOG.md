@@ -86,6 +86,18 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- Overwrite and root-layout mods now store files under shared root folders
+  (`~mods`, `Win64`, `GameRoot`) while the UI, plan and CLI keep displaying
+  game-relative paths (#115). Overwrite files live at
+  `<data>/overwrite/<root>/<rel>` with a `.s2mm-layout` (`v2`) marker;
+  whiteouts stay under `<data>/overwrite/.s2mm-whiteout/<game-relative path>`.
+  Existing Overwrite data is migrated once at startup and on non-dry CLI
+  commands under the operation lock; collisions refuse with a localized error
+  and no files changed. Create-mod from Overwrite produces a root-layout mod
+  (`mods/<id>/files/<root>/<rel>`), sync writes root paths for such mods, and
+  old logical-layout mods keep working. Both 64-bit and 32-bit VFS shims map
+  the upper layer through `S2MM_VFS_UPPER_ROOTS`; the real game folder is never
+  written.
 - VFS is the only launch mode for Steam, GOG and Lutris game and tool
   launches (#105). The VFS mode setting is removed; stale `vfsStaging` and
   `useHardlinks` fields load safely and are dropped on the next save. The

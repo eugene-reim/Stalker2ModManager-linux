@@ -80,9 +80,17 @@ launches the packaged binary.
 
 - VFS layer build, session state and finish cleanup unchanged unless intended.
 - Real game folder unchanged; VFS logs, dumps and shader cache are captured
-  in Overwrite.
+  in Overwrite root storage (`~mods/`, `Win64/`, `GameRoot/`).
+- Overwrite and root-layout mod files use the shared root layout
+  (`overwrite/<root>/<rel>`, `mods/<id>/files/<root>/<rel>` with
+  `rootLayout: true`); old logical-layout mods and Overwrite migration
+  (`.s2mm-layout` marker `v2`, collision refusal, no game-folder migration)
+  behave as expected. Whiteout keys stay game-relative under
+  `<overwrite>/.s2mm-whiteout/<full game-relative path>`, and UI/CLI/plan
+  display logical paths.
 - DLC menu, DLC save, UE4SS and native DLLs verified in the real game.
-- Whiteouts and Overwrite writes behave as expected.
+- Whiteouts and Overwrite writes behave as expected; both 64-bit and 32-bit
+  shims map upper paths through `S2MM_VFS_UPPER_ROOTS`.
 - `cargo test --locked` includes the VFS integration test.
 
 ## Architecture changes
