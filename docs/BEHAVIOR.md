@@ -14,7 +14,8 @@ S2MM data directory:
   deployment.json         # deployed files, backups, fingerprint
   downloads.json          # persistent download history
   downloads/              # downloaded archives
-  vfs/s2mm-vfs.so         # extracted LD_PRELOAD shim
+  vfs/s2mm-vfs.so         # extracted 64-bit LD_PRELOAD shim
+  vfs/s2mm-vfs32.so       # extracted 32-bit LD_PRELOAD shim
   vfs/layers/merged/      # hard-linked merged mod layer
   vfs/work/<run>/         # per-run work directory
   vfs/session.json        # active VFS session
@@ -85,8 +86,12 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   Every path below the game
   folder resolves as Overwrite > merged mod layer > real game folder. Nothing is
   mounted over the game and no mod files are copied into the game folder on VFS
-  runs. The shim is `src-tauri/src/vfs/shim.c`, built by `build.rs`, embedded
-  in the binary and written to `<data>/vfs/s2mm-vfs.so` on demand. Layers,
+  runs. The shim is `src-tauri/src/vfs/shim.c`, built by `build.rs` for 64-bit
+  and 32-bit (`s2mm-vfs.so` and `s2mm-vfs32.so`), embedded in the binary and
+  written to `<data>/vfs/` on demand. `LD_PRELOAD` lists both shim paths so
+  each Wine process loads the matching ELF class; the loader may print a
+  harmless wrong-ELF-class warning for the other shim, and suppressing that log
+  remains issue #70. Layers,
   work directories and the session file live under `<data>/vfs/`; the backend
   modules are `src-tauri/src/vfs/{mod,shim,exec,session}.rs` and
   `src-tauri/src/staging/farm.rs`. Aliases cover

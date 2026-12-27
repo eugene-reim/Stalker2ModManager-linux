@@ -887,7 +887,13 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .find(|tool| tool.id == id)
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
-        let command = tools::command(&tool, &game)?;
+        let command = tools::command(
+            &tool,
+            &game,
+            &c.db.settings,
+            &c.paths.data,
+            &c.paths.overwrite,
+        )?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;

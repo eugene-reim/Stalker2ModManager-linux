@@ -740,3 +740,77 @@ int main(int argc, char **argv) {
         .unwrap();
     assert_success(&output);
 }
+
+#[test]
+fn both_shim_bitnesses_load_for_matching_process_classes() {
+    let dir = temp("both-classes");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&layer.join("dir/mod.txt"), "mod");
+    let shim64 = dir.join("s2mm-vfs.so");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+    let preload = format!("{}:{}", shim64.display(), shim32.display());
+    let source = dir.join("class_probe.c");
+    fs::write(
+        &source,
+        r#"#include <fcntl.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    char buf[64];
+    if (argc != 2) return 2;
+    int fd = open(argv[1], O_RDONLY);
+    if (fd < 0) return 3;
+    ssize_t n = read(fd, buf, sizeof buf);
+    if (n <= 0) return 4;
+    if (write(1, buf, (size_t)n) != n) return 5;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for the VFS class probe");
+
+    for (name, arch_flags) in [("probe64", Vec::<&str>::new()), ("probe32", vec!["-m32"])] {
+        let helper = dir.join(name);
+        let build = Command::new(compiler)
+            .args(&arch_flags)
+            .arg("-o")
+            .arg(&helper)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "compile {name}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&helper)
+            .arg(root.join("dir/mod.txt"))
+            .env("LD_PRELOAD", &preload)
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .output()
+            .unwrap();
+        // The mismatched-class preload only makes ld.so print a harmless
+        // "wrong ELF class" warning to stderr; loader log suppression is #70.
+        assert_success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "mod",
+            "{name} must load its matching shim; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("dir/real.txt")).unwrap(),
+        "real"
+    );
+}

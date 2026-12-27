@@ -56,8 +56,13 @@ test("README lists the Fedora RPM package, build prerequisites and release-only 
   assert.ok(readme.includes("S2MM_<version>_x86_64.rpm"), "README must list the versioned RPM package");
   assert.match(
     readme,
-    /dnf install gcc gcc-c\+\+ make pkgconf-pkg-config webkit2gtk4\.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo/,
+    /dnf install gcc gcc-c\+\+ glibc-devel\.i686 make pkgconf-pkg-config webkit2gtk4\.1-devel gtk3-devel librsvg2-devel libappindicator-gtk3-devel openssl-devel nodejs npm rust cargo/,
     "README must document the Fedora build dependencies",
+  );
+  assert.match(
+    readme,
+    /apt-get install gcc-multilib libwebkit2gtk-4\.1-dev libappindicator3-dev librsvg2-dev patchelf/,
+    "README must document the Debian/Ubuntu 32-bit build dependency",
   );
   assert.match(readme, /AppImage is release-only/i, "README must state AppImage is release-only");
   assert.match(readme, /local[\s\S]{0,80}rebuild[\s\S]{0,80}RPM/i, "README must state local rebuild uses RPM");
@@ -141,4 +146,30 @@ test("Fedora RPM job installs git and build dependencies before checkout", () =>
     deps < checkout,
     `${workflow} fedora-rpm must install git before actions/checkout@v4 (the fedora:45 base image has no git)`,
   );
+  assert.match(
+    job,
+    /dnf install -y[^\n]*\bglibc-devel\.i686\b/,
+    `${workflow} fedora-rpm must install 32-bit glibc development headers`,
+  );
+});
+
+test("Ubuntu build jobs install 32-bit C development libraries", () => {
+  for (const [workflow, jobs] of [
+    [".github/workflows/ci.yml", ["check"]],
+    [".github/workflows/release.yml", ["check", "build"]],
+  ]) {
+    for (const name of jobs) {
+      const job = jobBlock(workflow, name);
+      assert.match(
+        job,
+        /apt-get install -y[^\n]*\bgcc-multilib\b/,
+        `${workflow} ${name} must install gcc-multilib for the 32-bit VFS shim`,
+      );
+    }
+  }
+});
+
+test("ci.yml keeps only the check job and no Fedora package dependencies", () => {
+  const ci = read(".github/workflows/ci.yml");
+  assert.doesNotMatch(ci, /glibc-devel\.i686/, "ci.yml must not install Fedora RPM-only build dependencies");
 });

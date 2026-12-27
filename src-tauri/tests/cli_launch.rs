@@ -116,6 +116,14 @@ fn spec_json(fixture: &LaunchFixture) -> serde_json::Value {
     serde_json::from_str(&stdout).unwrap()
 }
 
+fn preload(data: &Path) -> String {
+    format!(
+        "{}:{}",
+        data.join("vfs/s2mm-vfs.so").display(),
+        data.join("vfs/s2mm-vfs32.so").display()
+    )
+}
+
 #[test]
 fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     let fixture = launch_fixture("steam");
@@ -128,7 +136,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix));
     assert_eq!(env["PROTONPATH"], path(&fixture.runner));
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun");
-    assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")));
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game));
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")));
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")));
@@ -198,7 +206,7 @@ fn assert_steam_vfs_spec(spec: &serde_json::Value, fixture: &LaunchFixture, meth
     assert_eq!(env["WINEPREFIX"], path(&fixture.wine_prefix), "{method} prefix");
     assert_eq!(env["PROTONPATH"], path(&fixture.runner), "{method} runner");
     assert_eq!(env["PROTON_VERB"], "waitforexitandrun", "{method} verb");
-    assert_eq!(env["LD_PRELOAD"], path(&fixture.data.join("vfs/s2mm-vfs.so")), "{method} VFS preload");
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data), "{method} VFS preload");
     assert_eq!(env["S2MM_VFS_ROOT"], path(&fixture.game), "{method} VFS root");
     assert_eq!(env["S2MM_VFS_LAYER"], path(&fixture.data.join("vfs/layers/merged")), "{method} VFS layer");
     assert_eq!(env["S2MM_VFS_UPPER"], path(&fixture.data.join("overwrite")), "{method} VFS upper");
@@ -227,7 +235,7 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
         assert!(env.get(key).is_none(), "{key} must not be set for a non-Steam launch");
     }
     assert_eq!(env["WINEPREFIX"], fixture.wine_prefix.to_string_lossy().as_ref());
-    assert_eq!(env["LD_PRELOAD"], fixture.data.join("vfs/s2mm-vfs.so").to_string_lossy().as_ref());
+    assert_eq!(env["LD_PRELOAD"], preload(&fixture.data));
     assert_eq!(spec["argv"], serde_json::json!([
         fixture.umu.to_string_lossy(),
         fixture.exe.to_string_lossy(),

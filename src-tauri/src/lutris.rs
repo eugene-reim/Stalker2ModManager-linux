@@ -1,9 +1,9 @@
-//! Read-only Lutris discovery, profile import and external-tool runtime lookup.
+//! Read-only Lutris discovery and profile import.
 
 use crate::model::GameProfile;
 use crate::tr;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -468,33 +468,6 @@ pub fn installed_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// The Lutris game YAML that belongs to a Stalker 2 game folder.
-pub fn config_for_root(root: &Path) -> Option<PathBuf> {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    for dir in config_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_yaml = path
-                .extension()
-                .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("yml") || ext.to_string_lossy().eq_ignore_ascii_case("yaml"))
-                .unwrap_or(false);
-            if !is_yaml {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let Some(config) = parse_game_config(&text) else { continue };
-            let Some(exe) = resolve_exe(&config) else { continue };
-            let Some(found) = root_from_exe(&exe) else { continue };
-            let found = found.canonicalize().unwrap_or(found);
-            if found == root {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
 #[derive(Clone, Debug)]
 pub struct Runtime {
     pub prefix: PathBuf,
@@ -538,21 +511,6 @@ fn runner_wine(version: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Resolves the Wine prefix and runner used by the game's Lutris entry. Returns
-/// `None` when no Lutris configuration belongs to this game.
-pub fn runtime_for_root(root: &Path) -> Result<Option<Runtime>> {
-    let Some(config_path) = config_for_root(root) else { return Ok(None) };
-    let text = std::fs::read_to_string(&config_path).with_context(|| {
-        tr!(
-            "Reading Lutris config: {}",
-            "Чтение конфигурации Lutris: {}",
-            config_path.display()
-        )
-    })?;
-    let Some(config) = parse_game_config(&text) else { return Ok(None) };
-    runtime_from_config(config, Some(root)).map(Some)
 }
 
 /// Builds the runtime for one parsed Lutris entry.

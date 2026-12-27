@@ -1635,7 +1635,7 @@ int truncate(const char *path, off_t len) {
     return r_truncate(out, len);
 }
 
-int truncate64(const char *path, off_t len) { return truncate(path, len); }
+int truncate64(const char *path, __off64_t len) { return truncate(path, (off_t)len); }
 
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
     ensure_init();

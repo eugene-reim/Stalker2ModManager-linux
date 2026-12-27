@@ -1,13 +1,13 @@
-//! Launch external executables in the game's Wine prefix (Lutris) or natively.
+//! Launch external tools through the saved Proton profile or natively.
 
 use crate::game::{self, GameInfo};
-use crate::model::{Platform, Tool};
-use crate::{lutris, tr, util};
+use crate::model::{Settings, Tool};
+use crate::{launcher, tr};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn extension(path: &Path) -> String {
+pub(crate) fn extension(path: &Path) -> String {
     path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
@@ -87,7 +87,7 @@ pub fn split_args(input: &str) -> Vec<String> {
     args
 }
 
-fn windows_path(prefix: &Path, path: &Path) -> String {
+pub(crate) fn windows_path(prefix: &Path, path: &Path) -> String {
     let prefix = game::effective_prefix(prefix);
     let prefix = prefix.canonicalize().unwrap_or(prefix);
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -100,68 +100,52 @@ fn windows_path(prefix: &Path, path: &Path) -> String {
     }
 }
 
-pub fn command(tool: &Tool, game: &GameInfo) -> Result<Command> {
+pub fn command(
+    tool: &Tool,
+    game: &GameInfo,
+    settings: &Settings,
+    data: &Path,
+    overwrite: &Path,
+) -> Result<Command> {
     let path = validated_path(&tool.path)?;
-    let args = split_args(&tool.args);
     let work_dir = tool
         .work_dir
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(expand_path)
-        .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
-    if !work_dir.is_absolute() {
-        bail!(tr!(
-            "The working directory must be absolute: {}",
-            "Рабочая папка должна быть абсолютной: {}",
-            work_dir.display()
-        ));
-    }
-    if !work_dir.is_dir() {
-        bail!(tr!(
-            "Working directory not found: {}",
-            "Рабочая папка не найдена: {}",
-            work_dir.display()
-        ));
-    }
-    let ext = extension(&path);
-
-    if ext == "sh" {
-        let mut command = util::external_command("sh");
-        command
-            .arg(&path)
-            .args(&args)
-            .current_dir(&work_dir);
-        return Ok(command);
-    }
-
-    let runtime = lutris::runtime_for_root(&game.root())?;
-    let Some(runtime) = runtime else {
-        if game.platform == Platform::Steam {
+        .map(expand_path);
+    if let Some(dir) = &work_dir {
+        if !dir.is_absolute() {
             bail!(tr!(
-                "Steam Proton tools are not supported yet. Use a Lutris Wine prefix.",
-                "Инструменты Steam Proton пока не поддерживаются. Используйте Wine-префикс Lutris."
+                "The working directory must be absolute: {}",
+                "Рабочая папка должна быть абсолютной: {}",
+                dir.display()
             ));
         }
-        bail!(tr!(
-            "No Lutris Wine prefix was found for this external tool.",
-            "Для этого внешнего инструмента не найден Wine-префикс Lutris."
-        ));
-    };
-
-    let prefix = game::effective_prefix(&runtime.prefix);
-    let mut command = util::external_command(&runtime.wine);
-    command.env("WINEPREFIX", &prefix);
-    if ext == "exe" {
-        command.arg(&path);
-    } else {
-        command.arg("cmd").arg("/c").arg(windows_path(&prefix, &path));
+        if !dir.is_dir() {
+            bail!(tr!(
+                "Working directory not found: {}",
+                "Рабочая папка не найдена: {}",
+                dir.display()
+            ));
+        }
     }
-    command
-        .args(&args)
-        .current_dir(&work_dir);
-    lutris::sanitize(&mut command);
-    Ok(command)
+    let launcher::Target::Proton { profile, umu } = launcher::target(game, settings, true)?;
+    let merged = crate::staging::farm::layers_root(data).join("merged");
+    let spec = launcher::tool_launch_spec(
+        &umu,
+        profile,
+        game.platform,
+        &path,
+        &tool.args,
+        work_dir.as_deref(),
+        launcher::VfsPaths {
+            data,
+            upper: overwrite,
+            layer: &merged,
+        },
+    )?;
+    Ok(spec.command())
 }
 
 #[cfg(test)]

@@ -218,6 +218,83 @@ pub fn launch_spec(
     launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, vfs_paths)
 }
 
+fn profile_env(
+    profile: &GameProfile,
+    platform: Platform,
+    steam_client_root: Option<&Path>,
+    dll_overrides: BTreeMap<String, String>,
+) -> (PathBuf, BTreeMap<String, String>) {
+    let prefix = crate::game::effective_prefix(Path::new(&profile.prefix));
+    let mut env = profile.env.clone();
+    let mut overrides = profile.overrides.clone();
+    overrides.extend(dll_overrides);
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, value) in overrides {
+        if !value.is_empty() {
+            groups.entry(value).or_default().push(name);
+        }
+    }
+    let dll_overrides = groups
+        .into_iter()
+        .map(|(value, names)| format!("{}={value}", names.join(",")))
+        .collect::<Vec<_>>()
+        .join(";");
+    env.insert("WINEDLLOVERRIDES".into(), dll_overrides);
+    env.insert("WINEPREFIX".into(), prefix.to_string_lossy().into_owned());
+    env.insert("PROTONPATH".into(), profile.runner.clone());
+    // Keep ownership of the staged run until Proton's Wine session exits.
+    env.insert("PROTON_VERB".into(), "waitforexitandrun".into());
+    if platform == Platform::Steam {
+        // umu 1.4.4 only derives child SteamAppId/SteamGameId from `umu-<digits>`.
+        env.insert("GAMEID".into(), format!("umu-{STEAM_APP_ID}"));
+        if let Some(root) = steam_client_root {
+            env.insert(
+                "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+                root.to_string_lossy().into_owned(),
+            );
+        }
+    }
+    (prefix, env)
+}
+
+fn apply_vfs_env(
+    env: &mut BTreeMap<String, String>,
+    profile: &GameProfile,
+    prefix: &Path,
+    game: &Path,
+    paths: &VfsPaths<'_>,
+) -> Result<()> {
+    let mut shared_paths = vec![paths.data.to_path_buf(), game.to_path_buf()];
+    let extra = env
+        .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
+        .cloned()
+        .or_else(|| std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok());
+    if let Some(extra) = extra {
+        shared_paths
+            .extend(std::env::split_paths(&extra).filter(|path| !path.as_os_str().is_empty()));
+    }
+    let shared_paths = std::env::join_paths(shared_paths)?;
+    env.insert(
+        "PRESSURE_VESSEL_FILESYSTEMS_RW".into(),
+        shared_paths.to_string_lossy().into_owned(),
+    );
+    env.insert("LD_PRELOAD".into(), vfs::shim::shim_preload(paths.data));
+    env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
+    env.insert(
+        "S2MM_VFS_UPPER".into(),
+        paths.upper.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "S2MM_VFS_LAYER".into(),
+        paths.layer.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "S2MM_VFS_ALIAS".into(),
+        vfs::shim::aliases(prefix, game).join("|"),
+    );
+    Ok(())
+}
+
 fn launch_spec_with_client_root(
     umu: &Path,
     profile: &GameProfile,
@@ -228,49 +305,104 @@ fn launch_spec_with_client_root(
     vfs_paths: Option<VfsPaths<'_>>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
-    let prefix = crate::game::effective_prefix(Path::new(&profile.prefix));
     let exe = Path::new(&profile.exe);
-    let mut env = profile.env.clone();
-    let mut overrides = profile.overrides.clone();
-    overrides.extend(dll_overrides);
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, value) in overrides {
-        if !value.is_empty() {
-            groups.entry(value).or_default().push(name);
-        }
-    }
-    let dll_overrides = groups.into_iter().map(|(value, names)| format!("{}={value}", names.join(","))).collect::<Vec<_>>().join(";");
-    env.insert("WINEDLLOVERRIDES".into(), dll_overrides);
-    env.insert("WINEPREFIX".into(), prefix.to_string_lossy().into_owned());
-    env.insert("PROTONPATH".into(), profile.runner.clone());
-    // Keep ownership of the staged run until Proton's Wine session exits.
-    env.insert("PROTON_VERB".into(), "waitforexitandrun".into());
-    if platform == Platform::Steam {
-        // umu 1.4.4 only derives child SteamAppId/SteamGameId from `umu-<digits>`.
-        env.insert("GAMEID".into(), format!("umu-{STEAM_APP_ID}"));
-        if let Some(root) = steam_client_root {
-            env.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH".into(), root.to_string_lossy().into_owned());
-        }
-    }
-
-    if let Some(paths) = vfs_paths {
-        let mut shared_paths = vec![paths.data.to_path_buf(), game.to_path_buf()];
-        let extra = env.get("PRESSURE_VESSEL_FILESYSTEMS_RW").cloned().or_else(|| std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok());
-        if let Some(extra) = extra {
-            shared_paths.extend(std::env::split_paths(&extra).filter(|path| !path.as_os_str().is_empty()));
-        }
-        let shared_paths = std::env::join_paths(shared_paths)?;
-        env.insert("PRESSURE_VESSEL_FILESYSTEMS_RW".into(), shared_paths.to_string_lossy().into_owned());
-        env.insert("LD_PRELOAD".into(), vfs::shim::shim_path(paths.data).to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
-        env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
-        env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(&prefix, game).join("|"));
+    let (prefix, mut env) = profile_env(profile, platform, steam_client_root, dll_overrides);
+    if let Some(paths) = &vfs_paths {
+        apply_vfs_env(&mut env, profile, &prefix, game, paths)?;
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
-    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env })
+    Ok(LaunchSpec {
+        argv,
+        cwd: exe.parent().unwrap_or(game).to_path_buf(),
+        env,
+    })
+}
+
+pub fn tool_launch_spec(
+    umu: &Path,
+    profile: &GameProfile,
+    platform: Platform,
+    program: &Path,
+    args: &str,
+    work_dir: Option<&Path>,
+    vfs_paths: VfsPaths<'_>,
+) -> Result<LaunchSpec> {
+    let steam_client_root = if platform == Platform::Steam {
+        crate::game::steam_client_root()
+    } else {
+        None
+    };
+    tool_launch_spec_with_client_root(
+        umu,
+        profile,
+        platform,
+        steam_client_root.as_deref(),
+        program,
+        args,
+        work_dir,
+        vfs_paths,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_launch_spec_with_client_root(
+    umu: &Path,
+    profile: &GameProfile,
+    platform: Platform,
+    steam_client_root: Option<&Path>,
+    program: &Path,
+    args: &str,
+    work_dir: Option<&Path>,
+    vfs_paths: VfsPaths<'_>,
+) -> Result<LaunchSpec> {
+    let root = Path::new(&profile.root);
+    let program = if program.is_absolute() {
+        program.to_path_buf()
+    } else {
+        root.join(program)
+    };
+    let ext = crate::tools::extension(&program);
+    if !matches!(ext.as_str(), "exe" | "bat" | "cmd" | "sh") {
+        bail!(tr!(
+            "Only .exe, .bat, .cmd and .sh files are supported.",
+            "Поддерживаются только файлы .exe, .bat, .cmd и .sh."
+        ));
+    }
+    let work_dir = work_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| {
+            if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                root.join(dir)
+            }
+        })
+        .unwrap_or_else(|| program.parent().unwrap_or(root).to_path_buf());
+    let (prefix, mut env) = profile_env(profile, platform, steam_client_root, BTreeMap::new());
+    apply_vfs_env(&mut env, profile, &prefix, root, &vfs_paths)?;
+
+    let mut argv = match ext.as_str() {
+        "sh" => vec!["sh".to_string(), program.to_string_lossy().into_owned()],
+        "exe" => vec![
+            umu.to_string_lossy().into_owned(),
+            program.to_string_lossy().into_owned(),
+        ],
+        "bat" | "cmd" => vec![
+            umu.to_string_lossy().into_owned(),
+            "cmd".to_string(),
+            "/c".to_string(),
+            crate::tools::windows_path(&prefix, &program),
+        ],
+        _ => unreachable!(),
+    };
+    argv.extend(crate::tools::split_args(args));
+    Ok(LaunchSpec {
+        argv,
+        cwd: work_dir,
+        env,
+    })
 }
 
 #[cfg(test)]
@@ -392,7 +524,7 @@ mod tests {
         assert_eq!(plain.env["PROTON_VERB"], "waitforexitandrun");
         assert_eq!(plain.env["WINEDLLOVERRIDES"], "dwmapi,version=n,b");
         assert!(!plain.env.contains_key("LD_PRELOAD"));
-        assert_eq!(vfs.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
+        assert_eq!(vfs.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
         assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
     }
@@ -421,7 +553,7 @@ mod tests {
         assert_eq!(spec.env["WINEPREFIX"], profile.prefix);
         assert_eq!(spec.env["PROTONPATH"], profile.runner);
         assert_eq!(spec.env["PROTON_VERB"], "waitforexitandrun");
-        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
+        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
         assert_eq!(spec.env["S2MM_VFS_ROOT"], profile.root);
         assert_eq!(spec.env["S2MM_VFS_LAYER"], "/data/merged");
         assert!(!spec.env.contains_key("S2MM_VFS_PASSTHROUGH"));
@@ -477,7 +609,205 @@ mod tests {
         for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {
             assert!(!spec.env.contains_key(key), "{key} must not be set for non-Steam");
         }
-        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so");
+        assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
+    }
+
+    #[test]
+    fn tool_launch_spec_for_steam_uses_saved_profile_env_and_vfs() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/games/SteamLibrary/steamapps/compatdata/1643320".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            wine: "/home/player/.local/share/lutris/runners/wine/old/bin/wine".into(),
+            env: BTreeMap::from([("TOOL_FLAG".into(), "on".into())]),
+            overrides: BTreeMap::from([("dwmapi".into(), "n,b".into())]),
+            ..GameProfile::default()
+        };
+        let spec = tool_launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Steam,
+            Some(Path::new("/home/player/.local/share/Steam")),
+            Path::new("/games/Stalker 2/Tools/ISL Configurator.exe"),
+            r#"--config "my file" -x"#,
+            Some(Path::new("/games/Stalker 2/Tools")),
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            spec.argv,
+            [
+                "/usr/bin/umu-run",
+                "/games/Stalker 2/Tools/ISL Configurator.exe",
+                "--config",
+                "my file",
+                "-x",
+            ]
+        );
+        assert_eq!(spec.cwd, PathBuf::from("/games/Stalker 2/Tools"));
+        assert_eq!(spec.env["GAMEID"], "umu-1643320");
+        assert_eq!(
+            spec.env["STEAM_COMPAT_CLIENT_INSTALL_PATH"],
+            "/home/player/.local/share/Steam"
+        );
+        assert_eq!(spec.env["WINEPREFIX"], profile.prefix);
+        assert_eq!(spec.env["PROTONPATH"], profile.runner);
+        assert_eq!(spec.env["PROTON_VERB"], "waitforexitandrun");
+        assert_eq!(spec.env["TOOL_FLAG"], "on");
+        assert_eq!(spec.env["WINEDLLOVERRIDES"], "dwmapi=n,b");
+        assert_eq!(
+            spec.env["LD_PRELOAD"],
+            "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so"
+        );
+        assert_eq!(spec.env["S2MM_VFS_ROOT"], profile.root);
+        assert_eq!(spec.env["S2MM_VFS_UPPER"], "/data/overwrite");
+        assert_eq!(spec.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert!(spec.env.contains_key("PRESSURE_VESSEL_FILESYSTEMS_RW"));
+        let shared = spec.env["PRESSURE_VESSEL_FILESYSTEMS_RW"]
+            .split(':')
+            .collect::<Vec<_>>();
+        assert!(shared.contains(&"/data"), "shared paths: {shared:?}");
+        assert!(
+            shared.contains(&"/games/Stalker 2"),
+            "shared paths: {shared:?}"
+        );
+        assert!(
+            !spec.argv.iter().any(|arg| arg.contains("lutris")),
+            "tool must not use the raw Lutris Wine path: {:?}",
+            spec.argv
+        );
+        assert!(
+            !spec.env.values().any(|value| value.contains("lutris")),
+            "tool env must not use the raw Lutris Wine path: {:?}",
+            spec.env
+        );
+    }
+
+    #[test]
+    fn tool_launch_spec_for_gog_runs_bat_and_cmd_through_cmd_with_windows_path() {
+        for ext in ["bat", "cmd"] {
+            let profile = GameProfile {
+                root: "/games/GOG Game".into(),
+                exe: "/games/GOG Game/Stalker2.exe".into(),
+                prefix: "/home/player/prefix".into(),
+                runner: "/home/player/GE-Proton11-12".into(),
+                wine: "/home/player/.local/share/lutris/runners/wine/old/bin/wine".into(),
+                ..GameProfile::default()
+            };
+            let program = PathBuf::from(format!("Tools/My Tool/tool.{ext}"));
+            let spec = tool_launch_spec_with_client_root(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                Platform::Gog,
+                Some(Path::new("/home/player/.local/share/Steam")),
+                &program,
+                "--arg",
+                None,
+                VfsPaths {
+                    data: Path::new("/data"),
+                    upper: Path::new("/data/overwrite"),
+                    layer: Path::new("/data/merged"),
+                },
+            )
+            .unwrap();
+            let windows = format!(r"Z:\games\GOG Game\Tools\My Tool\tool.{ext}");
+            assert_eq!(
+                spec.argv,
+                ["/usr/bin/umu-run", "cmd", "/c", windows.as_str(), "--arg"]
+            );
+            assert_eq!(spec.cwd, PathBuf::from("/games/GOG Game/Tools/My Tool"));
+            for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH"] {
+                assert!(!spec.env.contains_key(key), "{key} must not be set");
+            }
+            assert_eq!(spec.env["WINEPREFIX"], profile.prefix);
+            assert_eq!(
+                spec.env["LD_PRELOAD"],
+                "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so"
+            );
+            assert!(spec.env.contains_key("PRESSURE_VESSEL_FILESYSTEMS_RW"));
+        }
+    }
+
+    #[test]
+    fn tool_launch_spec_runs_sh_natively_with_vfs_env_and_relative_work_dir() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::from([("TOOL_FLAG".into(), "on".into())]),
+            ..GameProfile::default()
+        };
+        let spec = tool_launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            None,
+            Path::new("Improving Stashes Loot/run.sh"),
+            r#"--hello "two words""#,
+            Some(Path::new("tools/work")),
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            spec.argv,
+            [
+                "sh",
+                "/games/Stalker 2/Improving Stashes Loot/run.sh",
+                "--hello",
+                "two words",
+            ]
+        );
+        assert_eq!(spec.cwd, PathBuf::from("/games/Stalker 2/tools/work"));
+        assert_eq!(spec.env["TOOL_FLAG"], "on");
+        assert_eq!(
+            spec.env["LD_PRELOAD"],
+            "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so"
+        );
+        assert_eq!(spec.env["S2MM_VFS_ROOT"], profile.root);
+        assert!(!spec.env.contains_key("GAMEID"));
+    }
+
+    #[test]
+    fn tool_launch_spec_defaults_working_directory_to_program_directory() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        for work_dir in [None, Some(Path::new(""))] {
+            let spec = tool_launch_spec_with_client_root(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                Platform::Gog,
+                None,
+                Path::new("Tools/tool.exe"),
+                "",
+                work_dir,
+                VfsPaths {
+                    data: Path::new("/data"),
+                    upper: Path::new("/data/overwrite"),
+                    layer: Path::new("/data/merged"),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                spec.argv,
+                ["/usr/bin/umu-run", "/games/Stalker 2/Tools/tool.exe"]
+            );
+            assert_eq!(spec.cwd, PathBuf::from("/games/Stalker 2/Tools"));
+        }
     }
 
     fn temp_root(label: &str) -> PathBuf {
