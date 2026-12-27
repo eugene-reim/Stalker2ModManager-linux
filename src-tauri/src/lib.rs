@@ -3630,7 +3630,7 @@ impl VfsRunTerminalGuard {
                 return Ok(None);
             }
             let original_pgrp = libc::tcgetpgrp(fd);
-            if original_pgrp < 0 {
+            if original_pgrp < 0 || original_pgrp != libc::getpgrp() {
                 return Ok(None);
             }
             let handed = with_sigttou_blocked(|| libc::tcsetpgrp(fd, child_pgid));
@@ -5665,5 +5665,81 @@ exit 0
         );
         assert!(body.contains("begin_tool_vfs_run"), "run_tool must prepare a VFS tool run");
         assert!(body.contains("spawn_tool_session"), "run_tool must spawn the tool session");
+    }
+
+    #[test]
+    fn vfs_run_terminal_guard_leaves_background_terminal_group_unchanged() {
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(
+                master >= 0,
+                "posix_openpt failed: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let name = libc::ptsname(master);
+            assert!(!name.is_null());
+            let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+            assert!(
+                slave >= 0,
+                "open pty slave failed: {}",
+                std::io::Error::last_os_error()
+            );
+            let session = libc::fork();
+            assert!(
+                session >= 0,
+                "fork failed: {}",
+                std::io::Error::last_os_error()
+            );
+            if session == 0 {
+                if libc::setsid() < 0
+                    || libc::ioctl(slave, libc::TIOCSCTTY, 0) < 0
+                    || libc::dup2(slave, libc::STDIN_FILENO) < 0
+                {
+                    libc::_exit(10);
+                }
+                let background = libc::fork();
+                if background < 0 {
+                    libc::_exit(11);
+                }
+                if background == 0 {
+                    if libc::setpgid(0, 0) < 0 {
+                        libc::_exit(12);
+                    }
+                    let before = libc::tcgetpgrp(libc::STDIN_FILENO);
+                    if before < 0 {
+                        libc::_exit(13);
+                    }
+                    let guard = VfsRunTerminalGuard::hand_off(libc::getpid());
+                    let after = libc::tcgetpgrp(libc::STDIN_FILENO);
+                    let passed = matches!(&guard, Ok(None)) && after == before;
+                    drop(guard);
+                    libc::_exit(if passed { 0 } else { 1 });
+                }
+                let mut status = 0;
+                if libc::waitpid(background, &mut status, 0) != background {
+                    libc::_exit(14);
+                }
+                libc::_exit(if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    15
+                });
+            }
+            libc::close(slave);
+            let mut status = 0;
+            assert_eq!(libc::waitpid(session, &mut status, 0), session);
+            libc::close(master);
+            assert!(
+                libc::WIFEXITED(status),
+                "terminal test child status: {status}"
+            );
+            assert_eq!(
+                libc::WEXITSTATUS(status),
+                0,
+                "a background S2MM process must leave the terminal foreground group unchanged"
+            );
+        }
     }
 }

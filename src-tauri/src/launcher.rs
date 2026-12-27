@@ -32,9 +32,7 @@ pub fn saved_profile<'a>(game: &GameInfo, settings: &'a Settings) -> Result<&'a 
 
 /// Resolves the umu launcher and validates the Proton runtime for a profile.
 pub fn proton_umu(profile: &GameProfile, use_vfs: bool) -> Result<PathBuf> {
-    if !Path::new(&profile.runner).is_absolute()
-        || !lutris::proton_script_ready(Path::new(&profile.runner))
-    {
+    if !Path::new(&profile.runner).is_absolute() || !lutris::proton_script_ready(Path::new(&profile.runner)) {
         bail!(tr!(
             "Select a compatible Proton installation in Launch settings.",
             "Выберите совместимую установку Proton в настройках запуска."
@@ -246,11 +244,7 @@ fn profile_env(
             groups.entry(value).or_default().push(name);
         }
     }
-    let dll_overrides = groups
-        .into_iter()
-        .map(|(value, names)| format!("{}={value}", names.join(",")))
-        .collect::<Vec<_>>()
-        .join(";");
+    let dll_overrides = groups.into_iter().map(|(value, names)| format!("{}={value}", names.join(","))).collect::<Vec<_>>().join(";");
     env.insert("WINEDLLOVERRIDES".into(), dll_overrides);
     env.insert("WINEPREFIX".into(), prefix.to_string_lossy().into_owned());
     env.insert("PROTONPATH".into(), profile.runner.clone());
@@ -260,10 +254,7 @@ fn profile_env(
         // umu 1.4.4 only derives child SteamAppId/SteamGameId from `umu-<digits>`.
         env.insert("GAMEID".into(), format!("umu-{STEAM_APP_ID}"));
         if let Some(root) = steam_client_root {
-            env.insert(
-                "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                root.to_string_lossy().into_owned(),
-            );
+            env.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH".into(), root.to_string_lossy().into_owned());
         }
     }
     (prefix, env)
@@ -289,34 +280,19 @@ fn apply_vfs_env(
     for path in extra_paths {
         push_shared_path(&mut shared_paths, path);
     }
-    let extra = env
-        .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
-        .cloned()
-        .or_else(|| std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok());
+    let extra = env.get("PRESSURE_VESSEL_FILESYSTEMS_RW").cloned().or_else(|| std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok());
     if let Some(extra) = extra {
         for path in std::env::split_paths(&extra) {
             push_shared_path(&mut shared_paths, &path);
         }
     }
     let shared_paths = std::env::join_paths(shared_paths)?;
-    env.insert(
-        "PRESSURE_VESSEL_FILESYSTEMS_RW".into(),
-        shared_paths.to_string_lossy().into_owned(),
-    );
+    env.insert("PRESSURE_VESSEL_FILESYSTEMS_RW".into(), shared_paths.to_string_lossy().into_owned());
     env.insert("LD_PRELOAD".into(), vfs::shim::shim_preload(paths.data));
     env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
-    env.insert(
-        "S2MM_VFS_UPPER".into(),
-        paths.upper.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "S2MM_VFS_LAYER".into(),
-        paths.layer.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "S2MM_VFS_ALIAS".into(),
-        vfs::shim::aliases(prefix, game).join("|"),
-    );
+    env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(prefix, game).join("|"));
     Ok(())
 }
 
@@ -338,11 +314,7 @@ fn launch_spec_with_client_root(
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
-    Ok(LaunchSpec {
-        argv,
-        cwd: exe.parent().unwrap_or(game).to_path_buf(),
-        env,
-    })
+    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env })
 }
 
 pub fn tool_launch_spec(

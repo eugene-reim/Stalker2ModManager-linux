@@ -10,9 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub(crate) fn extension(path: &Path) -> String {
-    path.extension()
-        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default()
+    path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
 pub fn expand_path(value: &str) -> PathBuf {
@@ -1263,16 +1261,10 @@ mod tests {
     #[test]
     fn converts_paths_to_wine_names() {
         assert_eq!(
-            windows_path(
-                Path::new("/prefix"),
-                Path::new("/prefix/drive_c/Games/My Tool/tool.bat")
-            ),
+            windows_path(Path::new("/prefix"), Path::new("/prefix/drive_c/Games/My Tool/tool.bat")),
             r"C:\Games\My Tool\tool.bat"
         );
-        assert_eq!(
-            windows_path(Path::new("/prefix"), Path::new("/opt/tool.exe")),
-            r"Z:\opt\tool.exe"
-        );
+        assert_eq!(windows_path(Path::new("/prefix"), Path::new("/opt/tool.exe")), r"Z:\opt\tool.exe");
     }
 
     #[test]
