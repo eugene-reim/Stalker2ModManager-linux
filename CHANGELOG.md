@@ -48,6 +48,9 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- `s2mm vfs run` handles Ctrl-Z/SIGTSTP: stopping the child restores terminal
+  foreground to the invoking job, stops S2MM under normal job control, and
+  `fg`/SIGCONT re-hands the terminal to the child and resumes it.
 - VFS replacement writes update active mod-layer files in place: temp+rename,
   rename-over and delete+recreate of a winning mod-layer file update the mod
   source and clear its whiteout instead of leaving a new Overwrite shadow; new

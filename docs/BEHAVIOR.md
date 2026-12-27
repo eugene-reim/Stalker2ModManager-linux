@@ -146,7 +146,11 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
   `S2MM_VFS_LAYER` and `S2MM_VFS_ALIAS` in the environment; stdio stays
   visible, the command's exit status is propagated, and the VFS staging
-  lock/session is cleaned up on success and error. It needs no launch profile
+  lock/session is cleaned up on success and error. On an interactive terminal,
+  Ctrl-Z/SIGTSTP stops the child, restores the terminal foreground group to
+  the invoking job, and stops S2MM under normal job control; `fg` or SIGCONT
+  re-hands the terminal to the child and resumes it. Background runs never
+  take the terminal foreground group. It needs no launch profile
   or umu, and `--dry-run` prints argv, cwd and env JSON without staging.
   `s2mm vfs farm` builds or rebuilds the merged layer, `s2mm vfs session`
   inspects the active session state, and `s2mm vfs finish` clears the session

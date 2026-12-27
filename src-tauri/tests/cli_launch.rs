@@ -302,10 +302,8 @@ fn help_output_lists_vfs_commands_including_run() {
     );
 }
 
-fn fixture_command(fixture: &LaunchFixture, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_stalker2mm"));
+fn apply_fixture_env(command: &mut Command, fixture: &LaunchFixture) {
     command
-        .args(args)
         .env("S2MM_DATA", &fixture.data)
         .env("HOME", &fixture.home)
         .env("PATH", "/usr/bin:/bin")
@@ -315,6 +313,12 @@ fn fixture_command(fixture: &LaunchFixture, args: &[&str]) -> Command {
         .env_remove("XDG_SESSION_DESKTOP")
         .env_remove("PRESSURE_VESSEL_FILESYSTEMS_RW")
         .env_remove("LD_PRELOAD");
+}
+
+fn fixture_command(fixture: &LaunchFixture, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_stalker2mm"));
+    command.args(args);
+    apply_fixture_env(&mut command, fixture);
     command
 }
 
@@ -971,4 +975,552 @@ printf 'SECOND:%s\n' "$second"
     );
     drop(_guard);
     std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+struct PtyCleanupGuard {
+    root: PathBuf,
+    data: PathBuf,
+    events: PathBuf,
+    pid_file: PathBuf,
+    supervisor: Option<u32>,
+    pids: Vec<u32>,
+}
+
+impl PtyCleanupGuard {
+    fn new(root: PathBuf, data: PathBuf, events: PathBuf, pid_file: PathBuf) -> Self {
+        Self {
+            root,
+            data,
+            events,
+            pid_file,
+            supervisor: None,
+            pids: Vec::new(),
+        }
+    }
+
+    fn watch(&mut self, pid: u32) {
+        if pid > 0 && !self.pids.contains(&pid) {
+            self.pids.push(pid);
+        }
+    }
+
+    fn watch_supervisor(&mut self, pid: u32) {
+        self.watch(pid);
+        self.supervisor = Some(pid);
+    }
+
+    fn collect_process_groups(&self) -> Vec<u32> {
+        let mut pids = self.pids.clone();
+        if let Ok(text) = std::fs::read_to_string(&self.pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                pids.push(pid);
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(&self.events) {
+            for line in text.lines() {
+                let rest = line
+                    .strip_prefix("spawned pid=")
+                    .or_else(|| line.strip_prefix("started pid="));
+                if let Some(rest) = rest {
+                    if let Ok(pid) = rest.trim().parse::<u32>() {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(self.data.join("staging/run.json")) {
+            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(pid) = state["pid"].as_u64() {
+                    pids.push(pid as u32);
+                }
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+}
+
+impl Drop for PtyCleanupGuard {
+    fn drop(&mut self) {
+        for pid in self.collect_process_groups() {
+            if pid > 0 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
+        if let Some(pid) = self.supervisor {
+            let mut status: libc::c_int = 0;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let waited = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
+                if waited == pid as i32 {
+                    break;
+                }
+                if waited == -1 {
+                    let raw = std::io::Error::last_os_error().raw_os_error();
+                    if raw == Some(libc::EINTR) {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn read_file_lossy(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn wait_for_file_contains(path: &Path, needle: &str, label: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = read_file_lossy(path);
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {label} ({needle:?}) in {}: {text:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_event(path: &Path, matches: impl Fn(&str) -> bool, label: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = read_file_lossy(path);
+        if let Some(line) = text.lines().find(|line| matches(line)) {
+            return line.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {label} in {}: {text:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn event_fields(line: &str) -> std::collections::BTreeMap<&str, &str> {
+    line.split_whitespace()
+        .skip(1)
+        .filter_map(|part| part.split_once('='))
+        .collect()
+}
+
+fn wait_for_proc_state(pid: u32, expected: char, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let state = text
+            .lines()
+            .find_map(|line| line.strip_prefix("State:"))
+            .and_then(|rest| rest.trim().chars().next());
+        if state == Some(expected) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{label} process {pid} did not enter state {expected}: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_tcgetpgrp(fd: i32, expected: i32, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let fg = unsafe { libc::tcgetpgrp(fd) };
+        if fg == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {label}: tcgetpgrp={fg}, expected {expected}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn append_pty_event(path: &Path, line: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+    file.flush().unwrap();
+}
+
+fn reset_signal_default(signal: libc::c_int) {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = 0;
+        libc::sigaction(signal, &action, std::ptr::null_mut());
+    }
+}
+
+fn with_sigttou_blocked<T>(f: impl FnOnce() -> T) -> T {
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        libc::sigaddset(&mut blocked, libc::SIGTTOU);
+        libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous);
+        let result = f();
+        libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        result
+    }
+}
+
+fn set_terminal_foreground(pgid: libc::pid_t) -> libc::c_int {
+    with_sigttou_blocked(|| unsafe { libc::tcsetpgrp(0, pgid) })
+}
+
+fn read_control_line() -> String {
+    let mut bytes = Vec::new();
+    let mut byte = 0u8;
+    loop {
+        let read = unsafe { libc::read(3, &mut byte as *mut u8 as *mut libc::c_void, 1) };
+        if read < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break;
+        }
+        if read == 0 || byte == b'\n' {
+            break;
+        }
+        bytes.push(byte);
+    }
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+#[test]
+fn vfs_run_pty_supervisor_helper() {
+    if std::env::var("S2MM_PTY_SUPERVISOR").ok().as_deref() != Some("1") {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+
+    if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        panic!(
+            "mark control fd close-on-exec failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    for signal in [libc::SIGTSTP, libc::SIGCONT, libc::SIGCHLD] {
+        reset_signal_default(signal);
+    }
+    let events_path = PathBuf::from(std::env::var("S2MM_PTY_EVENTS").unwrap());
+    let script = std::env::var("S2MM_PTY_SCRIPT").unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("kill -STOP $$; exec \"$@\"")
+        .arg("sh")
+        .arg(env!("CARGO_BIN_EXE_stalker2mm"))
+        .arg("vfs")
+        .arg("run")
+        .arg("--")
+        .arg(&script)
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .process_group(0);
+    let child = command.spawn().expect("spawn s2mm in PTY supervisor");
+    let pid = child.id() as libc::pid_t;
+    append_pty_event(&events_path, &format!("spawned pid={pid}"));
+    let mut status: libc::c_int = 0;
+    loop {
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+        if waited == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            panic!("initial waitpid failed: {error}");
+        }
+        break;
+    }
+    assert!(
+        libc::WIFSTOPPED(status),
+        "expected initial SIGSTOP, raw status: {status}"
+    );
+    assert_eq!(
+        set_terminal_foreground(pid),
+        0,
+        "initial tcsetpgrp failed: {}",
+        std::io::Error::last_os_error()
+    );
+    assert_eq!(
+        unsafe { libc::kill(-pid, libc::SIGCONT) },
+        0,
+        "initial SIGCONT failed: {}",
+        std::io::Error::last_os_error()
+    );
+    append_pty_event(&events_path, &format!("started pid={pid}"));
+
+    loop {
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+        if waited == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            let fg = unsafe { libc::tcgetpgrp(0) };
+            append_pty_event(&events_path, &format!("exited code=-1 signal=0 fg={fg}"));
+            panic!("waitpid failed: {error}");
+        }
+        if libc::WIFSTOPPED(status) {
+            let stop_signal = libc::WSTOPSIG(status);
+            let fg = unsafe { libc::tcgetpgrp(0) };
+            append_pty_event(
+                &events_path,
+                &format!("stopped raw={status} sig={stop_signal} fg={fg}"),
+            );
+            let line = read_control_line();
+            if line == "fg" {
+                assert_eq!(
+                    set_terminal_foreground(pid),
+                    0,
+                    "tcsetpgrp on fg failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                assert_eq!(
+                    unsafe { libc::kill(-pid, libc::SIGCONT) },
+                    0,
+                    "SIGCONT on fg failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            } else {
+                panic!("unexpected control line: {line:?}");
+            }
+            continue;
+        }
+        let code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            -1
+        };
+        let signal = if libc::WIFSIGNALED(status) {
+            libc::WTERMSIG(status)
+        } else {
+            0
+        };
+        let fg = unsafe { libc::tcgetpgrp(0) };
+        append_pty_event(
+            &events_path,
+            &format!("exited code={code} signal={signal} fg={fg}"),
+        );
+        drop(child);
+        return;
+    }
+}
+
+#[test]
+fn vfs_run_interactive_pty_ctrl_z_restores_terminal_and_resumes() {
+    use std::io::Write;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["gameProfile"] = serde_json::Value::Null;
+    });
+    std::fs::remove_file(&fixture.umu).unwrap();
+    let script = fixture.root.join("interactive.sh");
+    let pid_file = fixture.root.join("child.pid");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+printf 'ready\n'
+stty -echo || exit 4
+IFS= read -r line || exit 5
+printf 'GOT:%s\n' "$line"
+echo $$ > "$S2MM_TEST_CHILD_PID_FILE"
+IFS= read -r second || exit 6
+printf 'SECOND:%s\n' "$second"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut master, slave) = open_pty_pair();
+    let master_fd = master.as_raw_fd();
+    let log_path = fixture.root.join("pty.log");
+    let events_path = fixture.root.join("events.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let log_err = log.try_clone().unwrap();
+
+    let mut pipe_fds = [-1; 2];
+    assert_eq!(
+        unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) },
+        0,
+        "pipe2 failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let control_read = pipe_fds[0];
+    let mut control_write = unsafe { std::fs::File::from_raw_fd(pipe_fds[1]) };
+
+    let script_arg = script.to_string_lossy().into_owned();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "vfs_run_pty_supervisor_helper",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("S2MM_PTY_SUPERVISOR", "1")
+        .env("S2MM_PTY_EVENTS", &events_path)
+        .env("S2MM_PTY_SCRIPT", &script_arg)
+        .env("S2MM_TEST_CHILD_PID_FILE", &pid_file)
+        .stdin(std::process::Stdio::from(slave))
+        .stdout(std::process::Stdio::from(log))
+        .stderr(std::process::Stdio::from(log_err));
+    apply_fixture_env(&mut command, &fixture);
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if control_read != 3 && libc::dup2(control_read, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut supervisor = command.spawn().unwrap();
+    drop(command);
+    unsafe {
+        libc::close(control_read);
+    }
+    let supervisor_pid = supervisor.id();
+    let mut cleanup = PtyCleanupGuard::new(
+        fixture.root.clone(),
+        fixture.data.clone(),
+        events_path.clone(),
+        pid_file.clone(),
+    );
+    cleanup.watch_supervisor(supervisor_pid);
+
+    wait_for_file_contains(&log_path, "ready", "interactive script ready");
+    master.write_all(b"hello\n").unwrap();
+    master.flush().unwrap();
+    wait_for_file_contains(&log_path, "GOT:hello", "GOT:hello output");
+    let child_pid = wait_for_child_pid(&pid_file);
+    cleanup.watch(child_pid);
+
+    let started = wait_for_event(
+        &events_path,
+        |line| line.starts_with("started pid="),
+        "started event",
+    );
+    let started_fields = event_fields(&started);
+    let s2mm_pid: u32 = started_fields["pid"].parse().unwrap();
+    cleanup.watch(s2mm_pid);
+    assert_eq!(
+        unsafe { libc::tcgetpgrp(master_fd) },
+        child_pid as i32,
+        "initial terminal handoff must give the foreground to the child"
+    );
+
+    master.write_all(&[0x1a]).unwrap();
+    master.flush().unwrap();
+    let stopped = wait_for_event(
+        &events_path,
+        |line| line.starts_with("stopped "),
+        "stopped event",
+    );
+    let stopped_fields = event_fields(&stopped);
+    let raw: i32 = stopped_fields["raw"].parse().unwrap();
+    let sig: i32 = stopped_fields["sig"].parse().unwrap();
+    let fg: i32 = stopped_fields["fg"].parse().unwrap();
+    assert!(
+        libc::WIFSTOPPED(raw),
+        "supervisor must see WIFSTOPPED: {stopped}"
+    );
+    assert_eq!(sig, libc::SIGTSTP, "parent stop signal: {stopped}");
+    assert_eq!(
+        fg, s2mm_pid as i32,
+        "stop must restore the invoking pgrp: {stopped}"
+    );
+    assert_eq!(
+        unsafe { libc::tcgetpgrp(master_fd) },
+        s2mm_pid as i32,
+        "terminal foreground must be restored to the invoking pgrp"
+    );
+    wait_for_proc_state(s2mm_pid, 'T', "s2mm");
+    wait_for_proc_state(child_pid, 'T', "interactive child");
+    for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+        assert!(
+            fixture.data.join(path).exists(),
+            "paused run must keep {path}"
+        );
+    }
+
+    control_write.write_all(b"fg\n").unwrap();
+    control_write.flush().unwrap();
+    wait_for_tcgetpgrp(
+        master_fd,
+        child_pid as i32,
+        "terminal re-handed to the child on fg",
+    );
+    master.write_all(b"second\n").unwrap();
+    master.flush().unwrap();
+    wait_for_file_contains(&log_path, "SECOND:second", "SECOND:second output");
+    let exited = wait_for_event(
+        &events_path,
+        |line| line.starts_with("exited "),
+        "exited event",
+    );
+    let exited_fields = event_fields(&exited);
+    assert_eq!(exited_fields["code"], "0", "s2mm exit code: {exited}");
+    assert_eq!(exited_fields["signal"], "0", "s2mm exit signal: {exited}");
+    let status = wait_for_cli_exit(&mut supervisor, "pty supervisor");
+    assert!(
+        status.success(),
+        "pty supervisor must exit successfully: {status:?}"
+    );
+
+    for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+        assert!(
+            !fixture.data.join(path).exists(),
+            "resumed run must clean up {path}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(fixture.data.join("vfs/work"))
+            .map(|dir| dir.count())
+            .unwrap_or(0),
+        0,
+        "resumed run must remove the per-run work directory"
+    );
+    wait_for_process_group_gone(child_pid);
+    wait_for_process_group_gone(s2mm_pid);
+    wait_for_process_group_gone(supervisor_pid);
+    drop(cleanup);
 }
