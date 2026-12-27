@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut } from "lucide-react";
 import { api } from "../api";
@@ -43,6 +43,8 @@ export function SettingsPage() {
   const [lutrisId, setLutrisId] = useState("");
   const [protonRunners, setProtonRunners] = useState<string[]>([]);
   const [launchProfile, setLaunchProfile] = useState<LaunchProfile>({ exe: "", prefix: "", runner: "" });
+  const latestSettingsRef = useRef<Settings | null>(state?.settings ?? null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const selectedProfile = state?.settings.gameProfile;
   const savedProfile = selectedProfile?.root === state?.game?.path ? selectedProfile : null;
   const savedExe = savedProfile?.exe ?? state?.game?.exe ?? "";
@@ -85,15 +87,27 @@ export function SettingsPage() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (state) latestSettingsRef.current = state.settings;
+  }, [state]);
+
   if (!state) return null;
   const s = state.settings;
   const game = state.game;
   const steamPlatform = (game?.platform ?? s.platform) === "steam";
   const customLibrary = !!s.libraryDir;
 
-  const save = async (patch: Partial<Settings>) => {
-    const next = await run(() => api.saveSettings({ ...s, ...patch }));
-    if (next) setState(next);
+  const save = (patch: Partial<Settings>) => {
+    const task = saveQueueRef.current.then(async () => {
+      const base = latestSettingsRef.current ?? s;
+      const next = await run(() => api.saveSettings({ ...base, ...patch }));
+      if (next) {
+        latestSettingsRef.current = next.settings;
+        setState(next);
+      }
+    });
+    saveQueueRef.current = task.catch(() => {});
+    return task;
   };
 
   const browseGame = async () => {

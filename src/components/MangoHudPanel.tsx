@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Button, Checkbox, Field, Input, Toggle } from "./ui";
 import { Select } from "./Select";
@@ -154,6 +154,21 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
   const [alpha, setAlpha] = useState(String(settings.backgroundAlpha));
   const [fpsLimit, setFpsLimit] = useState(String(settings.fpsLimit));
   const [extra, setExtra] = useState(settings.extra);
+  const pendingRef = useRef<MangoHudSettings>(settings);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingCountRef = useRef(0);
+  const draftsRef = useRef({
+    fontSize: String(settings.fontSize),
+    alpha: String(settings.backgroundAlpha),
+    fpsLimit: String(settings.fpsLimit),
+    extra: settings.extra,
+  });
+  const previousPropsRef = useRef({
+    fontSize: settings.fontSize,
+    backgroundAlpha: settings.backgroundAlpha,
+    fpsLimit: settings.fpsLimit,
+    extra: settings.extra,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -171,76 +186,181 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
   }, []);
 
   useEffect(() => {
-    setFontSize(String(settings.fontSize));
+    if (pendingCountRef.current === 0) pendingRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    const next = String(settings.fontSize);
+    if (draftsRef.current.fontSize === String(previousPropsRef.current.fontSize)) {
+      draftsRef.current.fontSize = next;
+      setFontSize(next);
+    }
+    previousPropsRef.current.fontSize = settings.fontSize;
   }, [settings.fontSize]);
 
   useEffect(() => {
-    setAlpha(String(settings.backgroundAlpha));
+    const next = String(settings.backgroundAlpha);
+    if (draftsRef.current.alpha === String(previousPropsRef.current.backgroundAlpha)) {
+      draftsRef.current.alpha = next;
+      setAlpha(next);
+    }
+    previousPropsRef.current.backgroundAlpha = settings.backgroundAlpha;
   }, [settings.backgroundAlpha]);
 
   useEffect(() => {
-    setFpsLimit(String(settings.fpsLimit));
+    const next = String(settings.fpsLimit);
+    if (draftsRef.current.fpsLimit === String(previousPropsRef.current.fpsLimit)) {
+      draftsRef.current.fpsLimit = next;
+      setFpsLimit(next);
+    }
+    previousPropsRef.current.fpsLimit = settings.fpsLimit;
   }, [settings.fpsLimit]);
 
   useEffect(() => {
-    setExtra(settings.extra);
+    if (draftsRef.current.extra === previousPropsRef.current.extra) {
+      draftsRef.current.extra = settings.extra;
+      setExtra(settings.extra);
+    }
+    previousPropsRef.current.extra = settings.extra;
   }, [settings.extra]);
 
-  const update = (patch: Partial<MangoHudSettings>) => {
-    void onSave({ ...settings, ...patch });
+  const flushDrafts = (): Partial<MangoHudSettings> => {
+    const patch: Partial<MangoHudSettings> = {};
+    const current = pendingRef.current;
+    const fontSizeText = draftsRef.current.fontSize.trim();
+    const fontSizeValue = Number(fontSizeText);
+    if (fontSizeText && Number.isFinite(fontSizeValue)) {
+      const next = Math.min(48, Math.max(10, Math.round(fontSizeValue)));
+      if (next !== current.fontSize) patch.fontSize = next;
+    }
+    const alphaText = draftsRef.current.alpha.trim();
+    const alphaValue = Number(alphaText);
+    if (alphaText && Number.isFinite(alphaValue)) {
+      const next = Math.min(1, Math.max(0, alphaValue));
+      if (next !== current.backgroundAlpha) patch.backgroundAlpha = next;
+    }
+    const fpsText = draftsRef.current.fpsLimit.trim();
+    const fpsValue = Number(fpsText);
+    if (fpsText && Number.isFinite(fpsValue) && Number.isInteger(fpsValue) && fpsValue >= 0) {
+      if (fpsValue !== current.fpsLimit) patch.fpsLimit = fpsValue;
+    }
+    if (draftsRef.current.extra !== current.extra) patch.extra = draftsRef.current.extra;
+    return patch;
   };
 
-  const toggleMetric = (key: MetricKey, value: boolean) => {
-    const next: MangoHudSettings = { ...settings };
-    next[key] = value;
-    void onSave(next);
+  const enqueueSave = (next: MangoHudSettings) => {
+    pendingRef.current = next;
+    pendingCountRef.current += 1;
+    const task = queueRef.current.then(() => onSave(next));
+    queueRef.current = task.then(
+      () => {
+        pendingCountRef.current -= 1;
+      },
+      () => {
+        pendingCountRef.current -= 1;
+      },
+    );
+  };
+
+  const saveChange = (patch: Partial<MangoHudSettings>) => {
+    const next: MangoHudSettings = { ...pendingRef.current, ...flushDrafts(), ...patch };
+    enqueueSave(next);
+  };
+
+  const toggleBoolean = (key: "enabled" | "compact" | "horizontal" | "textOutline") => {
+    const patch: Partial<MangoHudSettings> = {};
+    patch[key] = !pendingRef.current[key];
+    saveChange(patch);
+  };
+
+  const toggleMetric = (key: MetricKey) => {
+    const patch: Partial<MangoHudSettings> = {};
+    patch[key] = !pendingRef.current[key];
+    saveChange(patch);
   };
 
   const applyPreset = (metrics: Record<MetricKey, boolean>) => {
-    const next: MangoHudSettings = { ...settings };
-    for (const key of METRIC_KEYS) next[key] = metrics[key];
-    void onSave(next);
+    const patch: Partial<MangoHudSettings> = {};
+    for (const key of METRIC_KEYS) patch[key] = metrics[key];
+    saveChange(patch);
   };
 
   const activePreset = PRESETS.find((preset) => METRIC_KEYS.every((key) => settings[key] === preset.metrics[key]))?.id ?? "custom";
 
+  const changeFontSize = (value: string) => {
+    draftsRef.current.fontSize = value;
+    setFontSize(value);
+  };
+
+  const changeAlpha = (value: string) => {
+    draftsRef.current.alpha = value;
+    setAlpha(value);
+  };
+
+  const changeFpsLimit = (value: string) => {
+    draftsRef.current.fpsLimit = value;
+    setFpsLimit(value);
+  };
+
+  const changeExtra = (value: string) => {
+    draftsRef.current.extra = value;
+    setExtra(value);
+  };
+
   const commitFontSize = () => {
-    const text = fontSize.trim();
+    const text = draftsRef.current.fontSize.trim();
     const parsed = Number(text);
+    const current = pendingRef.current.fontSize;
     if (!text || !Number.isFinite(parsed)) {
-      setFontSize(String(settings.fontSize));
+      const reset = String(current);
+      draftsRef.current.fontSize = reset;
+      setFontSize(reset);
       return;
     }
     const next = Math.min(48, Math.max(10, Math.round(parsed)));
-    setFontSize(String(next));
-    if (next !== settings.fontSize) update({ fontSize: next });
+    const normalized = String(next);
+    draftsRef.current.fontSize = normalized;
+    setFontSize(normalized);
+    if (next !== current) saveChange({ fontSize: next });
   };
 
   const commitAlpha = () => {
-    const text = alpha.trim();
+    const text = draftsRef.current.alpha.trim();
     const parsed = Number(text);
+    const current = pendingRef.current.backgroundAlpha;
     if (!text || !Number.isFinite(parsed)) {
-      setAlpha(String(settings.backgroundAlpha));
+      const reset = String(current);
+      draftsRef.current.alpha = reset;
+      setAlpha(reset);
       return;
     }
     const next = Math.min(1, Math.max(0, parsed));
-    setAlpha(String(next));
-    if (next !== settings.backgroundAlpha) update({ backgroundAlpha: next });
+    const normalized = String(next);
+    draftsRef.current.alpha = normalized;
+    setAlpha(normalized);
+    if (next !== current) saveChange({ backgroundAlpha: next });
   };
 
   const commitFpsLimit = () => {
-    const text = fpsLimit.trim();
+    const text = draftsRef.current.fpsLimit.trim();
     const parsed = Number(text);
+    const current = pendingRef.current.fpsLimit;
     if (!text || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
-      setFpsLimit(String(settings.fpsLimit));
+      const reset = String(current);
+      draftsRef.current.fpsLimit = reset;
+      setFpsLimit(reset);
       return;
     }
-    setFpsLimit(String(parsed));
-    if (parsed !== settings.fpsLimit) update({ fpsLimit: parsed });
+    const normalized = String(parsed);
+    draftsRef.current.fpsLimit = normalized;
+    setFpsLimit(normalized);
+    if (parsed !== current) saveChange({ fpsLimit: parsed });
   };
 
   const commitExtra = () => {
-    if (extra !== settings.extra) update({ extra });
+    if (draftsRef.current.extra !== pendingRef.current.extra) {
+      saveChange({ extra: draftsRef.current.extra });
+    }
   };
 
   return (
@@ -250,7 +370,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
           <div className="text-sm font-medium">{t("settings.mangohud.enable")}</div>
           <div className="mt-0.5 text-xs leading-relaxed text-muted">{t("settings.mangohud.enableHint")}</div>
         </div>
-        <Toggle checked={settings.enabled} onChange={(next) => update({ enabled: next })} label={t("settings.mangohud.enableToggle")} />
+        <Toggle checked={settings.enabled} onChange={() => toggleBoolean("enabled")} label={t("settings.mangohud.enableToggle")} />
       </div>
 
       {installed === true && <p className="text-xs text-muted">{t("settings.mangohud.installFound")}</p>}
@@ -289,7 +409,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
                   label={t(metric.label)}
                   hint={t(metric.hint)}
                   checked={settings[metric.key]}
-                  onChange={(next) => toggleMetric(metric.key, next)}
+                  onChange={() => toggleMetric(metric.key)}
                 />
               ))}
             </div>
@@ -305,7 +425,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
             <Select
               ariaLabel={t("settings.mangohud.appearance.position")}
               value={settings.position}
-              onChange={(position) => update({ position })}
+              onChange={(position) => saveChange({ position })}
               options={POSITIONS.map((position) => ({ value: position.value, label: t(position.label) }))}
             />
           </div>
@@ -316,7 +436,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
               max={48}
               step={1}
               value={fontSize}
-              onChange={(e) => setFontSize(e.target.value)}
+              onChange={(e) => changeFontSize(e.target.value)}
               onBlur={commitFontSize}
               className="max-w-32"
             />
@@ -328,7 +448,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
               max={1}
               step={0.05}
               value={alpha}
-              onChange={(e) => setAlpha(e.target.value)}
+              onChange={(e) => changeAlpha(e.target.value)}
               onBlur={commitAlpha}
               className="max-w-32"
             />
@@ -339,19 +459,19 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
             label={t("settings.mangohud.appearance.compact")}
             hint={t("settings.mangohud.appearance.compactHint")}
             checked={settings.compact}
-            onChange={(next) => update({ compact: next })}
+            onChange={() => toggleBoolean("compact")}
           />
           <CheckRow
             label={t("settings.mangohud.appearance.horizontal")}
             hint={t("settings.mangohud.appearance.horizontalHint")}
             checked={settings.horizontal}
-            onChange={(next) => update({ horizontal: next })}
+            onChange={() => toggleBoolean("horizontal")}
           />
           <CheckRow
             label={t("settings.mangohud.appearance.textOutline")}
             hint={t("settings.mangohud.appearance.textOutlineHint")}
             checked={settings.textOutline}
-            onChange={(next) => update({ textOutline: next })}
+            onChange={() => toggleBoolean("textOutline")}
           />
         </div>
         <Field label={t("settings.mangohud.fpsLimit.label")} hint={t("settings.mangohud.fpsLimit.hint")}>
@@ -360,7 +480,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
             min={0}
             step={1}
             value={fpsLimit}
-            onChange={(e) => setFpsLimit(e.target.value)}
+            onChange={(e) => changeFpsLimit(e.target.value)}
             onBlur={commitFpsLimit}
             className="max-w-32"
           />
@@ -373,7 +493,7 @@ export function MangoHudPanel({ settings, onSave }: { settings: MangoHudSettings
           <p className="text-xs leading-relaxed text-muted">{t("settings.mangohud.advanced.hint")}</p>
           <textarea
             value={extra}
-            onChange={(e) => setExtra(e.target.value)}
+            onChange={(e) => changeExtra(e.target.value)}
             onBlur={commitExtra}
             rows={4}
             placeholder={t("settings.mangohud.advanced.placeholder")}
