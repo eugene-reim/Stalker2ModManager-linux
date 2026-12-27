@@ -18,6 +18,7 @@ pub mod vfs;
 mod pak;
 mod persistence;
 mod plan;
+mod roots;
 // Per-run staging state for VFS launches.
 pub mod staging;
 #[doc(hidden)]
@@ -1968,17 +1969,22 @@ fn overwrite_import_impl(c: &mut Core, paths: &[String]) -> Result<usize> {
 fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result<usize> {
     let g = c.require_game()?;
     let library = c.mods_dir();
+    let root_layout = c.db.find_mod(mod_id).is_some_and(|entry| entry.root_layout);
     let prio = c.db.profile().mods.iter().position(|m| m.id == mod_id).map(|i| i + 1).unwrap_or(1);
-    let (planned, _) = plan::plan_mod(&c.db, &g, &library, mod_id, prio);
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
-    for f in planned {
-        by_name.entry(target_basename(&f.target)).or_insert(f.logical);
+    if !root_layout {
+        let (planned, _) = plan::plan_mod(&c.db, &g, &library, mod_id, prio);
+        for f in planned {
+            by_name.entry(target_basename(&f.target)).or_insert(f.logical);
+        }
     }
+    let only = only.map(overwrite_relative);
     let files = c.overwrite_files();
     let mut n = 0;
     for rel in files {
-        if let Some(only) = only {
-            if !rel.eq_ignore_ascii_case(only) {
+        let logical = overwrite_relative(&rel);
+        if let Some(only) = &only {
+            if !logical.eq_ignore_ascii_case(only) {
                 continue;
             }
         }
@@ -1986,8 +1992,17 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
         if !src.is_file() {
             continue;
         }
-        let logical = by_name.get(&target_basename(&rel)).cloned().unwrap_or_else(|| overwrite_mod_logical(&rel));
-        let dst = plan::mod_files_dir(&library, mod_id).join(&logical);
+        let target_rel = if root_layout {
+            roots::virtual_to_root_path(&logical).with_context(|| {
+                tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", logical)
+            })?
+        } else {
+            by_name
+                .get(&target_basename(&rel))
+                .cloned()
+                .unwrap_or_else(|| overwrite_mod_logical(&rel))
+        };
+        let dst = plan::mod_files_dir(&library, mod_id).join(&target_rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -2011,18 +2026,94 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     if name.is_empty() {
         bail!(tr!("Name must not be empty", "Имя не может быть пустым"));
     }
-    let files = c.overwrite_files();
-    if files.is_empty() {
+    let overwrite_root = c.overwrite_dir();
+    let mut transfers: Vec<(String, String)> = Vec::new();
+    for rel in c.overwrite_files() {
+        let virtual_rel = overwrite_relative(&rel);
+        let root_rel = roots::virtual_to_root_path(&virtual_rel).with_context(|| {
+            tr!("Unsupported Overwrite path: {}", "Неподдерживаемый путь в Overwrite: {}", virtual_rel)
+        })?;
+        if overwrite_root.join(&rel).is_file() {
+            transfers.push((rel, root_rel));
+        }
+    }
+    if transfers.is_empty() {
         bail!(tr!("Overwrite is empty", "Overwrite пуст"));
     }
     let library = c.mods_dir();
-    let entry = install::stage(
-        &library,
-        &c.overwrite_dir(),
-        InstallMeta { name: Some(name.to_string()), ..Default::default() },
-        None,
-    )?;
-    let id = entry.id.clone();
+    std::fs::create_dir_all(&library).with_context(|| {
+        tr!("Creating the mod library folder {}", "Создание папки библиотеки модов {}", library.display())
+    })?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let tmp = library.join(format!("{id}.new"));
+    let final_dir = library.join(&id);
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    let tmp_files = tmp.join("files");
+    std::fs::create_dir_all(&tmp_files).with_context(|| {
+        tr!("Creating the new mod folder", "Создание папки нового мода")
+    })?;
+    let t = now();
+    let entry = ModEntry {
+        id: id.clone(),
+        name: name.to_string(),
+        version: None,
+        author: None,
+        summary: None,
+        category: None,
+        notes: String::new(),
+        installed_at: t,
+        updated_at: t,
+        archive_name: None,
+        nexus: None,
+        picture_url: None,
+        layout: Default::default(),
+        root_layout: true,
+        selection: Default::default(),
+        excluded_files: Default::default(),
+        dll_targets: Default::default(),
+        forced_files: Default::default(),
+        forced_dirs: Default::default(),
+        generated_from: None,
+        fixed_targets: Default::default(),
+        needs_setup: false,
+        update: None,
+    };
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = (|| -> Result<()> {
+        for (rel, root_rel) in &transfers {
+            let src = overwrite_root.join(rel);
+            let dst = tmp_files.join(root_rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).with_context(|| {
+                    tr!("Creating the new mod folder", "Создание папки нового мода")
+                })?;
+            }
+            crate::util::move_path(&src, &dst).with_context(|| {
+                tr!("Moving Overwrite file {}", "Перемещение файла Overwrite {}", rel)
+            })?;
+            moved.push((src, dst));
+        }
+        crate::util::write_json(&tmp.join("mod.json"), &entry).with_context(|| {
+            tr!("Writing mod metadata", "Запись метаданных мода")
+        })?;
+        crate::util::move_path(&tmp, &final_dir).with_context(|| {
+            tr!("Moving the new mod into the library", "Перемещение нового мода в библиотеку")
+        })?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for (src, dst) in moved.into_iter().rev() {
+            if let Some(parent) = src.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = crate::util::move_path(&dst, &src);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&final_dir);
+        return Err(e);
+    }
     c.clear_overwrite()?;
     c.insert_mod(entry, true);
     c.save()?;

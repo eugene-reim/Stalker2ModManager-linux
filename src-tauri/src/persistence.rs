@@ -138,7 +138,7 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
                     version: analysis.version, author: analysis.author, summary: None, category: None,
                     notes: String::new(), installed_at: now(), updated_at: now(), archive_name: None,
                     nexus: None, picture_url: None, needs_setup: !analysis.layout.groups.is_empty(),
-                    layout: analysis.layout, selection: Default::default(), excluded_files: Default::default(), dll_targets: Default::default(), forced_files: Default::default(), forced_dirs: Default::default(), generated_from: None, fixed_targets: Default::default(), update: None,
+                    layout: analysis.layout, root_layout: false, selection: Default::default(), excluded_files: Default::default(), dll_targets: Default::default(), forced_files: Default::default(), forced_dirs: Default::default(), generated_from: None, fixed_targets: Default::default(), update: None,
                 }
             });
             warnings.push(tr!("Mod “{}” recovered from the library (disabled).", "Мод «{}» восстановлен из библиотеки (отключён).", entry.name));

@@ -244,6 +244,260 @@ fn overwrite_paths_map_to_mod_logical_paths() {
     );
 }
 
+fn core_for(data: &Path, game_root: &Path) -> crate::Core {
+    let mut core = crate::Core {
+        paths: std::sync::Arc::new(crate::Paths::new(data.to_path_buf())),
+        db: Db::default(),
+        cache: PakCache::default(),
+        nexus_user: None,
+        recovery_warnings: Vec::new(),
+    };
+    core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+    core.db.settings.platform = Platform::Steam;
+    core
+}
+
+#[test]
+fn overwrite_create_mod_preserves_root_layout_files() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-create-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    let data = tmp.join("data");
+    let overwrite = data.join("overwrite");
+    let fixtures: [(&str, &[u8]); 4] = [
+        (
+            "Stalker2/Content/Paks/~mods/Wrapper Folder/Weird Name_P.pak",
+            b"pak",
+        ),
+        (
+            "Stalker2/Binaries/Win64/ue4ss/Mods/Lua Mod/Scripts/main.lua",
+            b"lua",
+        ),
+        ("Stalker2/Binaries/Win64/Nonstandard Name.dll", b"dll"),
+        (
+            "Stalker2/Content/GameLite/GameData/Weird Config.cfg",
+            b"cfg",
+        ),
+    ];
+    for (rel, bytes) in fixtures {
+        let path = overwrite.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+
+    let mut core = core_for(&data, &game_root);
+    let id = crate::overwrite_create_mod_impl(&mut core, "From Overwrite").unwrap();
+    let entry = core.db.find_mod(&id).expect("created mod must be in db");
+    assert_eq!(entry.name, "From Overwrite");
+    assert!(entry.root_layout);
+    assert!(entry.layout.base.is_empty());
+    assert!(core
+        .db
+        .profile()
+        .mods
+        .iter()
+        .any(|m| m.id == id && m.enabled));
+
+    let files = data.join("mods").join(&id).join("files");
+    for (rel, bytes) in [
+        ("~mods/Wrapper Folder/Weird Name_P.pak", b"pak".as_slice()),
+        (
+            "Win64/ue4ss/Mods/Lua Mod/Scripts/main.lua",
+            b"lua".as_slice(),
+        ),
+        ("Win64/Nonstandard Name.dll", b"dll".as_slice()),
+        (
+            "GameRoot/Stalker2/Content/GameLite/GameData/Weird Config.cfg",
+            b"cfg".as_slice(),
+        ),
+    ] {
+        let path = files.join(rel);
+        assert!(
+            path.is_file(),
+            "missing root-mapped file {}",
+            path.display()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "content of {rel}");
+    }
+    assert!(
+        !files.join("Stalker2").exists(),
+        "old logical layout must not be stored under files/Stalker2"
+    );
+    assert!(
+        core.overwrite_files().is_empty(),
+        "Overwrite must be cleared"
+    );
+
+    let g = game::inspect(&game_root, &core.db.settings);
+    let plan = plan::build_with_overwrite(&core.db, &g, &data.join("mods"), Some(&overwrite));
+    let targets: std::collections::BTreeSet<&str> =
+        plan.files.iter().map(|f| f.target.as_str()).collect();
+    for expected in [
+        "Stalker2/Content/Paks/~mods/Wrapper Folder/Weird Name_P.pak",
+        "Stalker2/Binaries/Win64/ue4ss/Mods/Lua Mod/Scripts/main.lua",
+        "Stalker2/Binaries/Win64/Nonstandard Name.dll",
+        "Stalker2/Content/GameLite/GameData/Weird Config.cfg",
+    ] {
+        assert!(
+            targets.contains(expected),
+            "missing target {expected}: {targets:?}"
+        );
+    }
+    assert_eq!(plan.files.len(), 4);
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-sync-root-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    let data = tmp.join("data");
+    let mods = data.join("mods");
+    let files = mods.join("rooted/files");
+    for (rel, bytes) in [
+        ("~mods/Foo.pak", b"old".as_slice()),
+        ("Win64/ue4ss/Mods/Lua/Scripts/main.lua", b"oldlua"),
+        ("GameRoot/Stalker2/Content/GameLite/Settings.cfg", b"oldcfg"),
+    ] {
+        let path = files.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "rooted",
+        "name": "Rooted",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "rootLayout": true,
+        "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+    }))
+    .unwrap();
+    let mut core = core_for(&data, &game_root);
+    core.db.mods.push(entry);
+    core.db.profile_mut().mods.push(ProfileMod {
+        id: "rooted".into(),
+        enabled: true,
+    });
+
+    let overwrite = data.join("overwrite");
+    for (rel, bytes) in [
+        ("Stalker2/Content/Paks/~mods/Foo.pak", b"new".as_slice()),
+        (
+            "Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Scripts/main.lua",
+            b"newlua",
+        ),
+        ("Stalker2/Content/GameLite/Settings.cfg", b"newcfg"),
+    ] {
+        let path = overwrite.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    assert_eq!(
+        crate::overwrite_sync_impl(&mut core, "rooted", None).unwrap(),
+        3
+    );
+    for (rel, bytes) in [
+        ("~mods/Foo.pak", b"new".as_slice()),
+        ("Win64/ue4ss/Mods/Lua/Scripts/main.lua", b"newlua"),
+        ("GameRoot/Stalker2/Content/GameLite/Settings.cfg", b"newcfg"),
+    ] {
+        assert_eq!(
+            std::fs::read(files.join(rel)).unwrap(),
+            bytes,
+            "synced {rel}"
+        );
+    }
+    assert!(core.overwrite_files().is_empty());
+    assert!(core.db.find_mod("rooted").unwrap().updated_at > 0);
+
+    // --path matches the displayed logical game-relative path.
+    let foo = overwrite.join("Stalker2/Content/Paks/~mods/Foo.pak");
+    let lua = overwrite.join("Stalker2/Binaries/Win64/ue4ss/Mods/Lua/Scripts/main.lua");
+    std::fs::create_dir_all(foo.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(lua.parent().unwrap()).unwrap();
+    std::fs::write(&foo, b"new2").unwrap();
+    std::fs::write(&lua, b"extra").unwrap();
+    assert_eq!(
+        crate::overwrite_sync_impl(
+            &mut core,
+            "rooted",
+            Some("Stalker2/Content/Paks/~mods/Foo.pak")
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(std::fs::read(files.join("~mods/Foo.pak")).unwrap(), b"new2");
+    assert_eq!(
+        std::fs::read(files.join("Win64/ue4ss/Mods/Lua/Scripts/main.lua")).unwrap(),
+        b"newlua"
+    );
+    assert!(lua.is_file(), "unmatched Overwrite file must remain");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn overwrite_sync_into_logical_layout_mod_keeps_classifier_path() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-overwrite-sync-logical-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    let data = tmp.join("data");
+    let files = data.join("mods/logical/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a.pak"), b"old").unwrap();
+    let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "logical",
+        "name": "Logical",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "layout": {
+            "root": "",
+            "fomod": false,
+            "base": [{ "src": "a.pak", "dest": "a.pak", "priority": 0 }],
+            "groups": []
+        }
+    }))
+    .unwrap();
+    let mut core = core_for(&data, &game_root);
+    core.db.mods.push(entry);
+    core.db.profile_mut().mods.push(ProfileMod {
+        id: "logical".into(),
+        enabled: true,
+    });
+
+    let overwrite_file = data.join("overwrite/Stalker2/Content/Paks/~mods/a.pak");
+    std::fs::create_dir_all(overwrite_file.parent().unwrap()).unwrap();
+    std::fs::write(&overwrite_file, b"new").unwrap();
+    assert_eq!(
+        crate::overwrite_sync_impl(
+            &mut core,
+            "logical",
+            Some("Stalker2/Content/Paks/~mods/a.pak")
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(std::fs::read(files.join("a.pak")).unwrap(), b"new");
+    assert!(!files.join("~mods").exists());
+    assert!(core.overwrite_files().is_empty());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 #[test]
 fn generated_patch_uses_base_target() {
     let tmp = std::env::temp_dir().join(format!("s2mm-generated-{}", std::process::id()));
