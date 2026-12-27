@@ -37,6 +37,7 @@ export const api = {
   runGame: () => invoke<AppState>("run_game"),
   runTool: (id: string) => invoke<AppState>("run_tool", { id }),
   stopRun: () => invoke<AppState>("stop_run"),
+  checkMangoHud: () => invoke<boolean>("mangohud_installed"),
   openLocation: (what: string) => invoke<void>("open_location", { what }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 

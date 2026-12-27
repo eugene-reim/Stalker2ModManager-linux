@@ -19,6 +19,7 @@ S2MM data directory:
   vfs/work/<run>/         # per-run work directory
   vfs/session.json        # active VFS session
   mods/<id>/files/        # extracted mod library
+  mangohud.conf           # generated MangoHud overlay config (when enabled)
 ```
 
 Lutris game configs live under `~/.local/share/lutris/games/*.yml`.
@@ -163,6 +164,15 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   error pointing to `s2mm launch --dry-run` or `s2mm vfs finish`. The help
   output lists the VFS commands (`vfs farm|launch|run|session|finish`) and
   omits the removed `apply`, `verify` and `staging` commands.
+- Settings -> MangoHud (just after Launch) has a block (toggle, presets,
+  grouped metrics with localized descriptions, appearance, optional FPS limit,
+  extra lines) stored in `Settings.mangohud`; enabling causes game launches
+  to write `<data>/mangohud.conf`, set `MANGOHUD=1` and
+  `MANGOHUD_CONFIGFILE=<data>/mangohud.conf` and drop `MANGOHUD_CONFIG` from
+  the inherited env; system `~/.config/MangoHud` is never read or modified;
+  disabled launches add no MangoHud env and write no file; dry-run prints the
+  env without writing the file; host detection shows a non-blocking hint;
+  external tools and `s2mm vfs run` are unaffected.
 - The top bar has one Run/Stop button. Run game and Run tool both use the VFS
   regardless of platform and run the VFS lifecycle
   (recover -> launch -> watch -> finish). No VFS run writes files into the

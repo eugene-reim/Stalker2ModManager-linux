@@ -362,6 +362,120 @@ fn non_steam_explicit_proton_dry_run_keeps_vfs_without_steam_app_id_env() {
 }
 
 #[test]
+fn enabled_mangohud_dry_runs_report_env_without_writing_config() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["mangohud"] = serde_json::json!({ "enabled": true });
+    });
+    let config = fixture.data.join("mangohud.conf");
+    let mut before: Vec<String> = std::fs::read_dir(&fixture.data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    before.sort();
+
+    for args in [
+        &["launch", "--dry-run"][..],
+        &["vfs", "launch", "--dry-run"][..],
+    ] {
+        let (success, stdout, stderr) = dry_run(&fixture, args);
+        assert!(success, "{args:?} failed: {stderr}");
+        let spec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(spec["env"]["MANGOHUD"], "1", "{args:?}");
+        assert_eq!(
+            spec["env"]["MANGOHUD_CONFIGFILE"],
+            serde_json::json!(config.to_string_lossy()),
+            "{args:?}"
+        );
+        assert!(
+            !config.exists(),
+            "{args:?} must not write {}",
+            config.display()
+        );
+    }
+
+    let mut after: Vec<String> = std::fs::read_dir(&fixture.data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    after.sort();
+    assert_eq!(
+        after, before,
+        "dry-run must not create or write MangoHud data artifacts"
+    );
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn enabled_mangohud_launch_writes_config_before_spawn_check() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["mangohud"] = serde_json::json!({ "enabled": true });
+    });
+    let empty_bin = fixture.home.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+
+    let output = fixture_command(&fixture, &["vfs", "launch"])
+        .env("PATH", &empty_bin)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "launch must fail without a systemd user session"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("systemd"),
+        "failure must come from the scope manager check: {stderr}"
+    );
+    let config = fixture.data.join("mangohud.conf");
+    assert!(
+        config.is_file(),
+        "enabled launch must write the MangoHud config before spawning"
+    );
+    let content = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        content.lines().any(|line| line == "fps"),
+        "generated config must include default metrics: {content}"
+    );
+    for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+        assert!(
+            !fixture.data.join(path).exists(),
+            "{path} must not be left behind"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn enabled_mangohud_config_write_failure_leaves_no_run_state() {
+    let fixture = launch_fixture("gog");
+    rewrite_state(&fixture, |state| {
+        state["settings"]["mangohud"] = serde_json::json!({ "enabled": true });
+    });
+    let config = fixture.data.join("mangohud.conf");
+    std::fs::create_dir(&config).unwrap();
+
+    let output = run_fixture(&fixture, &["vfs", "launch"]);
+    assert!(
+        !output.status.success(),
+        "config write failure must fail launch"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("MangoHud") && stderr.contains(&config.display().to_string()),
+        "config write error must name the path: {stderr}"
+    );
+    for path in ["staging/run.json", "staging/lock", "vfs/session.json"] {
+        assert!(
+            !fixture.data.join(path).exists(),
+            "{path} must not be created on config write failure"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
 fn launch_dry_runs_do_not_create_a_data_directory() {
     let data = std::env::temp_dir().join(format!("s2mm-dry-run-{}", uuid::Uuid::new_v4()));
     let mut created_by = Vec::new();

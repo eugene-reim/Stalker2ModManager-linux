@@ -57,6 +57,99 @@ pub struct SteamSetupSuggestion {
     pub runner: String,
 }
 
+/// Curated MangoHud overlay options rendered into `<data>/mangohud.conf`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MangoHudSettings {
+    pub enabled: bool,
+    pub fps: bool,
+    pub frame_timing: bool,
+    pub low_1_percent: bool,
+    pub low_0_1_percent: bool,
+    pub frame_count: bool,
+    pub refresh_rate: bool,
+    pub gpu_stats: bool,
+    pub gpu_temp: bool,
+    pub gpu_junction_temp: bool,
+    pub gpu_core_clock: bool,
+    pub gpu_mem_clock: bool,
+    pub gpu_power: bool,
+    pub gpu_fan: bool,
+    pub cpu_stats: bool,
+    pub cpu_temp: bool,
+    pub cpu_mhz: bool,
+    pub cpu_power: bool,
+    pub core_load: bool,
+    pub core_bars: bool,
+    pub vram: bool,
+    pub ram: bool,
+    pub swap: bool,
+    pub procmem: bool,
+    pub gpu_name: bool,
+    pub vulkan_driver: bool,
+    pub wine: bool,
+    pub engine_version: bool,
+    pub throttling_status: bool,
+    pub time: bool,
+    pub battery: bool,
+    pub resolution: bool,
+    pub position: String,
+    pub font_size: u32,
+    pub background_alpha: f32,
+    pub compact: bool,
+    pub horizontal: bool,
+    pub text_outline: bool,
+    pub fps_limit: u32,
+    pub extra: String,
+}
+
+impl Default for MangoHudSettings {
+    fn default() -> Self {
+        MangoHudSettings {
+            enabled: false,
+            fps: true,
+            frame_timing: true,
+            low_1_percent: true,
+            low_0_1_percent: false,
+            frame_count: false,
+            refresh_rate: false,
+            gpu_stats: true,
+            gpu_temp: true,
+            gpu_junction_temp: false,
+            gpu_core_clock: false,
+            gpu_mem_clock: false,
+            gpu_power: false,
+            gpu_fan: false,
+            cpu_stats: true,
+            cpu_temp: false,
+            cpu_mhz: false,
+            cpu_power: false,
+            core_load: false,
+            core_bars: false,
+            vram: false,
+            ram: false,
+            swap: false,
+            procmem: false,
+            gpu_name: false,
+            vulkan_driver: false,
+            wine: false,
+            engine_version: false,
+            throttling_status: false,
+            time: false,
+            battery: false,
+            resolution: false,
+            position: "top-left".into(),
+            font_size: 24,
+            background_alpha: 0.5,
+            compact: false,
+            horizontal: false,
+            text_outline: false,
+            fps_limit: 0,
+            extra: String::new(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -92,6 +185,8 @@ pub struct Settings {
     /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
+    /// MangoHud overlay settings rendered into `<data>/mangohud.conf`.
+    pub mangohud: MangoHudSettings,
 }
 
 fn auto_language() -> String {
@@ -117,6 +212,7 @@ impl Default for Settings {
             library_dir: None,
             language: auto_language(),
             protect_engine_ini: true,
+            mangohud: MangoHudSettings::default(),
         }
     }
 }

@@ -1,5 +1,5 @@
 use crate::game::{steam_compat_prefix, GameInfo, STEAM_APP_ID};
-use crate::model::{Db, GameProfile, Platform, Settings};
+use crate::model::{Db, GameProfile, MangoHudSettings, Platform, Settings};
 use crate::{lutris, tr, util, vfs};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -194,12 +194,17 @@ pub struct LaunchSpec {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_env: Vec<String>,
 }
 
 impl LaunchSpec {
     pub fn command(&self) -> Command {
         let mut command = util::external_command(&self.argv[0]);
         command.args(&self.argv[1..]).current_dir(&self.cwd).envs(&self.env).process_group(0);
+        for name in &self.removed_env {
+            command.env_remove(name);
+        }
         command
     }
 }
@@ -217,9 +222,10 @@ pub fn launch_spec(
     args: &str,
     dll_overrides: BTreeMap<String, String>,
     vfs_paths: VfsPaths<'_>,
+    mangohud: Option<(&MangoHudSettings, &Path)>,
 ) -> Result<LaunchSpec> {
     let steam_client_root = if platform == Platform::Steam { crate::game::steam_client_root() } else { None };
-    launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, vfs_paths)
+    launch_spec_with_client_root(umu, profile, platform, steam_client_root.as_deref(), args, dll_overrides, vfs_paths, mangohud)
 }
 
 fn profile_env(
@@ -298,15 +304,20 @@ fn launch_spec_with_client_root(
     args: &str,
     dll_overrides: BTreeMap<String, String>,
     vfs_paths: VfsPaths<'_>,
+    mangohud: Option<(&MangoHudSettings, &Path)>,
 ) -> Result<LaunchSpec> {
     let game = Path::new(&profile.root);
     let exe = Path::new(&profile.exe);
     let (prefix, mut env) = profile_env(profile, platform, steam_client_root, dll_overrides);
     apply_vfs_env(&mut env, profile, &prefix, game, &vfs_paths, &[])?;
+    let mut removed_env = Vec::new();
+    if let Some((settings, data)) = mangohud {
+        removed_env = crate::mangohud::apply_launch_env(&mut env, settings, &crate::mangohud::config_path(data));
+    }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
-    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env })
+    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env, removed_env })
 }
 
 pub fn tool_launch_spec(
@@ -403,6 +414,7 @@ fn tool_launch_spec_with_client_root(
         argv,
         cwd: work_dir,
         env,
+        removed_env: Vec::new(),
     })
 }
 
@@ -491,7 +503,7 @@ mod tests {
                 runner: "/home/player/proton".into(),
                 ..GameProfile::default()
             };
-            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), vfs()).unwrap();
+            let spec = launch_spec(umu, &profile, Platform::Gog, "", BTreeMap::new(), vfs(), None).unwrap();
             assert_eq!(spec.env["WINEPREFIX"], effective.to_string_lossy(), "WINEPREFIX for {}", prefix.display());
             let aliases = spec.env["S2MM_VFS_ALIAS"].split('|').collect::<Vec<_>>();
             let expected = format!("{}/dosdevices/z:/games/Stalker 2", effective.display());
@@ -526,6 +538,7 @@ mod tests {
                 upper: Path::new("/data/overwrite"),
                 layer: Path::new("/data/merged"),
             },
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -569,6 +582,7 @@ mod tests {
             "--selftest",
             BTreeMap::new(),
             VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
+            None,
         )
         .unwrap();
         assert_eq!(spec.env["GAMEID"], "umu-1643320");
@@ -604,6 +618,7 @@ mod tests {
             "",
             BTreeMap::new(),
             VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
+            None,
         )
         .unwrap();
         assert_eq!(spec.env["GAMEID"], "umu-1643320");
@@ -628,12 +643,156 @@ mod tests {
             "",
             BTreeMap::new(),
             VfsPaths { data: Path::new("/data"), upper: Path::new("/data/overwrite"), layer: Path::new("/data/merged") },
+            None,
         )
         .unwrap();
         for key in ["GAMEID", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "SteamClientLaunch", "SteamAppId", "SteamGameId"] {
             assert!(!spec.env.contains_key(key), "{key} must not be set for non-Steam");
         }
         assert_eq!(spec.env["LD_PRELOAD"], "/data/vfs/s2mm-vfs.so:/data/vfs/s2mm-vfs32.so");
+    }
+
+    #[test]
+    fn launch_spec_applies_mangohud_env_for_steam_and_gog() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::from([
+                ("MANGOHUD".into(), "0".into()),
+                ("MANGOHUD_CONFIG".into(), "gpu_temp".into()),
+                ("CUSTOM".into(), "1".into()),
+            ]),
+            ..GameProfile::default()
+        };
+        let settings = MangoHudSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let vfs = || VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        };
+        for platform in [Platform::Steam, Platform::Gog] {
+            let spec = launch_spec(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                platform,
+                "",
+                BTreeMap::new(),
+                vfs(),
+                Some((&settings, Path::new("/data"))),
+            )
+            .unwrap();
+            assert_eq!(spec.env["MANGOHUD"], "1", "{platform:?}");
+            assert_eq!(
+                spec.env["MANGOHUD_CONFIGFILE"], "/data/mangohud.conf",
+                "{platform:?}"
+            );
+            assert!(!spec.env.contains_key("MANGOHUD_CONFIG"), "{platform:?}");
+            assert_eq!(
+                spec.removed_env,
+                vec!["MANGOHUD_CONFIG".to_string()],
+                "{platform:?}"
+            );
+            assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn launch_spec_keeps_profile_env_when_mangohud_disabled() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::from([
+                ("MANGOHUD".into(), "0".into()),
+                ("MANGOHUD_CONFIG".into(), "gpu_temp".into()),
+                ("CUSTOM".into(), "1".into()),
+            ]),
+            ..GameProfile::default()
+        };
+        let settings = MangoHudSettings::default();
+        let vfs = || VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        };
+        for platform in [Platform::Steam, Platform::Gog] {
+            let spec = launch_spec(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                platform,
+                "",
+                BTreeMap::new(),
+                vfs(),
+                Some((&settings, Path::new("/data"))),
+            )
+            .unwrap();
+            assert_eq!(spec.env["MANGOHUD"], "0", "{platform:?}");
+            assert_eq!(spec.env["MANGOHUD_CONFIG"], "gpu_temp", "{platform:?}");
+            assert!(
+                !spec.env.contains_key("MANGOHUD_CONFIGFILE"),
+                "{platform:?}"
+            );
+            assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
+            assert!(spec.removed_env.is_empty(), "{platform:?}");
+            let command = spec.command();
+            assert!(
+                !command
+                    .get_envs()
+                    .any(|(name, value)| name == "MANGOHUD_CONFIG" && value.is_none()),
+                "{platform:?}: disabled MangoHud must not add env removals"
+            );
+            assert!(
+                command.get_envs().any(|(name, value)| {
+                    name == "MANGOHUD_CONFIG"
+                        && value.and_then(|value| value.to_str()) == Some("gpu_temp")
+                }),
+                "{platform:?}: disabled MangoHud must preserve profile env"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_spec_command_removes_inherited_mangohud_config_when_enabled() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::new(),
+            ..GameProfile::default()
+        };
+        let settings = MangoHudSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let spec = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            "",
+            BTreeMap::new(),
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+            Some((&settings, Path::new("/data"))),
+        )
+        .unwrap();
+        assert_eq!(spec.removed_env, vec!["MANGOHUD_CONFIG".to_string()]);
+        let command = spec.command();
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "MANGOHUD_CONFIG" && value.is_none()),
+            "enabled MangoHud launch must remove process-inherited MANGOHUD_CONFIG"
+        );
     }
 
     #[test]

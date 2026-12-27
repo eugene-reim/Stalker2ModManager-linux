@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FolderOpen, FolderSearch, KeyRound, LogOut } from "lucide-react";
 import { api } from "../api";
@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
 import { Select } from "../components/Select";
 import { AboutSection } from "../components/About";
+import { MangoHudPanel } from "../components/MangoHudPanel";
 import type { DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
 
@@ -42,6 +43,8 @@ export function SettingsPage() {
   const [lutrisId, setLutrisId] = useState("");
   const [protonRunners, setProtonRunners] = useState<string[]>([]);
   const [launchProfile, setLaunchProfile] = useState<LaunchProfile>({ exe: "", prefix: "", runner: "" });
+  const latestSettingsRef = useRef<Settings | null>(state?.settings ?? null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const selectedProfile = state?.settings.gameProfile;
   const savedProfile = selectedProfile?.root === state?.game?.path ? selectedProfile : null;
   const savedExe = savedProfile?.exe ?? state?.game?.exe ?? "";
@@ -84,15 +87,30 @@ export function SettingsPage() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (state) latestSettingsRef.current = state.settings;
+  }, [state]);
+
   if (!state) return null;
   const s = state.settings;
   const game = state.game;
   const customLibrary = !!s.libraryDir;
 
-  const save = async (patch: Partial<Settings>) => {
-    const next = await run(() => api.saveSettings({ ...s, ...patch }));
-    if (next) setState(next);
-    return next;
+  const save = (patch: Partial<Settings> | ((base: Settings) => Settings)): Promise<boolean> => {
+    const task = saveQueueRef.current.then(async () => {
+      const base = latestSettingsRef.current ?? s;
+      const nextSettings = typeof patch === "function" ? patch(base) : { ...base, ...patch };
+      const next = await run(() => api.saveSettings(nextSettings));
+      if (!next) return false;
+      latestSettingsRef.current = next.settings;
+      setState(next);
+      return true;
+    });
+    saveQueueRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   };
 
   const browseGame = async () => {
@@ -310,6 +328,15 @@ export function SettingsPage() {
               </Button>
             </div>
           </Field>
+        </Section>
+
+        <Section title={t("settings.section.mangohud")}>
+          <MangoHudPanel
+            settings={s.mangohud}
+            onSave={(patch) =>
+              save((base) => ({ ...base, mangohud: { ...base.mangohud, ...patch } }))
+            }
+          />
         </Section>
 
         <Section title={t("settings.section.installation")}>
