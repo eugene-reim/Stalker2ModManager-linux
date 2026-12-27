@@ -94,10 +94,6 @@ pub struct Settings {
     /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
-    /// Expose mods through a per-process VFS instead of copying them into
-    /// the game folder when S2MM owns the Proton launch.
-    #[serde(default)]
-    pub vfs_staging: bool,
 }
 
 fn auto_language() -> String {
@@ -124,7 +120,6 @@ impl Default for Settings {
             library_dir: None,
             language: auto_language(),
             protect_engine_ini: true,
-            vfs_staging: false,
         }
     }
 }
@@ -422,12 +417,23 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_serializes_vfs_staging() {
-        let value = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(value["vfsStaging"], false);
-        let enabled: Settings =
-            serde_json::from_value(serde_json::json!({"vfsStaging": true})).unwrap();
-        assert!(enabled.vfs_staging);
+    fn legacy_vfs_staging_setting_loads_safely_and_is_not_saved() {
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            default.get("vfsStaging").is_none(),
+            "default settings must not contain vfsStaging: {default}"
+        );
+        for enabled in [true, false] {
+            let legacy: Settings =
+                serde_json::from_value(serde_json::json!({"vfsStaging": enabled}))
+                    .expect("legacy vfsStaging must load without error");
+            let saved = serde_json::to_value(legacy).unwrap();
+            assert!(
+                saved.get("vfsStaging").is_none(),
+                "legacy vfsStaging must be dropped when saved: {saved}"
+            );
+            assert_eq!(saved, default, "legacy vfsStaging must not change settings");
+        }
     }
 
     #[test]

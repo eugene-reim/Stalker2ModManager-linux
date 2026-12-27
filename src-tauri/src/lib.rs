@@ -268,8 +268,7 @@ impl Core {
             _ => false,
         };
         let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
-            let use_vfs = launcher::effective_use_vfs(self.db.settings.vfs_staging, game.platform);
-            launcher::target(game, &self.db.settings, use_vfs).err().map(|error| error.to_string())
+            launcher::target(game, &self.db.settings).err().map(|error| error.to_string())
         });
         StateView {
             detected: if game.as_ref().is_some_and(|game| game.valid) {
@@ -756,7 +755,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let (spec, use_vfs) = game_launch_spec(c, &g, &plan, c.db.settings.vfs_staging)?;
+        let spec = game_launch_spec(c, &g, &plan)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
@@ -768,12 +767,8 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
             ));
         }
         let result = (|| -> Result<StateView> {
-            if use_vfs {
-                vfs::shim::ensure_shim(&c.paths.data)?;
-                begin_vfs_run(c, &g, &staging)?;
-            } else {
-                apply_staged(c, &staging)?;
-            }
+            vfs::shim::ensure_shim(&c.paths.data)?;
+            begin_vfs_run(c, &g, &staging)?;
             let watched = std::fs::File::open(&staging.paths.lock)?;
             let child = spawn_staged_game(c, &g, &staging, &spec)?;
             drop(operation);
@@ -805,18 +800,17 @@ fn spawn_staged_game(
     result
 }
 
-fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan, use_vfs: bool) -> Result<(launcher::LaunchSpec, bool)> {
+fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan) -> Result<launcher::LaunchSpec> {
     let settings = &c.db.settings;
-    let use_vfs = launcher::effective_use_vfs(use_vfs, game.platform);
-    let launcher::Target::Proton { profile, umu } = launcher::target(game, settings, use_vfs)?;
+    let launcher::Target::Proton { profile, umu } = launcher::target(game, settings)?;
     let merged = staging::farm::layers_root(&c.paths.data).join("merged");
-    let vfs_paths = use_vfs.then_some(launcher::VfsPaths {
+    let vfs_paths = launcher::VfsPaths {
         data: &c.paths.data,
         upper: &c.paths.overwrite,
         layer: &merged,
-    });
+    };
     let spec = launcher::launch_spec(&umu, profile, game.platform, &settings.launch_args, desired_dll_overrides(game, plan), vfs_paths)?;
-    Ok((spec, use_vfs))
+    Ok(spec)
 }
 
 /// Builds the session (layers, Overwrite as upper) and a fresh per-run work
@@ -2317,8 +2311,8 @@ fn apply_staged(c: &mut Core, staging: &staging::state::Staging) -> Result<Apply
     if let Err(error) = staging.begin_run(Path::new(&g.path), &plan, &c.deployment) {
         match error {
             staging::state::BeginRunError::AlreadyRunning { .. } => bail!(tr!(
-                "A staging run is already active. Run `staging recover` first.",
-                "Staging-запуск уже активен. Сначала выполните «staging recover»."
+                "A staging run is already active. Run `s2mm vfs finish` first.",
+                "Staging-запуск уже активен. Сначала выполните «s2mm vfs finish»."
             )),
             other => return Err(anyhow::Error::new(other)),
         }
@@ -3385,20 +3379,6 @@ fn load_headless_core(read_only: bool) -> Result<Core> {
     Ok(Core { paths, db, deployment, cache: PakCache::default(), nexus_user: None, recovery_warnings: warnings })
 }
 
-fn cli_apply_yes(core: &mut Core, g: &GameInfo, library: &Path) -> Result<(deploy::ApplyResult, Vec<String>)> {
-    let _operation = lock_and_recover_staging(core)?;
-    if game::is_running() {
-        bail!(tr!("Stalker 2 is running. Please close the game and try again.", "Stalker 2 запущен. Закройте игру и попробуйте снова."));
-    }
-    let mut generated = capture_changed_generated(core, g, library)?;
-    generated.extend(adopt_unmanaged_generated(core, g, library)?);
-    let plan = plan::build_with_overwrite(&core.db, g, library, Some(&core.paths.overwrite));
-    let result = deploy::apply(g, &plan, &core.deployment, &core.paths.backups, core.db.settings.use_hardlinks)?;
-    core.deployment = result.deployment.clone();
-    write_json(&core.paths.deployment, &core.deployment)?;
-    Ok((result, generated))
-}
-
 pub fn is_cli_invocation() -> bool {
     matches!(
         std::env::args().nth(1).as_deref(),
@@ -3413,16 +3393,12 @@ fn cli_usage() {
          Usage:\n\
            s2mm state [--json]\n\
            s2mm plan [--json] [--mod <id>] [--limit <n>]\n\
-           s2mm apply [--yes] [--json]\n\
-           s2mm verify [--json]\n\
            s2mm doctor [--json]\n\
            s2mm overwrite list\n\
            s2mm overwrite import <game-relative path...>\n\
            s2mm overwrite sync <mod-id> [--path <overwrite path>]\n\
            s2mm overwrite create-mod <name>\n\
            s2mm overwrite clear\n\
-           s2mm staging status [--json]\n\
-           s2mm staging recover [--json]\n\
            s2mm mod list\n\
            s2mm mod enable <mod-id>\n\
            s2mm mod disable <mod-id>\n\
@@ -3436,8 +3412,7 @@ fn cli_usage() {
            s2mm vfs session [--json]\n\
            s2mm vfs finish [--json]\n\
          \n\
-         S2MM_DATA overrides the data directory.\n\
-         Real apply requires --yes and refuses while the game is running.\n"
+         S2MM_DATA overrides the data directory.\n"
     );
 }
 
@@ -3860,6 +3835,11 @@ pub fn run_cli() -> Result<()> {
         }
         _ => {}
     }
+    if matches!(command, "apply" | "verify" | "staging") {
+        bail!(
+            "`s2mm {command}` was removed: VFS is the only launch mode. Use `s2mm launch --dry-run` or `s2mm vfs finish`."
+        );
+    }
 
     let subcommand = args.get(1).map(String::as_str);
     let vfs_run = if matches!((command, subcommand), ("vfs", Some("run"))) {
@@ -3950,118 +3930,6 @@ pub fn run_cli() -> Result<()> {
                     println!("obsolete: {}", obsolete.join(", "));
                 }
             });
-        }
-        "apply" => {
-            let g = core.require_game()?;
-            let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
-            let wanted: BTreeMap<String, &plan::PlannedFile> =
-                plan.files.iter().map(|f| (f.target.to_lowercase(), f)).collect();
-            let old: BTreeMap<String, &model::DeployedFile> =
-                core.deployment.files.iter().map(|f| (f.target.to_lowercase(), f)).collect();
-            let mut add = Vec::new();
-            let mut remove = Vec::new();
-            let mut replace = Vec::new();
-            for (key, f) in &wanted {
-                match old.get(key) {
-                    None => add.push(f.target.clone()),
-                    Some(o) => {
-                        if o.source != f.src.to_string_lossy() || o.size != f.size || o.mtime != f.mtime {
-                            replace.push(f.target.clone());
-                        }
-                    }
-                }
-            }
-            for (key, f) in &old {
-                if !wanted.contains_key(key) {
-                    remove.push(f.target.clone());
-                }
-            }
-            let dry = !args.iter().any(|a| a == "--yes");
-            let value = serde_json::json!({
-                "dryRun": dry,
-                "planned": plan.files.len(),
-                "add": add,
-                "replace": replace,
-                "remove": remove,
-                "kept": plan.files.len().saturating_sub(add.len() + replace.len()),
-            });
-            if dry {
-                json_or(json, value, || {
-                    println!("dry run (add --yes to apply)");
-                    println!("  planned: {}", plan.files.len());
-                    println!("  add:     {}", add.len());
-                    println!("  replace: {}", replace.len());
-                    println!("  remove:  {}", remove.len());
-                });
-                return Ok(());
-            }
-            let (result, generated) = cli_apply_yes(&mut core, &g, &library)?;
-            println!(
-                "applied: {} placed, {} removed, {} kept{}",
-                result.placed,
-                result.removed,
-                result.kept,
-                if generated.is_empty() { String::new() } else { format!(", generated: {}", generated.join(", ")) }
-            );
-        }
-        "verify" => {
-            let g = core.require_game()?;
-            let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
-            let mut missing = Vec::new();
-            let mut changed = Vec::new();
-            let mut runtime_changed = Vec::new();
-            for f in &core.deployment.files {
-                let path = g.abs(&f.target);
-                match std::fs::metadata(&path) {
-                    Err(_) => missing.push(f.target.clone()),
-                    Ok(meta) if meta.len() != f.size => {
-                        let lower = f.target.to_lowercase();
-                        if lower.ends_with(".cfg") || lower.ends_with(".ini") || lower.ends_with(".log") || lower.ends_with(".sav") || lower.ends_with(".txt") {
-                            runtime_changed.push(f.target.clone());
-                        } else {
-                            changed.push(f.target.clone());
-                        }
-                    }
-                    Ok(_) => {}
-                }
-            }
-            let deployed: BTreeSet<String> = core.deployment.files.iter().map(|f| f.target.to_lowercase()).collect();
-            let pending: Vec<_> = plan.files.iter().filter(|f| !deployed.contains(&f.target.to_lowercase())).map(|f| f.target.clone()).collect();
-            let unmanaged = deploy::unmanaged(&g, &core.deployment);
-            let value = serde_json::json!({
-                "missing": missing,
-                "changed": changed,
-                "runtimeChanged": runtime_changed,
-                "pending": pending,
-                "unmanaged": unmanaged,
-            });
-            json_or(json, value, || {
-                println!("missing:   {}", missing.len());
-                println!("changed:   {}", changed.len());
-                println!("runtime:   {}", runtime_changed.len());
-                println!("pending:   {}", pending.len());
-                println!("unmanaged: {}", unmanaged.len());
-                for p in missing.iter().take(20) {
-                    println!("  missing {p}");
-                }
-                for p in changed.iter().take(20) {
-                    println!("  changed {p}");
-                }
-                for p in runtime_changed.iter().take(20) {
-                    println!("  runtime {p}");
-                }
-                for p in pending.iter().take(20) {
-                    println!("  pending {p}");
-                }
-                for p in unmanaged.iter().take(20) {
-                    println!("  unmanaged {p}");
-                }
-            });
-            if !missing.is_empty() || !changed.is_empty() {
-                bail!("deployment is not clean ({} missing, {} changed)", missing.len(), changed.len());
-            }
         }
         "doctor" => {
             let g = core.require_game()?;
@@ -4161,53 +4029,6 @@ pub fn run_cli() -> Result<()> {
                     println!("Overwrite cleared");
                 }
                 _ => bail!("unknown overwrite command: {sub}"),
-            }
-        }
-        "staging" => {
-            let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
-            let sub = args.get(1).map(String::as_str).unwrap_or("status");
-            match sub {
-                "status" => {
-                    let status = staging.status()?;
-                    let value = serde_json::to_value(&status)?;
-                    json_or(json, value, || {
-                        println!("staging:  {}", if status.running { "running" } else { "idle" });
-                        if status.stale_lock {
-                            println!("lock:     stale");
-                        }
-                        if let Some(run) = &status.run {
-                            println!("game:     {}", run.game_path);
-                            println!("started:  {}", run.started_at);
-                            println!("manifest: {} files", run.manifest_files);
-                            println!("baseline: {} files", run.baseline_files);
-                        } else {
-                            println!("manifest: {} files", status.manifest_files);
-                            println!("baseline: {} files", status.baseline_files);
-                        }
-                    });
-                }
-                "recover" => {
-                    let _operation = staging.lock_operation()?;
-                    let had_run = staging.status()?.running;
-                    let outcome = staging.recover_pending_locked()?;
-                    if had_run {
-                        clear_deployment(&mut core)?;
-                    }
-                    let value = serde_json::to_value(&outcome)?;
-                    json_or(json, value, || {
-                        println!("actions:   {}", outcome.actions);
-                        println!("removed:   {}", outcome.removed);
-                        println!("restored:  {}", outcome.restored);
-                        println!("overwrite: {}", outcome.moved_to_overwrite);
-                        println!("captured:  {}", outcome.captured);
-                        println!("left:      {}", outcome.left_alone);
-                        println!("dirs:      {}", outcome.removed_dirs);
-                        for moved in &outcome.overwrite {
-                            println!("  {} -> {}", moved.source, moved.target);
-                        }
-                    });
-                }
-                _ => bail!("unknown staging command: {sub}"),
             }
         }
         "mod" => {
@@ -4321,7 +4142,7 @@ pub fn run_cli() -> Result<()> {
             }
             let game = core.require_game()?;
             let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
-            let (spec, _) = game_launch_spec(&core, &game, &plan, core.db.settings.vfs_staging)?;
+            let spec = game_launch_spec(&core, &game, &plan)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
         "vfs" => {
@@ -4339,7 +4160,7 @@ pub fn run_cli() -> Result<()> {
             let library = core.mods_dir();
             let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
             if sub == "launch" {
-                let (spec, _) = game_launch_spec(&core, &game, &plan, true)?;
+                let spec = game_launch_spec(&core, &game, &plan)?;
                 if launch_dry_run {
                     println!("{}", serde_json::to_string_pretty(&spec)?);
                     return Ok(());
@@ -4399,8 +4220,10 @@ pub fn run_cli() -> Result<()> {
                 }
                 "finish" => {
                     let _operation = staging.lock_operation()?;
-                    if staging.status()?.running {
-                        bail!("Use `s2mm staging recover` to finish a staged game or tool.");
+                    let had_run = staging.status()?.running;
+                    if had_run {
+                        staging.recover_pending_locked()?;
+                        clear_deployment(&mut core)?;
                     }
                     let report = vfs::session::finish(&core.paths.data, &core.paths.overwrite)?;
                     let value = serde_json::to_value(&report)?;
@@ -4715,47 +4538,6 @@ mod library_tests {
         assert_eq!(applied.generated.len(), 1);
         assert_eq!(captured, b"changed content");
         assert!(recovered);
-    }
-
-    #[test]
-    fn cli_apply_refuses_running_game_without_mutating_generated_files() {
-        fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
-            let mut entries = walkdir::WalkDir::new(root).into_iter().map(|entry| {
-                let entry = entry.unwrap();
-                let content = entry.file_type().is_file().then(|| std::fs::read(entry.path()).unwrap());
-                (entry.path().strip_prefix(root).unwrap().to_path_buf(), content)
-            }).collect::<Vec<_>>();
-            entries.sort();
-            entries
-        }
-        let root = std::env::temp_dir().join(format!("s2mm-cli-busy-{}", uuid::Uuid::new_v4()));
-        let data = root.join("data");
-        let game = root.join("game");
-        let target = "Stalker2/Content/Paks/~mods/patch.pak";
-        let source = data.join("mods/patch/files/patch.pak");
-        std::fs::create_dir_all(game.join("Stalker2/Content/Paks/~mods")).unwrap();
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, b"library-original").unwrap();
-        std::fs::write(game.join(target), b"game-generated").unwrap();
-        let mut core = core_with_library(&data);
-        core.db = persistence::load(&data, &core.paths.mods).unwrap().0;
-        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
-        let patch = core.db.find_mod_mut("patch").unwrap();
-        patch.generated_from = Some("base".into());
-        patch.fixed_targets.insert("patch.pak".into(), target.into());
-        core.db.profile_mut().mods.iter_mut().find(|m| m.id == "patch").unwrap().enabled = true;
-        let g = core.require_game().unwrap();
-        let library = core.mods_dir();
-        let before_game = snapshot(&game);
-        let before_library = snapshot(&library);
-        let result = game::with_test_running(true, || cli_apply_yes(&mut core, &g, &library));
-        assert_eq!(snapshot(&game), before_game);
-        assert_eq!(snapshot(&library), before_library);
-        assert_eq!(std::fs::read(&source).unwrap(), b"library-original");
-        assert_eq!(std::fs::read(game.join(target)).unwrap(), b"game-generated");
-        let error = result.err().expect("running game must be refused");
-        assert!(format!("{error:#}").contains("running"));
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

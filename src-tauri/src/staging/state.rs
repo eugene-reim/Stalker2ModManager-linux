@@ -159,7 +159,7 @@ impl fmt::Display for BeginRunError {
         match self {
             BeginRunError::AlreadyRunning { .. } => write!(
                 f,
-                "a staging run is already active; run `staging recover` first"
+                "a staging run is already active; run `s2mm vfs finish` first"
             ),
             BeginRunError::Staging(error) => write!(f, "{error:#}"),
         }

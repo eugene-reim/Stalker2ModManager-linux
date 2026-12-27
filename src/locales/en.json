@@ -479,8 +479,6 @@
   "settings.launch.lutrisHint": "Optional: fill the profile from an existing Lutris installation.",
   "settings.launch.lutrisNotFound": "No Lutris profiles found. You can enter the paths above.",
   "settings.launch.method": "Launch method",
-  "settings.launch.vfs": "VFS mode",
-  "settings.launch.vfsHint": "Expose mods through VFS (a virtual filesystem) when S2MM launches Proton. Steam installs always use it. While active, new logs, dumps and shader caches go to Overwrite and the real game folder stays unchanged.",
   "settings.launch.methodHint": "Automatic and Proton launch the game through S2MM with umu; Steam, GOG and Lutris installs use the saved launch profile.",
   "settings.launch.profileExe": "Game executable",
   "settings.launch.profilePrefix": "Wine prefix",

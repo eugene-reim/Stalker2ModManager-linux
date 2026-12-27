@@ -261,7 +261,6 @@ const state = (): AppState => {
       language: mockLanguage,
       ...settingsOverride,
       protectEngineIni,
-      vfsStaging: false,
     },
     game: waiting
       ? null

@@ -479,8 +479,6 @@
   "settings.launch.lutrisHint": "При желании заполните профиль из существующей установки в Lutris.",
   "settings.launch.lutrisNotFound": "Профили Lutris не найдены. Можно указать пути вручную выше.",
   "settings.launch.method": "Способ запуска",
-  "settings.launch.vfs": "Режим VFS",
-  "settings.launch.vfsHint": "При запуске через Proton моды подключаются через VFS (виртуальную файловую систему). Для Steam она используется всегда. В этом режиме новые логи, дампы и кэш шейдеров попадают в Overwrite, а настоящая папка игры остаётся неизменной.",
   "settings.launch.methodHint": "Автоматический режим и Proton запускают игру через S2MM с помощью umu; для установок Steam, GOG и Lutris нужен сохранённый профиль запуска.",
   "settings.launch.profileExe": "Исполняемый файл игры",
   "settings.launch.profilePrefix": "Префикс Wine",

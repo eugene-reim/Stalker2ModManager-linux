@@ -17,23 +17,6 @@ test("locale hints describe VFS write routing and accepted prefix shapes", () =>
         `${lang} ${key} still sends VFS logs to the real game folder: ${value}`,
       );
     }
-    assert.equal(
-      dict["settings.launch.vfs"],
-      lang === "ru" ? "Режим VFS" : "VFS mode",
-      `${lang} settings.launch.vfs`,
-    );
-    assert.doesNotMatch(
-      dict["settings.launch.vfs"],
-      /experimental|эксперимент/i,
-      `${lang} settings.launch.vfs must not say experimental`,
-    );
-    assert.match(dict["settings.launch.vfsHint"], /Overwrite/, `${lang} vfsHint`);
-    assert.match(
-      dict["settings.launch.vfsHint"],
-      lang === "ru" ? /папка игры/i : /real game folder/i,
-      `${lang} vfsHint`,
-    );
-    assert.match(dict["settings.launch.vfsHint"], /vfs/i, `${lang} vfsHint must name VFS`);
     for (const shape of ["drive_c", "pfx/drive_c"]) {
       assert.ok(
         dict["settings.launch.profilePrefixHint"].includes(shape),
@@ -128,6 +111,32 @@ test("launch method types and settings UI only offer auto and proton", () => {
   assert.equal(page.includes("settings.launch.steam"), false, "Steam launch label must be removed");
   assert.equal(page.includes("useSteam"), false, "Steam launch dispatch branch must be removed");
   assert.equal(read("src/devMock.ts").includes('launchMethod !== "steam"'), false);
+});
+
+test("vfsStaging and the VFS mode toggle are removed from settings, types and locales", () => {
+  const types = read("src/types.ts");
+  assert.equal(types.includes("vfsStaging"), false, "Settings type must not define vfsStaging");
+  const mock = read("src/devMock.ts");
+  assert.equal(mock.includes("vfsStaging"), false, "devMock must not set vfsStaging");
+  const page = read("src/pages/SettingsPage.tsx");
+  assert.equal(page.includes("vfsStaging"), false, "Settings UI must not reference vfsStaging");
+  assert.equal(page.includes("settings.launch.vfs"), false, "Settings UI must not render the VFS mode row");
+  assert.equal(page.includes("steamPlatform"), false, "Settings UI must not keep the dead steamPlatform variable");
+  for (const [lang, dict] of Object.entries(locales)) {
+    assert.equal("settings.launch.vfs" in dict, false, `${lang} still has settings.launch.vfs`);
+    assert.equal("settings.launch.vfsHint" in dict, false, `${lang} still has settings.launch.vfsHint`);
+    for (const key of [
+      "settings.launch.method",
+      "settings.launch.methodHint",
+      "settings.launch.profileExe",
+      "settings.launch.profilePrefix",
+      "settings.launch.profileRunner",
+      "settings.launch.lutrisGame",
+      "settings.launch.args",
+    ]) {
+      assert.equal(typeof dict[key], "string", `${lang} must keep ${key}`);
+    }
+  }
 });
 
 test("launch locales do not expose or describe Steam-client dispatch", () => {
