@@ -273,7 +273,16 @@ test("shared primitives export the standardized component set", () => {
   assert.doesNotMatch(radio, /role="radio"/);
   assertIncludes(
     radio,
-    ["mt-0.5", "accent-[var(--color-accent)]"],
+    [
+      "mt-0.5",
+      "h-[18px] w-[18px]",
+      "rounded-full",
+      "appearance-none",
+      "border-accent/70 bg-accent-soft text-accent",
+      "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40",
+      "disabled:opacity-40",
+      "radial-gradient",
+    ],
     "Radio",
   );
   assertIncludes(

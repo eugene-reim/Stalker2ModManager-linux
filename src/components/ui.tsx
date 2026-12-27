@@ -406,7 +406,11 @@ export function Radio({
       onClick={onClick}
       aria-label={label}
       aria-describedby={describedBy}
-      className="mt-0.5 shrink-0 accent-[var(--color-accent)] disabled:opacity-40"
+      className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-full border transition-colors disabled:cursor-default disabled:opacity-40 ${
+        checked
+          ? "border-accent/70 bg-accent-soft text-accent bg-[radial-gradient(circle,var(--color-accent)_0,var(--color-accent)_35%,transparent_36%)]"
+          : "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40"
+      }`}
     />
   );
 }
