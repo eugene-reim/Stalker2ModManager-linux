@@ -272,6 +272,30 @@ fn working_dir_not_found(path: impl std::fmt::Display) -> anyhow::Error {
     ))
 }
 
+/// Returns an existing physical directory for the process working directory.
+/// Virtual-only directories inside the game root fall back to the nearest
+/// existing physical ancestor, stopping at the real game root.
+fn physical_work_dir(root: &Path, directory: &Path) -> Result<PathBuf> {
+    if directory.is_dir() {
+        return Ok(directory.to_path_buf());
+    }
+    let root = normalize_absolute(root);
+    let directory = normalize_absolute(directory);
+    if !root.is_dir() || !directory.starts_with(&root) {
+        return Err(working_dir_not_found(directory.display()));
+    }
+    let mut current = directory.as_path();
+    while current != root {
+        current = current
+            .parent()
+            .ok_or_else(|| working_dir_not_found(directory.display()))?;
+        if current.is_dir() {
+            return Ok(current.to_path_buf());
+        }
+    }
+    Ok(root)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolPaths {
     pub program: PathBuf,
@@ -382,6 +406,12 @@ fn command_with_umu(
     resolve_umu: impl FnOnce(&GameProfile) -> Result<PathBuf>,
 ) -> Result<Command> {
     let resolved = resolve_paths(tool, game, plan, overwrite)?;
+    let root = game.root();
+    let work_dir = match resolved.work_dir.as_deref() {
+        Some(dir) => dir.to_path_buf(),
+        None => resolved.program.parent().unwrap_or(&root).to_path_buf(),
+    };
+    let work_dir = physical_work_dir(&root, &work_dir)?;
     let profile = launcher::saved_profile(game, settings)?;
     let umu = if extension(&resolved.program) == "sh" {
         None
@@ -395,7 +425,7 @@ fn command_with_umu(
         game.platform,
         &resolved.program,
         &tool.args,
-        resolved.work_dir.as_deref(),
+        Some(&work_dir),
         launcher::VfsPaths {
             data,
             upper: overwrite,
@@ -918,12 +948,9 @@ mod tests {
         );
         assert_eq!(
             launched.get_current_dir(),
-            Some(
-                f.game_root
-                    .join("Stalker2/Improving Stashes Loot")
-                    .as_path()
-            )
+            Some(f.game_root.join("Stalker2").as_path())
         );
+        assert!(launched.get_current_dir().unwrap().is_dir());
 
         let default_cwd = command_with_umu(
             &Tool {
@@ -940,11 +967,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             default_cwd.get_current_dir(),
-            Some(
-                f.game_root
-                    .join("Stalker2/Improving Stashes Loot")
-                    .as_path()
-            )
+            Some(f.game_root.join("Stalker2").as_path())
         );
 
         let overlay_relative = "Stalker2/Tools/Overwrite Tool/run.sh";
@@ -979,8 +1002,9 @@ mod tests {
             assert_eq!(args, [overlay_program.to_string_lossy().into_owned()]);
             assert_eq!(
                 launched.get_current_dir(),
-                Some(overlay_program.parent().unwrap())
+                Some(f.game_root.join("Stalker2").as_path())
             );
+            assert!(launched.get_current_dir().unwrap().is_dir());
         }
 
         let game_relative = "Stalker2/Real Tools/real.sh";
@@ -1006,6 +1030,67 @@ mod tests {
             launched.get_current_dir(),
             Some(f.game_root.join("Stalker2/Real Tools").as_path())
         );
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_falls_back_to_game_root_for_virtual_only_work_dir() {
+        let f = fixture("virtual-only-cwd");
+        let fake_umu = f.base.join("bin/umu-run");
+        std::fs::create_dir_all(fake_umu.parent().unwrap()).unwrap();
+        std::fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = "Improving Stashes Loot/Tools/ISL Configurator.exe";
+        let source = f.base.join("mods/isl/files/ISL Configurator.exe");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"MZ").unwrap();
+        let plan = plan_file(target, &source);
+        let virtual_program = f.game_root.join(target);
+        let virtual_work_dir = f.game_root.join("Improving Stashes Loot");
+        assert!(!virtual_program.exists());
+        assert!(!virtual_work_dir.exists());
+        let tool = Tool {
+            id: "isl".into(),
+            name: "ISL Configurator".into(),
+            path: target.into(),
+            args: "--x".into(),
+            work_dir: Some("Improving Stashes Loot".into()),
+        };
+        let launched = command_with_umu(
+            &tool,
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &plan,
+            |_| Ok(fake_umu.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            launched
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            [virtual_program.to_string_lossy().into_owned(), "--x".into()]
+        );
+        assert_eq!(launched.get_current_dir(), Some(f.game_root.as_path()));
+        assert!(launched.get_current_dir().unwrap().is_dir());
+
+        let default_cwd = command_with_umu(
+            &Tool {
+                work_dir: None,
+                ..tool.clone()
+            },
+            &f.game,
+            &f.settings,
+            &f.data,
+            &f.overwrite,
+            &plan,
+            |_| Ok(fake_umu.clone()),
+        )
+        .unwrap();
+        assert_eq!(default_cwd.get_current_dir(), Some(f.game_root.as_path()));
         std::fs::remove_dir_all(&f.base).unwrap();
     }
 
