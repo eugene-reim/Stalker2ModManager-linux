@@ -767,7 +767,7 @@ function Config({ mod }: { mod: ModView }) {
                 if (s) {
                   setState(s);
                   setOriginal(text);
-                  toast("success", s.pending ? t("mods.config.savedApply") : t("mods.config.savedDone"));
+                  toast("success", t("mods.config.savedDone"));
                 }
               }}
             >

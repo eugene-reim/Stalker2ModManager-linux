@@ -17,23 +17,6 @@ test("locale hints describe VFS write routing and accepted prefix shapes", () =>
         `${lang} ${key} still sends VFS logs to the real game folder: ${value}`,
       );
     }
-    assert.equal(
-      dict["settings.launch.vfs"],
-      lang === "ru" ? "Режим VFS" : "VFS mode",
-      `${lang} settings.launch.vfs`,
-    );
-    assert.doesNotMatch(
-      dict["settings.launch.vfs"],
-      /experimental|эксперимент/i,
-      `${lang} settings.launch.vfs must not say experimental`,
-    );
-    assert.match(dict["settings.launch.vfsHint"], /Overwrite/, `${lang} vfsHint`);
-    assert.match(
-      dict["settings.launch.vfsHint"],
-      lang === "ru" ? /папка игры/i : /real game folder/i,
-      `${lang} vfsHint`,
-    );
-    assert.match(dict["settings.launch.vfsHint"], /vfs/i, `${lang} vfsHint must name VFS`);
     for (const shape of ["drive_c", "pfx/drive_c"]) {
       assert.ok(
         dict["settings.launch.profilePrefixHint"].includes(shape),
@@ -101,10 +84,33 @@ test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run"
     "decision-7 must distinguish .sh tool preload from s2mm vfs run",
   );
   assert.doesNotMatch(decision7, /native host commands preload only/);
+  assert.match(decision7, /Amendment #105/);
+  assert.match(decision7, /VFS is the only launch mode/);
+  assert.match(
+    decision7,
+    /supersedes[^\n]*#81 `vfsStaging` setting clause/,
+    "decision-7 Amendment #105 must supersede the #81 vfsStaging clause",
+  );
   assert.match(
     behavior,
-    /recover -> apply -> launch -> watch -> finish/,
-    "BEHAVIOR must keep the non-VFS apply step",
+    /recover -> launch -> watch -> finish/,
+    "BEHAVIOR must document the VFS-only lifecycle",
+  );
+  assert.doesNotMatch(behavior, /vfsStaging/, "BEHAVIOR must not mention the removed VFS mode setting");
+  assert.doesNotMatch(
+    behavior,
+    /recover -> apply|deployment\.json|deploys into the game folder/,
+    "BEHAVIOR must not keep the legacy non-VFS apply path",
+  );
+  assert.match(
+    behavior,
+    /s2mm vfs\s+finish` recovers a pending run or stale staging lock/,
+    "BEHAVIOR must document vfs finish recovery",
+  );
+  assert.match(
+    behavior,
+    /s2mm staging` were\s+removed/,
+    "BEHAVIOR must document the removed legacy CLI commands",
   );
   assert.match(
     behavior,
@@ -115,9 +121,42 @@ test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run"
   const decision14 = read("docs/decisions/decision-14 - Launch-from-an-S2MM-profile-through-umu.md");
   assert.match(decision14, /#59/);
   assert.match(decision14, /s2mm vfs run/);
+  assert.doesNotMatch(decision14, /Launch and Apply/, "decision-14 must describe Launch only");
 
   const changelog = read("CHANGELOG.md");
   assert.match(changelog, /s2mm vfs run/);
+  assert.match(changelog, /VFS is the only launch mode/);
+});
+
+test("public docs and game-test skill describe VFS-only launch without legacy deploy wording", () => {
+  for (const path of [
+    "README.md",
+    "docs/nexus-description.bbcode",
+    "docs/nexus-description-v2.bbcode",
+    ".opencode/skills/s2mm-game-test/SKILL.md",
+  ]) {
+    const text = read(path);
+    assert.doesNotMatch(text, /vfsStaging/, `${path} must not mention the removed VFS mode setting`);
+    assert.match(
+      text,
+      /VFS is the only launch mode|mandatory VFS/i,
+      `${path} must describe VFS as the only or mandatory launch mode`,
+    );
+    assert.doesNotMatch(
+      text,
+      /legacy non-VFS|non-VFS staged runs|\bdeploys?\b|restores?\s+originals?|warns after game updates/i,
+      `${path} must not describe legacy deploy, restore or update-warning behavior`,
+    );
+  }
+  const agents = read("AGENTS.md");
+  assert.equal(
+    agents.includes("Preserve legacy launch"),
+    false,
+    "AGENTS must not preserve the removed legacy launch",
+  );
+  const game = read(".opencode/skills/s2mm-game-test/SKILL.md");
+  assert.match(game, /Steam fallback/);
+  assert.match(game, /Lutris VFS acceptance path/);
 });
 
 test("launch method types and settings UI only offer auto and proton", () => {
@@ -128,6 +167,102 @@ test("launch method types and settings UI only offer auto and proton", () => {
   assert.equal(page.includes("settings.launch.steam"), false, "Steam launch label must be removed");
   assert.equal(page.includes("useSteam"), false, "Steam launch dispatch branch must be removed");
   assert.equal(read("src/devMock.ts").includes('launchMethod !== "steam"'), false);
+});
+
+test("vfsStaging and the VFS mode toggle are removed from settings, types and locales", () => {
+  const types = read("src/types.ts");
+  assert.equal(types.includes("vfsStaging"), false, "Settings type must not define vfsStaging");
+  const mock = read("src/devMock.ts");
+  assert.equal(mock.includes("vfsStaging"), false, "devMock must not set vfsStaging");
+  const page = read("src/pages/SettingsPage.tsx");
+  assert.equal(page.includes("vfsStaging"), false, "Settings UI must not reference vfsStaging");
+  assert.equal(page.includes("settings.launch.vfs"), false, "Settings UI must not render the VFS mode row");
+  assert.equal(page.includes("steamPlatform"), false, "Settings UI must not keep the dead steamPlatform variable");
+  for (const [lang, dict] of Object.entries(locales)) {
+    assert.equal("settings.launch.vfs" in dict, false, `${lang} still has settings.launch.vfs`);
+    assert.equal("settings.launch.vfsHint" in dict, false, `${lang} still has settings.launch.vfsHint`);
+    for (const key of [
+      "settings.launch.method",
+      "settings.launch.methodHint",
+      "settings.launch.profileExe",
+      "settings.launch.profilePrefix",
+      "settings.launch.profileRunner",
+      "settings.launch.lutrisGame",
+      "settings.launch.args",
+    ]) {
+      assert.equal(typeof dict[key], "string", `${lang} must keep ${key}`);
+    }
+  }
+});
+
+test("legacy deployment settings and Apply-era state are removed from types, API and mock data", () => {
+  const types = read("src/types.ts");
+  for (const field of ["useHardlinks", "pending", "appliedAt", "deployedFiles", "gameUpdated"]) {
+    assert.equal(types.includes(field), false, `Settings/AppState must not define ${field}`);
+  }
+  const api = read("src/api.ts");
+  assert.equal(api.includes('invoke<AppState>("purge")'), false, "api must not expose purge");
+  const mock = read("src/devMock.ts");
+  assert.equal(mock.includes("useHardlinks"), false, "devMock must not set useHardlinks");
+  assert.equal(mock.includes('case "apply"'), false, "devMock must not handle apply");
+  for (const field of ["pending:", "appliedAt:", "deployedFiles:", "gameUpdated:"]) {
+    assert.equal(mock.includes(field), false, `devMock must not set ${field}`);
+  }
+  const settings = read("src/pages/SettingsPage.tsx");
+  assert.equal(settings.includes("settings.install.hardlinks"), false, "Settings must not render the hardlinks toggle");
+  assert.equal(settings.includes("useHardlinks"), false, "Settings must not read useHardlinks");
+  const mods = read("src/pages/ModsPage.tsx");
+  assert.equal(mods.includes("state.gameUpdated"), false, "ModsPage must not render the gameUpdated banner");
+  assert.equal(mods.includes("mods.banner.gameUpdated"), false, "ModsPage must not reference gameUpdated copy");
+  const detail = read("src/pages/ModDetail.tsx");
+  assert.equal(detail.includes("savedApply"), false, "ModDetail must not use savedApply copy");
+  assert.equal(detail.includes("s.pending"), false, "ModDetail must not branch on pending");
+  const shell = read("src/components/Shell.tsx");
+  assert.equal(shell.includes("shell.topbar.applyAnyway"), false, "Shell must not use the Apply-era conflict label");
+  assert.ok(
+    shell.includes("shell.topbar.dllConflictContinue"),
+    "Shell must use the renamed DLL conflict confirmation label",
+  );
+  for (const [lang, dict] of Object.entries(locales)) {
+    for (const key of [
+      "settings.install.hardlinks",
+      "settings.install.hardlinksHint",
+      "mods.config.savedApply",
+      "mods.banner.gameUpdated",
+      "shell.topbar.applyAnyway",
+    ]) {
+      assert.equal(key in dict, false, `${lang} still has ${key}`);
+    }
+    assert.equal(typeof dict["shell.topbar.dllConflictContinue"], "string", `${lang} missing dllConflictContinue`);
+    for (const [key, value] of Object.entries(dict)) {
+      assert.doesNotMatch(
+        value,
+        /click\s*[“"]?apply|нажмите\s+«применить»/i,
+        `${lang} ${key} still tells the user to click Apply: ${value}`,
+      );
+      assert.doesNotMatch(
+        value,
+        /applied to the game|применяются к игре|применения в игре/i,
+        `${lang} ${key} still describes a physical apply: ${value}`,
+      );
+    }
+    assert.match(dict["shell.topbar.stopConfirm"], /VFS|Overwrite/i, `${lang} stopConfirm must describe VFS finish`);
+    assert.doesNotMatch(
+      dict["shell.topbar.stopConfirm"],
+      /restore the game folder|восстановит папку игры/i,
+      `${lang} stopConfirm must not claim to restore the game folder`,
+    );
+    assert.doesNotMatch(
+      dict["mods.banner.duplicate"],
+      /deployed to ~mods|развёртыв/i,
+      `${lang} duplicate banner must not claim physical deployment`,
+    );
+    assert.doesNotMatch(
+      dict["settings.data.libraryHint"],
+      /backups|резервн/i,
+      `${lang} libraryHint must not mention legacy backups`,
+    );
+  }
 });
 
 test("launch locales do not expose or describe Steam-client dispatch", () => {

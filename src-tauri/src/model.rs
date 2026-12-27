@@ -1,4 +1,4 @@
-//! Persisted data model (state.json / deployment.json).
+//! Persisted data model (state.json).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,9 +161,7 @@ pub struct Settings {
     pub launch_args: String,
     /// Saved launch configuration; the game launcher never reads Lutris.
     pub game_profile: Option<GameProfile>,
-    #[serde(default = "yes")]
-    pub use_hardlinks: bool,
-    /// Append `_P` to deployed pak names so they get patch priority over the base game.
+    /// Append `_P` to planned/VFS target pak names so they get patch priority over the base game.
     /// Only used in flat mode; preserve mode keeps the archive's names.
     #[serde(default = "yes")]
     pub add_p_suffix: bool,
@@ -187,10 +185,7 @@ pub struct Settings {
     /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
-    /// Expose mods through a per-process VFS instead of copying them into
-    /// the game folder when S2MM owns the Proton launch.
-    #[serde(default)]
-    pub vfs_staging: bool,
+    /// MangoHud overlay settings rendered into `<data>/mangohud.conf`.
     pub mangohud: MangoHudSettings,
 }
 
@@ -207,7 +202,6 @@ impl Default for Settings {
             launch_method: LaunchMethod::Auto,
             launch_args: String::new(),
             game_profile: None,
-            use_hardlinks: true,
             add_p_suffix: true,
             preserve_structure: true,
             nexus_api_key: None,
@@ -218,7 +212,6 @@ impl Default for Settings {
             library_dir: None,
             language: auto_language(),
             protect_engine_ini: true,
-            vfs_staging: false,
             mangohud: MangoHudSettings::default(),
         }
     }
@@ -403,7 +396,11 @@ impl Default for Db {
             version: 1,
             settings: Settings::default(),
             mods: Vec::new(),
-            profiles: vec![Profile { id: "default".into(), name: "Default".into(), mods: Vec::new() }],
+            profiles: vec![Profile {
+                id: "default".into(),
+                name: "Default".into(),
+                mods: Vec::new(),
+            }],
             active_profile: "default".into(),
             tools: Vec::new(),
         }
@@ -451,10 +448,14 @@ impl Db {
         let ids: Vec<String> = self.mods.iter().map(|m| m.id.clone()).collect();
         for p in &mut self.profiles {
             let mut seen = std::collections::HashSet::new();
-            p.mods.retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
+            p.mods
+                .retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
             for id in &ids {
                 if !p.mods.iter().any(|e| &e.id == id) {
-                    p.mods.push(ProfileMod { id: id.clone(), enabled: false });
+                    p.mods.push(ProfileMod {
+                        id: id.clone(),
+                        enabled: false,
+                    });
                 }
             }
         }
@@ -462,7 +463,9 @@ impl Db {
             let stale = m.update.as_ref().is_some_and(|update| {
                 update.available
                     && match (&update.latest_version, &m.version) {
-                        (Some(latest), Some(current)) => !crate::util::version_is_newer(latest, current),
+                        (Some(latest), Some(current)) => {
+                            !crate::util::version_is_newer(latest, current)
+                        }
                         _ => false,
                     }
             });
@@ -473,63 +476,72 @@ impl Db {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DeployedFile {
-    /// Game-relative path with forward slashes.
-    pub target: String,
-    pub source: String,
-    pub mod_id: String,
-    pub size: u64,
-    pub mtime: u64,
-    /// Where the original game file was moved before we overwrote it.
-    pub backup: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DeployedDir {
-    /// Game-relative folder path with forward slashes.
-    pub target: String,
-    pub mod_id: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Deployment {
-    pub game_path: String,
-    pub fingerprint: String,
-    pub applied_at: u64,
-    pub game_build: Option<String>,
-    pub files: Vec<DeployedFile>,
-    /// Folders created by S2MM for force-installed directory targets.
-    pub dirs: Vec<DeployedDir>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn saves_proton_as_a_launch_method() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["launchMethod"],
+            "proton"
+        );
     }
 
     #[test]
-    fn settings_default_serializes_vfs_staging() {
-        let value = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(value["vfsStaging"], false);
-        let enabled: Settings =
-            serde_json::from_value(serde_json::json!({"vfsStaging": true})).unwrap();
-        assert!(enabled.vfs_staging);
+    fn legacy_vfs_staging_setting_loads_safely_and_is_not_saved() {
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            default.get("vfsStaging").is_none(),
+            "default settings must not contain vfsStaging: {default}"
+        );
+        for enabled in [true, false] {
+            let legacy: Settings =
+                serde_json::from_value(serde_json::json!({"vfsStaging": enabled}))
+                    .expect("legacy vfsStaging must load without error");
+            let saved = serde_json::to_value(legacy).unwrap();
+            assert!(
+                saved.get("vfsStaging").is_none(),
+                "legacy vfsStaging must be dropped when saved: {saved}"
+            );
+            assert_eq!(saved, default, "legacy vfsStaging must not change settings");
+        }
+    }
+
+    #[test]
+    fn legacy_use_hardlinks_setting_loads_safely_and_is_not_saved() {
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            default.get("useHardlinks").is_none(),
+            "default settings must not contain useHardlinks: {default}"
+        );
+        for enabled in [true, false] {
+            let legacy: Settings =
+                serde_json::from_value(serde_json::json!({"useHardlinks": enabled}))
+                    .expect("legacy useHardlinks must load without error");
+            let saved = serde_json::to_value(legacy).unwrap();
+            assert!(
+                saved.get("useHardlinks").is_none(),
+                "legacy useHardlinks must be dropped when saved: {saved}"
+            );
+            assert_eq!(
+                saved, default,
+                "legacy useHardlinks must not change settings"
+            );
+        }
     }
 
     #[test]
     fn legacy_steam_launch_method_migrates_to_auto() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
         assert_eq!(settings.launch_method, LaunchMethod::Auto);
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "auto");
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["launchMethod"],
+            "auto"
+        );
     }
 
     #[test]

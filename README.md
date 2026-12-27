@@ -26,7 +26,7 @@ The source is available under the MIT License. Use it, change it, fork it, impro
 
 ### Mod installation
 
-Drop ZIP, 7z or RAR archives, loose `.pak` / `.utoc` / `.ucas` files, DLL/ASI plugins or folders into the app. S2MM recognises classic pak mods, Zone Kit mods, UE4SS Lua mods and binary plugins, and places them in the appropriate locations.
+Drop ZIP, 7z or RAR archives, loose `.pak` / `.utoc` / `.ucas` files, DLL/ASI plugins or folders into the app. S2MM recognises classic pak mods, Zone Kit mods, UE4SS Lua mods and binary plugins, and maps them to the appropriate destinations in the game folder.
 
 Mods with FOMOD installers or multiple variants get an options dialog. You can revisit those choices later without downloading the archive again.
 
@@ -37,7 +37,7 @@ Right-click a mod (or use the hover “⋯” button, `Shift+F10`) for a context
 <details>
 <summary>Installation formats and destinations</summary>
 
-| Mod type                               | Destination inside the game folder                                                                         |
+| Mod type                               | Virtual destination inside the game folder                                                                 |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Classic pak mods                       | `Stalker2/Content/Paks/~mods`, keeping the archive's folders and file names (a bare pak stays at the root) |
 | Pak/NewContent/OverrideContent wrapper | `Stalker2/Content/Paks/~mods/<Mod>/Windows/...`, keeping the full folder structure                         |
@@ -47,9 +47,9 @@ Right-click a mod (or use the hover “⋯” button, `Shift+F10`) for a context
 | ASI plugins                            | `Binaries/Win64`; they require an ASI loader such as `dsound.dll` or `version.dll`                         |
 | Loose game files                       | Their matching path inside `Stalker2/`                                                                     |
 
-UE4SS must be installed manually. S2MM still deploys Lua mods into its `Mods` folder, but it does not download, update or check UE4SS.
+UE4SS must be installed manually. S2MM makes Lua mods available to its `Mods` folder through the VFS, but it does not download, update or check UE4SS.
 
-By default S2MM no longer renames pak files or flattens their folders: archives are deployed with the same names and structure they have, like a manual install and like Mod Organizer 2. The old flat behaviour (numbered names plus `_P`) is still available in Settings if a mod needs it. A mod whose every file is overwritten by a higher-priority mod is marked as fully overwritten.
+By default S2MM no longer renames pak files or flattens their folders: mods keep the same names and structure they have, like a manual install and like Mod Organizer 2. The old flat behaviour (numbered names plus `_P`) is still available in Settings if a mod needs it. A mod whose every file is overwritten by a higher-priority mod is marked as fully overwritten.
 
 ![Installer options](docs/media/02-options.png)
 
@@ -57,7 +57,7 @@ By default S2MM no longer renames pak files or flattens their folders: archives 
 
 ### Load order and conflicts
 
-Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is deployed, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another, or preview an auto-sort suggestion before applying it.
+Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is active, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another, or preview an auto-sort suggestion before applying it.
 
 Conflict detection reads pak and IoStore indexes. It helps identify overlapping content; it does not establish whether an entire mod collection is compatible.
 
@@ -72,15 +72,15 @@ Conflict detection reads pak and IoStore indexes. It helps identify overlapping 
 
 </details>
 
-### Profiles and deployment
+### Profiles and VFS
 
-Keep separate mod profiles, starting from the single built-in **Default** profile. Every profile uses the same global game installation; there is no built-in Vanilla profile and no vanilla restore flow. Mods live in a separate library. On Steam installations, and on other installations with VFS mode enabled, S2MM launches the game with a per-process VFS so the original game files stay untouched; in non-VFS staged runs it deploys into the game folder with backups and restores the original files on finish.
+Keep separate mod profiles, starting from the single built-in **Default** profile. Every profile uses the same global game installation; there is no built-in Vanilla profile and no vanilla restore flow. Mods live in a separate library. S2MM launches the game and external tools with a per-process VFS on Steam, GOG and Lutris, so the original game files stay untouched and no mod files are copied into the game folder. VFS is the only launch mode; there is no file deployment, backup or restore workflow and no manual Apply step.
 
-S2MM keeps a recovery copy of its state and metadata alongside staged mods. If library entries need to be recovered, they are added disabled so you can review them before applying anything.
+S2MM keeps a recovery copy of its state and metadata. If library entries need to be recovered, they are added disabled so you can review them before enabling them.
 
 ### Overwrite
 
-Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite is applied on every Run and wins over mods. Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite. Logs stay in the game folder and are not captured. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
+Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite participates in every Run and wins over mods. Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite; logs, crash dumps and shader cache are captured there. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
 
 ### Mod settings and key bindings
 

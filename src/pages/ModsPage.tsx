@@ -781,7 +781,6 @@ export function ModsPage() {
             {t("mods.banner.asiLoader")}
           </Banner>
         )}
-        {state.gameUpdated && <Banner tone="info">{t("mods.banner.gameUpdated")}</Banner>}
         {duplicatePair && (
           <Banner
             tone="accent"

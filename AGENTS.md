@@ -63,7 +63,7 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   `Stalker2/Binaries/Win64/*.dll` and names in `plan::INJECTION_NAMES`.
   Renaming cannot verify export or proxy compatibility.
 - Steam-first independent launch must respect normal ownership and DRM; no
-  automatic game update or modification. Preserve legacy launch until validated.
+  automatic game update or modification. VFS is the only launch mode.
 - Fedora native RPM is the primary local build and verification artifact;
   AppImage is release-only and stays portable, alongside `.deb` as a release
   format. Existing packages and verification procedures remain valid until
