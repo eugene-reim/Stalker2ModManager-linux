@@ -33,6 +33,50 @@ export interface Settings {
   language: string;
   protectEngineIni: boolean;
   vfsStaging: boolean;
+  mangohud: MangoHudSettings;
+}
+
+export interface MangoHudSettings {
+  enabled: boolean;
+  fps: boolean;
+  frameTiming: boolean;
+  low1Percent: boolean;
+  low01Percent: boolean;
+  frameCount: boolean;
+  refreshRate: boolean;
+  gpuStats: boolean;
+  gpuTemp: boolean;
+  gpuJunctionTemp: boolean;
+  gpuCoreClock: boolean;
+  gpuMemClock: boolean;
+  gpuPower: boolean;
+  gpuFan: boolean;
+  cpuStats: boolean;
+  cpuTemp: boolean;
+  cpuMhz: boolean;
+  cpuPower: boolean;
+  coreLoad: boolean;
+  coreBars: boolean;
+  vram: boolean;
+  ram: boolean;
+  swap: boolean;
+  procmem: boolean;
+  gpuName: boolean;
+  vulkanDriver: boolean;
+  wine: boolean;
+  engineVersion: boolean;
+  throttlingStatus: boolean;
+  time: boolean;
+  battery: boolean;
+  resolution: boolean;
+  position: string;
+  fontSize: number;
+  backgroundAlpha: number;
+  compact: boolean;
+  horizontal: boolean;
+  textOutline: boolean;
+  fpsLimit: number;
+  extra: string;
 }
 
 export interface SortEntry {

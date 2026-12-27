@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { Button, Field, Input, Toggle, platformLabel } from "../components/ui";
 import { Select } from "../components/Select";
 import { AboutSection } from "../components/About";
+import { MangoHudPanel } from "../components/MangoHudPanel";
 import type { DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
 
@@ -93,7 +94,6 @@ export function SettingsPage() {
   const save = async (patch: Partial<Settings>) => {
     const next = await run(() => api.saveSettings({ ...s, ...patch }));
     if (next) setState(next);
-    return next;
   };
 
   const browseGame = async () => {
@@ -316,6 +316,10 @@ export function SettingsPage() {
               </Button>
             </div>
           </Field>
+        </Section>
+
+        <Section title={t("settings.section.mangohud")}>
+          <MangoHudPanel settings={s.mangohud} onSave={(mangohud) => save({ mangohud })} />
         </Section>
 
         <Section title={t("settings.section.installation")}>
