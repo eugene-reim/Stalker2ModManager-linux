@@ -28,10 +28,18 @@ fn write(path: &Path, text: &str) {
 
 fn tree(root: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
         entries.sort();
         for path in entries {
-            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             let is_dir = path.is_dir();
             out.push(format!("{rel}{}", if is_dir { "/" } else { "" }));
             if is_dir {
@@ -518,7 +526,10 @@ fn failed_read_write_fopen_and_freopen_keep_whiteout() {
         "base-only.txt",
         "dir/base-dir.txt",
     ] {
-        assert!(upper.join(".s2mm-whiteout").join(rel).is_file(), "missing whiteout marker {rel}");
+        assert!(
+            upper.join(".s2mm-whiteout").join(rel).is_file(),
+            "missing whiteout marker {rel}"
+        );
     }
     assert!(!upper.join("dir").exists());
 
@@ -571,11 +582,26 @@ int main(int argc, char **argv) {
             "failed {op} on {rel} cleared the whiteout"
         );
     }
-    assert!(!upper.join("dir").exists(), "failed r+ probes created Overwrite parents");
-    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
-    assert_eq!(fs::read_to_string(root.join("dir/base-dir.txt")).unwrap(), "base-dir");
-    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
-    assert_eq!(fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(), "mod-dir");
+    assert!(
+        !upper.join("dir").exists(),
+        "failed r+ probes created Overwrite parents"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("base-only.txt")).unwrap(),
+        "base"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dir/base-dir.txt")).unwrap(),
+        "base-dir"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
+        "mod"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("dir/mod-dir.txt")).unwrap(),
+        "mod-dir"
+    );
 
     let output = run_sh(
         "set -eu\n[ ! -e \"$1/mod-only.txt\" ]\n[ ! -e \"$1/dir/mod-dir.txt\" ]\n[ ! -e \"$1/base-only.txt\" ]\n[ ! -e \"$1/dir/base-dir.txt\" ]\n",
@@ -596,7 +622,10 @@ int main(int argc, char **argv) {
         &[],
     );
     assert_success(&output);
-    assert_eq!(fs::read_to_string(upper.join("mod-only.txt")).unwrap(), "recreated");
+    assert_eq!(
+        fs::read_to_string(upper.join("mod-only.txt")).unwrap(),
+        "recreated"
+    );
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
 }
 
@@ -689,7 +718,13 @@ int main(int argc, char **argv) {
         root.join("mod-only.txt"),
         root.join("over.txt"),
     ];
-    for op in ["open-excl", "openat-excl", "openat-rel-excl", "fopen-wx", "freopen-wx"] {
+    for op in [
+        "open-excl",
+        "openat-excl",
+        "openat-rel-excl",
+        "fopen-wx",
+        "freopen-wx",
+    ] {
         for path in &targets {
             let output = Command::new(&helper)
                 .arg(op)
@@ -703,12 +738,33 @@ int main(int argc, char **argv) {
             assert_success(&output);
         }
     }
-    assert_eq!(tree(&root), before_root, "exclusive failure changed the game root");
-    assert_eq!(tree(&layer), before_layer, "exclusive failure changed the mod layer");
-    assert_eq!(tree(&upper), before_upper, "exclusive failure changed Overwrite or whiteouts");
-    assert_eq!(fs::read_to_string(root.join("base-only.txt")).unwrap(), "base");
-    assert_eq!(fs::read_to_string(root.join("nested/base.txt")).unwrap(), "nested-base");
-    assert_eq!(fs::read_to_string(layer.join("mod-only.txt")).unwrap(), "mod");
+    assert_eq!(
+        tree(&root),
+        before_root,
+        "exclusive failure changed the game root"
+    );
+    assert_eq!(
+        tree(&layer),
+        before_layer,
+        "exclusive failure changed the mod layer"
+    );
+    assert_eq!(
+        tree(&upper),
+        before_upper,
+        "exclusive failure changed Overwrite or whiteouts"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("base-only.txt")).unwrap(),
+        "base"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("nested/base.txt")).unwrap(),
+        "nested-base"
+    );
+    assert_eq!(
+        fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
+        "mod"
+    );
     assert_eq!(fs::read_to_string(upper.join("over.txt")).unwrap(), "over");
     assert_eq!(
         fs::read_to_string(upper.join(".s2mm-whiteout/deleted.txt")).unwrap(),
@@ -726,8 +782,14 @@ int main(int argc, char **argv) {
         .output()
         .unwrap();
     assert_success(&output);
-    assert_eq!(fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(), "created");
-    assert!(!created.exists(), "exclusive create leaked into the real game root");
+    assert_eq!(
+        fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(),
+        "created"
+    );
+    assert!(
+        !created.exists(),
+        "exclusive create leaked into the real game root"
+    );
 
     let output = Command::new(&helper)
         .arg("open-excl")
@@ -749,6 +811,7 @@ fn both_shim_bitnesses_load_for_matching_process_classes() {
     let upper = dir.join("upper");
     write(&root.join("dir/real.txt"), "real");
     write(&layer.join("dir/mod.txt"), "mod");
+    write(&upper.join("dir/over.txt"), "over");
     let shim64 = dir.join("s2mm-vfs.so");
     let shim32 = dir.join("s2mm-vfs32.so");
     fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
@@ -809,6 +872,101 @@ int main(int argc, char **argv) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let meta_source = dir.join("meta_probe32.c");
+    fs::write(
+        &meta_source,
+        r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *stage) {
+    fprintf(stderr, "failed: %s\n", stage);
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char path[4096];
+    struct stat64 st;
+    memset(&st, 0xAA, sizeof st);
+    snprintf(path, sizeof path, "%s/dir/mod.txt", root);
+    if (stat64(path, &st) != 0) return fail("stat64 path");
+    if (st.st_size != 3) return fail("stat64 size");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("stat64 inode layout");
+    if (st.st_blksize < 512) return fail("stat64 blksize layout");
+    memset(&st, 0xAA, sizeof st);
+    if (lstat64(path, &st) != 0) return fail("lstat64 path");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("lstat64 inode layout");
+    memset(&st, 0xAA, sizeof st);
+    snprintf(path, sizeof path, "%s/dir/over.txt", root);
+    if (fstatat64(AT_FDCWD, path, &st, 0) != 0) return fail("fstatat64 path");
+    if (st.st_size != 4) return fail("fstatat64 size");
+    if (st.st_ino == 0 || st.st_ino == 0xAAAAAAAAAAAAAAAAULL) return fail("fstatat64 inode layout");
+    if (st.st_blksize < 512) return fail("fstatat64 blksize layout");
+
+    snprintf(path, sizeof path, "%s/dir", root);
+    DIR *d = opendir(path);
+    if (!d) return fail("opendir");
+    int seen_mod = 0, seen_real = 0, seen_over = 0;
+    struct dirent64 *entry;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, "mod.txt")) seen_mod = 1;
+        if (!strcmp(entry->d_name, "real.txt")) seen_real = 1;
+        if (!strcmp(entry->d_name, "over.txt")) seen_over = 1;
+    }
+    closedir(d);
+    if (!seen_mod || !seen_real || !seen_over) return fail("readdir64 merged entries");
+
+    snprintf(path, sizeof path, "%s/dir/over.txt", root);
+    if (truncate64(path, (off64_t)4294967298LL) != 0) return fail("truncate64 grow");
+    memset(&st, 0xAA, sizeof st);
+    if (stat64(path, &st) != 0) return fail("stat64 after truncate");
+    if (st.st_size != (off64_t)4294967298LL) return fail("truncate64 kept 64-bit length");
+    if (truncate64(path, 2) != 0) return fail("truncate64 shrink");
+    memset(&st, 0xAA, sizeof st);
+    if (stat64(path, &st) != 0) return fail("stat64 after shrink");
+    if (st.st_size != 2) return fail("truncate64 shrink size");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let meta = dir.join("meta_probe32");
+    let build = Command::new(compiler)
+        .arg("-m32")
+        .arg("-o")
+        .arg(&meta)
+        .arg(&meta_source)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "compile meta_probe32: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = Command::new(&meta)
+        .arg(&root)
+        .env("LD_PRELOAD", &preload)
+        .env("S2MM_VFS_ROOT", &root)
+        .env("S2MM_VFS_UPPER", &upper)
+        .env("S2MM_VFS_LAYER", &layer)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "32-bit metadata probe failed with {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("dir/over.txt")).unwrap(),
+        "ov"
+    );
     assert_eq!(
         fs::read_to_string(root.join("dir/real.txt")).unwrap(),
         "real"
