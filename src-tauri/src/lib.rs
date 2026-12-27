@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use tauri::{AppHandle, Emitter, Manager, State};
 use util::{now, read_json, write_json};
@@ -3434,17 +3434,74 @@ fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<l
     Ok(launcher::LaunchSpec { argv, cwd, env })
 }
 
+static VFS_RUN_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+static VFS_RUN_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn forward_vfs_run_signal(signal: libc::c_int) {
+    VFS_RUN_SIGNAL.store(signal, Ordering::SeqCst);
+    let pgid = VFS_RUN_CHILD_PGID.load(Ordering::SeqCst);
+    if pgid > 0 {
+        unsafe {
+            libc::kill(-pgid, signal);
+        }
+    }
+}
+
+struct VfsRunSignalGuard {
+    old_int: libc::sigaction,
+    old_term: libc::sigaction,
+}
+
+impl VfsRunSignalGuard {
+    fn install() -> Result<Self> {
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        VFS_RUN_SIGNAL.store(0, Ordering::SeqCst);
+        let handler: extern "C" fn(libc::c_int) = forward_vfs_run_signal;
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler as usize;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        action.sa_flags = libc::SA_RESTART;
+        let mut old_int: libc::sigaction = unsafe { std::mem::zeroed() };
+        let mut old_term: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGINT, &action, &mut old_int) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("install SIGINT handler");
+        }
+        if unsafe { libc::sigaction(libc::SIGTERM, &action, &mut old_term) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::sigaction(libc::SIGINT, &old_int, std::ptr::null_mut());
+            }
+            return Err(error).context("install SIGTERM handler");
+        }
+        Ok(Self { old_int, old_term })
+    }
+}
+
+impl Drop for VfsRunSignalGuard {
+    fn drop(&mut self) {
+        VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.old_int, std::ptr::null_mut());
+            libc::sigaction(libc::SIGTERM, &self.old_term, std::ptr::null_mut());
+        }
+    }
+}
+
 fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec) -> Result<()> {
     let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
     let operation = staging.lock_operation()?;
     staging.ensure_run_stopped()?;
     vfs::shim::ensure_shim(&core.paths.data)?;
+    let signals = VfsRunSignalGuard::install()?;
     begin_vfs_run(core, game, &staging)?;
     let watched = match std::fs::File::open(&staging.paths.lock) {
         Ok(file) => file,
         Err(error) => {
-            let _ = staging.finish_run_locked(&game.root());
-            return Err(error.into());
+            return match staging.finish_run_locked(&game.root()) {
+                Ok(_) => Err(error.into()),
+                Err(cleanup_error) => Err(anyhow::Error::new(error)
+                    .context(format!("VFS cleanup also failed: {cleanup_error:#}"))),
+            };
         }
     };
     let execution = (|| -> Result<ExitStatus> {
@@ -3456,9 +3513,41 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
         let mut child = command
             .spawn()
             .with_context(|| format!("Could not start {}", spec.argv[0]))?;
-        child
-            .wait()
-            .with_context(|| format!("Could not wait for {}", spec.argv[0]))
+        let pgid = child.id() as i32;
+        VFS_RUN_CHILD_PGID.store(pgid, Ordering::SeqCst);
+        let pending = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+        if pending > 0 {
+            unsafe {
+                libc::kill(-pgid, pending);
+            }
+        }
+        if let Err(error) = staging.record_session(
+            staging::state::RunKind::Tool,
+            None,
+            Some("s2mm vfs run".into()),
+            Some(child.id()),
+        ) {
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+            let _ = child.wait();
+            VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+            return Err(error.context("record the VFS run process"));
+        }
+        match child.wait() {
+            Ok(status) => {
+                VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+                Ok(status)
+            }
+            Err(error) => {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                VFS_RUN_CHILD_PGID.store(0, Ordering::SeqCst);
+                Err(error).with_context(|| format!("Could not wait for {}", spec.argv[0]))
+            }
+        }
     })();
     let cleanup = (|| -> Result<()> {
         if staging.finish_watched_run_locked(&game.root(), &watched)?.is_some() {
@@ -3466,6 +3555,8 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
         }
         Ok(())
     })();
+    let interrupted_signal = VFS_RUN_SIGNAL.load(Ordering::SeqCst);
+    drop(signals);
     drop(operation);
     let status = match (execution, cleanup) {
         (Ok(status), Ok(())) => status,
@@ -3475,11 +3566,15 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
             return Err(error.context(format!("VFS cleanup also failed: {cleanup_error:#}")));
         }
     };
-    if !status.success() {
+    if !status.success() || interrupted_signal > 0 {
         use std::os::unix::process::ExitStatusExt;
-        let code = status
-            .code()
-            .unwrap_or_else(|| status.signal().map(|signal| 128 + signal).unwrap_or(1));
+        let code = if interrupted_signal > 0 && status.success() {
+            128 + interrupted_signal
+        } else {
+            status
+                .code()
+                .unwrap_or_else(|| status.signal().map(|signal| 128 + signal).unwrap_or(1))
+        };
         std::process::exit(code);
     }
     Ok(())

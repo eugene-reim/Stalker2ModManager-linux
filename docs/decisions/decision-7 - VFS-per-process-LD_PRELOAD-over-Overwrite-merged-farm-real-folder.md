@@ -32,7 +32,7 @@ Amendment #81 (2026-12-26) renames the subsystem to VFS and removes the old name
 
 Amendment #59 (2026-12-27) adds external tools and native CLI commands to the VFS:
 - External tools (`Db.tools`) launch through the VFS with the saved launch profile and the full VFS run lifecycle. `.exe`, `.bat` and `.cmd` use the profile's Proton/umu runtime, `.sh` runs natively, and writes follow the same Overwrite and winning-mod-source rules so the real game folder stays unchanged.
-- The shim builds and embeds both ELF classes (`s2mm-vfs.so` and `s2mm-vfs32.so`). Wine/Proton launches preload both paths so each Wine process loads its matching class; native host commands preload only the 64-bit host shim.
+- The shim builds and embeds both ELF classes (`s2mm-vfs.so` and `s2mm-vfs32.so`). Wine/Proton launches and `.sh` external tools preload both paths so each process loads its matching class; `s2mm vfs run` preloads only the 64-bit host shim.
 - The CLI exposes `s2mm vfs farm|launch|run|session|finish`, extending the #81 list with `run`. `s2mm vfs run [--dry-run] -- <program> [args...]` runs a native command with `LD_PRELOAD` set to the host shim and `S2MM_VFS_ROOT/UPPER/LAYER/ALIAS` against the current farm and Overwrite. Stdio stays visible, the exit status propagates, and the staging lock and VFS session are begun and cleaned up on success and error. It requires no launch profile or umu; `--dry-run` prints argv, cwd and env JSON without staging.
 <!-- SECTION:DECISION:END -->
 

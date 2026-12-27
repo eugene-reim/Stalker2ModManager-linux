@@ -146,10 +146,13 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `s2mm vfs farm` builds or rebuilds the merged layer, `s2mm vfs session`
   inspects the active session state, and `s2mm vfs finish` clears the session
   file and per-run work directory headlessly.
-- The top bar has one Run/Stop button. Run game and Run tool both perform the
-  full staging lifecycle (recover -> launch -> watch -> finish). Run tool
-  always uses the VFS regardless of the VFS mode setting; VFS runs never apply
-  files into the game folder. Each owned launch has its own systemd scope.
+- The top bar has one Run/Stop button. Run tool always uses the VFS
+  regardless of the VFS mode setting and runs the VFS lifecycle
+  (recover -> launch -> watch -> finish). Run game uses that VFS lifecycle in
+  VFS mode and runs the non-VFS lifecycle
+  (recover -> apply -> launch -> watch -> finish) when VFS mode is off. No
+  VFS run applies files into the game folder. Each owned launch has its own
+  systemd scope.
   Stop terminates that scope after confirmation, even after S2MM restarts.
   Stop does not save in-game edits. If S2MM cannot determine whether the scope
   is still running, it leaves staging intact for later recovery.
@@ -186,10 +189,14 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   and `.cmd` use the profile's Proton/umu runtime, and `.sh` runs natively on
   Linux. Program and working directory paths may be absolute or relative to
   the game folder; virtual-only paths resolve through the active plan and
-  Overwrite, and working directories fall back to the nearest existing
-  physical ancestor. Arguments are parsed into argv without a shell. Tool runs
-  use the full VFS lifecycle, their writes land in Overwrite or the winning
-  mod source, and the real game folder stays unchanged.
+  Overwrite. A virtual working directory inside the game folder without a
+  physical counterpart falls back to the nearest existing physical ancestor;
+  an existing absolute directory outside the game folder is used as-is, and a
+  missing one is an error. Arguments are parsed into argv without a shell.
+  Tool runs use the full VFS lifecycle, their writes land in Overwrite or the
+  winning mod source, and the real game folder stays unchanged. `.sh` tools
+  preload both shim classes (`s2mm-vfs.so` and `s2mm-vfs32.so`); `s2mm vfs run`
+  preloads only the 64-bit host shim.
 - Unclassified files can be force-installed through `ModEntry.forced_files`
   (logical path -> target). An empty value means “derive the target”: from the
   closest selected ancestor folder, otherwise `Stalker2/<logical>`.

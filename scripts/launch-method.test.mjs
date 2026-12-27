@@ -95,6 +95,22 @@ test("BEHAVIOR and decisions record VFS tools, the 32-bit shim and s2mm vfs run"
   assert.match(decision7, /Amendment #59/);
   assert.match(decision7, /s2mm-vfs32\.so/);
   assert.match(decision7, /farm\|launch\|run\|session\|finish/);
+  assert.match(
+    decision7,
+    /\.sh` external tools preload both paths/,
+    "decision-7 must distinguish .sh tool preload from s2mm vfs run",
+  );
+  assert.doesNotMatch(decision7, /native host commands preload only/);
+  assert.match(
+    behavior,
+    /recover -> apply -> launch -> watch -> finish/,
+    "BEHAVIOR must keep the non-VFS apply step",
+  );
+  assert.match(
+    behavior,
+    /virtual working directory inside the game folder/,
+    "BEHAVIOR must qualify the working-directory fallback",
+  );
 
   const decision14 = read("docs/decisions/decision-14 - Launch-from-an-S2MM-profile-through-umu.md");
   assert.match(decision14, /#59/);
