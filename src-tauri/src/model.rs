@@ -172,6 +172,18 @@ pub struct Settings {
     /// "auto" (system language), "en" or "ru".
     #[serde(default = "auto_language")]
     pub language: String,
+    #[serde(default = "yes")]
+    pub collapsible_separators: bool,
+    #[serde(default = "yes")]
+    pub separator_summary: bool,
+    #[serde(default = "yes")]
+    pub separator_highlight_group: bool,
+    #[serde(default = "yes")]
+    pub separator_scrollbar_colors: bool,
+    #[serde(default = "yes")]
+    pub mod_scrollbar_marks: bool,
+    /// Last separator color chosen in S2MM, reused for new separators.
+    pub last_separator_color: Option<String>,
     /// MangoHud overlay settings rendered into `<data>/mangohud.conf`.
     pub mangohud: MangoHudSettings,
 }
@@ -197,6 +209,12 @@ impl Default for Settings {
             check_updates_on_start: true,
             library_dir: None,
             language: auto_language(),
+            collapsible_separators: true,
+            separator_summary: true,
+            separator_highlight_group: true,
+            separator_scrollbar_colors: true,
+            mod_scrollbar_marks: true,
+            last_separator_color: None,
             protect_engine_ini: true,
             mangohud: MangoHudSettings::default(),
         }

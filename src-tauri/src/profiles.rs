@@ -199,6 +199,47 @@ pub fn save_profile(root: &Path, name: &str, data: &ProfileData) -> Result<()> {
     Ok(())
 }
 
+/// Writes only `[UserInterface] collapsed_separators` to the profile's
+/// settings.ini, leaving modlist.txt untouched.
+pub fn save_collapsed(root: &Path, name: &str, collapsed: &BTreeSet<String>) -> Result<()> {
+    if !safe_existing_name(name) {
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
+    }
+    let dir = root.join(name);
+    if !dir.join("modlist.txt").is_file() {
+        bail!(tr!(
+            "Profile not found: {name}",
+            "Профиль не найден: {name}",
+            name = name
+        ));
+    }
+    write_collapsed_settings(&dir, collapsed)
+}
+
+/// Applies a collapsed-separator list update to every profile, rewriting only
+/// profiles whose settings.ini changed.
+pub fn update_all_collapsed(
+    root: &Path,
+    mut f: impl FnMut(&mut BTreeSet<String>) -> bool,
+) -> Result<()> {
+    for name in scan_profiles(root) {
+        let dir = root.join(&name);
+        let text = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
+        let mut collapsed: BTreeSet<String> =
+            mo2::ini_get_list(&text, "UserInterface", "collapsed_separators")
+                .into_iter()
+                .collect();
+        if f(&mut collapsed) {
+            write_collapsed_settings(&dir, &collapsed)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn normalize_entries(
     entries: Vec<ProfileEntry>,
     known: &BTreeSet<String>,
@@ -837,6 +878,83 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("B/settings.ini")).unwrap(),
             "x=1\r\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_collapsed_writes_settings_ini_only_and_preserves_other_keys() {
+        let root = temp("collapsed-save");
+        ensure_default_profile(&root).unwrap();
+        let dir = root.join("Default");
+        let modlist_before = std::fs::read(dir.join("modlist.txt")).unwrap();
+        std::fs::write(
+            dir.join("settings.ini"),
+            "; keep comment\r\n[Other]\r\nx=1\r\n[userinterface]\r\ncollapsed_separators=Old\r\nkeep=yes\r\n",
+        )
+        .unwrap();
+        let collapsed = BTreeSet::from(["Group".to_string(), "A, B".to_string()]);
+        save_collapsed(&root, "Default", &collapsed).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("modlist.txt")).unwrap(),
+            modlist_before,
+            "collapsed updates must not rewrite modlist.txt"
+        );
+        let settings = std::fs::read_to_string(dir.join("settings.ini")).unwrap();
+        assert!(settings.contains("; keep comment\r\n"), "{settings}");
+        assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
+        assert!(settings.contains("keep=yes\r\n"), "{settings}");
+        assert_eq!(
+            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            vec!["A, B".to_string(), "Group".to_string()]
+        );
+        assert!(save_collapsed(&root, "Missing", &collapsed).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_all_collapsed_rewrites_only_changed_profiles() {
+        let root = temp("collapsed-all");
+        for (name, items) in [("A", "Group"), ("B", "Group, Solo"), ("C", "Other")] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("modlist.txt"),
+                format!("{}\r\n", mo2::MODLIST_HEADER),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("settings.ini"),
+                format!("[UserInterface]\r\ncollapsed_separators={items}\r\notherKey=keep\r\n"),
+            )
+            .unwrap();
+        }
+        let c_before = std::fs::read(root.join("C/settings.ini")).unwrap();
+        update_all_collapsed(&root, |set| {
+            if set.remove("Group") {
+                set.insert("Renamed".to_string());
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap();
+        for name in ["A", "B"] {
+            let settings = std::fs::read_to_string(root.join(name).join("settings.ini")).unwrap();
+            assert!(settings.contains("otherKey=keep"), "{name}: {settings}");
+            let items = mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+            assert!(items.contains(&"Renamed".to_string()), "{name}: {items:?}");
+            assert!(!items.contains(&"Group".to_string()), "{name}: {items:?}");
+        }
+        let b = std::fs::read_to_string(root.join("B/settings.ini")).unwrap();
+        assert!(
+            mo2::ini_get_list(&b, "UserInterface", "collapsed_separators")
+                .contains(&"Solo".to_string()),
+            "{b}"
+        );
+        assert_eq!(
+            std::fs::read(root.join("C/settings.ini")).unwrap(),
+            c_before
         );
         std::fs::remove_dir_all(root).unwrap();
     }

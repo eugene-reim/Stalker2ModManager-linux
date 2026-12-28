@@ -4,7 +4,7 @@ use crate::mo2;
 use crate::model::{ModEntry, NexusRef};
 use crate::tr;
 use crate::util;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -152,7 +152,6 @@ fn read_meta_parsed(path: &Path) -> Option<ParsedMeta> {
     Some(parse_meta_text(&text))
 }
 
-#[allow(dead_code)]
 pub fn read_meta(path: &Path) -> MetaFields {
     read_meta_parsed(path)
         .map(|parsed| parsed.fields)
@@ -285,7 +284,6 @@ fn validate_separator_meta(path: &Path, backup_dir: Option<&Path>) -> Result<Opt
     }
 }
 
-#[allow(dead_code)]
 pub fn write_separator_color(
     path: &Path,
     color: Option<u32>,
@@ -510,6 +508,108 @@ pub fn all_folder_names(scan: &LibraryScan) -> BTreeSet<String> {
         .collect();
     names.extend(scan.separators.iter().cloned());
     names
+}
+
+/// Reads the MO2 `[General] color` value of a separator folder.
+pub fn separator_color(mods_root: &Path, id: &str) -> Option<u32> {
+    read_meta(&mods_root.join(id).join("meta.ini")).color
+}
+
+/// Creates a separator pseudo-mod folder with `meta.ini`, optionally writing
+/// the MO2 raw QVariant color.
+pub fn create_separator_folder(
+    mods_root: &Path,
+    folder: &str,
+    color: Option<u32>,
+    backup_dir: Option<&Path>,
+) -> Result<Option<String>> {
+    if !mo2::is_separator_folder(folder) || !mo2::is_modlist_name_valid(folder) {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    let dir = mods_root.join(folder);
+    std::fs::create_dir_all(&dir)?;
+    let meta_path = dir.join("meta.ini");
+    if !meta_path.exists() {
+        util::write_bytes(&meta_path, b"[General]\r\n")?;
+    }
+    write_separator_color(&meta_path, color, backup_dir)
+}
+
+pub fn rename_separator_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    if !mo2::is_modlist_name_valid(old)
+        || !mo2::is_modlist_name_valid(new)
+        || !mo2::is_separator_folder(old)
+        || !mo2::is_separator_folder(new)
+    {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    let old_dir = mods_root.join(old);
+    let new_dir = mods_root.join(new);
+    if !old_dir.is_dir() {
+        bail!(tr!(
+            "Separator folder not found: {old}",
+            "Папка разделителя не найдена: {old}",
+            old = old
+        ));
+    }
+    let collision = existing_folder_names(mods_root)
+        .iter()
+        .any(|name| !name.eq_ignore_ascii_case(old) && name.eq_ignore_ascii_case(new));
+    if (new_dir.exists() && !old.eq_ignore_ascii_case(new)) || collision {
+        bail!(tr!(
+            "A separator folder named “{new}” already exists",
+            "Папка разделителя с именем «{new}» уже существует",
+            new = new
+        ));
+    }
+    if old.eq_ignore_ascii_case(new) {
+        let temp = mods_root.join(format!(
+            ".s2mm-separator-rename-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        util::move_path(&old_dir, &temp)?;
+        if let Err(error) = util::move_path(&temp, &new_dir) {
+            let _ = util::move_path(&temp, &old_dir);
+            return Err(error.into());
+        }
+    } else {
+        util::move_path(&old_dir, &new_dir)?;
+    }
+    Ok(())
+}
+
+pub fn remove_separator_folder(mods_root: &Path, id: &str) -> Result<()> {
+    if !mo2::is_modlist_name_valid(id) || !mo2::is_separator_folder(id) {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    let dir = mods_root.join(id);
+    if !dir.is_dir() {
+        bail!(tr!(
+            "Separator folder not found: {id}",
+            "Папка разделителя не найдена: {id}",
+            id = id
+        ));
+    }
+    std::fs::remove_dir_all(&dir).with_context(|| {
+        tr!(
+            "Removing separator folder {id}",
+            "Удаление папки разделителя {id}",
+            id = id
+        )
+    })?;
+    Ok(())
 }
 
 pub fn rename_mod_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
@@ -902,6 +1002,56 @@ mod tests {
             "{:?}",
             scan.warnings
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn create_separator_folder_creates_meta_and_raw_color_codec() {
+        let root = temp("sep-create");
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        create_separator_folder(&mods, "Group_separator", Some(0xFF112233), None).unwrap();
+        let meta_path = mods.join("Group_separator/meta.ini");
+        assert!(meta_path.is_file());
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        assert!(text.contains("[General]"), "{text}");
+        let color_line = text.lines().find(|l| l.starts_with("color=")).unwrap();
+        assert!(color_line.starts_with("color=@Variant("), "{color_line}");
+        assert!(!color_line.starts_with("color=@@"), "{color_line}");
+        assert_eq!(separator_color(&mods, "Group_separator"), Some(0xFF112233));
+
+        create_separator_folder(&mods, "Plain_separator", None, None).unwrap();
+        let plain = mods.join("Plain_separator/meta.ini");
+        assert!(plain.is_file());
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "[General]\r\n");
+        assert_eq!(separator_color(&mods, "Plain_separator"), None);
+        assert!(create_separator_folder(&mods, "NotASeparator", None, None).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_and_remove_separator_folder_handle_case_only_and_collisions() {
+        let root = temp("sep-rename");
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        create_separator_folder(&mods, "Group_separator", Some(0xFF123456), None).unwrap();
+        std::fs::write(mods.join("Group_separator/extra.txt"), b"keep").unwrap();
+        create_separator_folder(&mods, "Other_separator", None, None).unwrap();
+
+        assert!(rename_separator_folder(&mods, "Group_separator", "other_separator").is_err());
+        rename_separator_folder(&mods, "Group_separator", "group_separator").unwrap();
+        assert!(mods.join("group_separator/extra.txt").is_file());
+        assert!(!mods.join("Group_separator").exists());
+        assert_eq!(separator_color(&mods, "group_separator"), Some(0xFF123456));
+        rename_separator_folder(&mods, "group_separator", "Renamed Group_separator").unwrap();
+        assert!(mods.join("Renamed Group_separator/meta.ini").is_file());
+        assert!(!mods.join("group_separator").exists());
+        assert!(rename_separator_folder(&mods, "Missing_separator", "Another_separator").is_err());
+
+        remove_separator_folder(&mods, "Renamed Group_separator").unwrap();
+        assert!(!mods.join("Renamed Group_separator").exists());
+        assert!(remove_separator_folder(&mods, "Renamed Group_separator").is_err());
+        assert!(remove_separator_folder(&mods, "Mod Folder").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

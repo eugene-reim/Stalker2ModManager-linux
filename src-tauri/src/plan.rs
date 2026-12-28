@@ -1283,6 +1283,141 @@ mod tests {
     }
 
     #[test]
+    fn separator_insert_and_move_does_not_change_mod_priorities_or_fixed_targets() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-plan-separator-move-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mods = root.join("mods");
+        for id in ["a", "b", "c", "patch"] {
+            let dir = mods.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = if id == "patch" {
+                "P.pak".to_string()
+            } else {
+                format!("{}_P.pak", id.to_uppercase())
+            };
+            std::fs::write(dir.join(&file), b"pak").unwrap();
+        }
+        let mut db = Db::default();
+        db.settings.preserve_structure = false;
+        db.settings.add_p_suffix = false;
+        for id in ["a", "b", "c"] {
+            let entry: ModEntry = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": id,
+                "installedAt": 0,
+                "updatedAt": 0,
+                "layout": {
+                    "root": "",
+                    "fomod": false,
+                    "base": [{ "src": format!("{}_P.pak", id.to_uppercase()), "dest": format!("{}_P.pak", id.to_uppercase()), "priority": 0 }],
+                    "groups": []
+                }
+            }))
+            .unwrap();
+            db.mods.push(entry);
+        }
+        let mut patch: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "patch",
+            "name": "patch",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [{ "src": "P.pak", "dest": "P.pak", "priority": 0 }],
+                "groups": []
+            }
+        }))
+        .unwrap();
+        patch.fixed_targets.insert(
+            "P.pak".into(),
+            "Stalker2/Content/Paks/~mods/Fixed/P.pak".into(),
+        );
+        db.mods.push(patch);
+
+        let mod_entries = vec![
+            ProfileEntry::Mod {
+                id: "a".into(),
+                enabled: true,
+            },
+            ProfileEntry::Mod {
+                id: "b".into(),
+                enabled: true,
+            },
+            ProfileEntry::Mod {
+                id: "c".into(),
+                enabled: true,
+            },
+            ProfileEntry::Mod {
+                id: "patch".into(),
+                enabled: true,
+            },
+        ];
+        let snapshot = |entries: &[ProfileEntry]| {
+            let profile = ProfileData {
+                entries: entries.to_vec(),
+                ..Default::default()
+            };
+            let plan = build(&db, &profile, &game(), &mods);
+            let targets: BTreeMap<String, String> = plan
+                .files
+                .iter()
+                .map(|f| (format!("{}:{}", f.mod_id, f.logical), f.target.clone()))
+                .collect();
+            let info: BTreeMap<String, (usize, usize, bool)> = plan
+                .per_mod
+                .iter()
+                .map(|(id, info)| {
+                    (
+                        id.clone(),
+                        (info.files, info.covered, info.fully_overwritten),
+                    )
+                })
+                .collect();
+            (targets, info)
+        };
+
+        let baseline = snapshot(&mod_entries);
+        let mut inserted = vec![
+            ProfileEntry::Separator {
+                id: "First_separator".into(),
+            },
+            mod_entries[0].clone(),
+            ProfileEntry::Separator {
+                id: "Group_separator".into(),
+            },
+        ];
+        inserted.extend(mod_entries[1..].iter().cloned());
+        let moved = vec![
+            mod_entries[0].clone(),
+            mod_entries[1].clone(),
+            ProfileEntry::Separator {
+                id: "Group_separator".into(),
+            },
+            mod_entries[2].clone(),
+            ProfileEntry::Separator {
+                id: "First_separator".into(),
+            },
+            mod_entries[3].clone(),
+        ];
+        assert_eq!(snapshot(&inserted), baseline);
+        assert_eq!(snapshot(&moved), baseline);
+        assert_eq!(
+            baseline.0.get("a:A_P.pak").map(String::as_str),
+            Some("Stalker2/Content/Paks/~mods/001_a_A_P.pak")
+        );
+        assert_eq!(
+            baseline.0.get("patch:P.pak").map(String::as_str),
+            Some("Stalker2/Content/Paks/~mods/Fixed/P.pak")
+        );
+        assert!(!baseline.0.keys().any(|key| key.contains("_separator")));
+        assert!(!baseline.1.contains_key("Group_separator"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn root_layout_skips_root_meta_ini_but_keeps_nested_meta_ini() {
         let root = std::env::temp_dir().join(format!(
             "s2mm-root-layout-meta-{}",

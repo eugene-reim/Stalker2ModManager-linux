@@ -1598,4 +1598,54 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    #[test]
+    fn legacy_v2_settings_default_separator_toggles_and_roundtrip_last_color() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(&library).unwrap();
+        let state = serde_json::json!({
+            "version": 2,
+            "settings": { "language": "en" },
+            "mods": [],
+            "activeProfile": "Default",
+            "tools": []
+        });
+        std::fs::write(
+            data.join("state.json"),
+            serde_json::to_vec_pretty(&state).unwrap(),
+        )
+        .unwrap();
+        let (loaded, _) = load(&data, &library).unwrap();
+        assert!(loaded.settings.collapsible_separators);
+        assert!(loaded.settings.separator_summary);
+        assert!(loaded.settings.separator_highlight_group);
+        assert!(loaded.settings.separator_scrollbar_colors);
+        assert!(loaded.settings.mod_scrollbar_marks);
+        assert_eq!(loaded.settings.last_separator_color, None);
+
+        let mut changed = loaded.clone();
+        changed.settings.collapsible_separators = false;
+        changed.settings.last_separator_color = Some("#aabbcc".into());
+        save(&data, &changed).unwrap();
+        let json: Value =
+            serde_json::from_slice(&std::fs::read(data.join("state.json")).unwrap()).unwrap();
+        assert_eq!(json["settings"]["collapsibleSeparators"], false);
+        assert_eq!(json["settings"]["lastSeparatorColor"], "#aabbcc");
+        for key in [
+            "separatorSummary",
+            "separatorHighlightGroup",
+            "separatorScrollbarColors",
+            "modScrollbarMarks",
+        ] {
+            assert_eq!(json["settings"][key], true, "{key}");
+        }
+        let (reloaded, _) = load(&data, &library).unwrap();
+        assert_eq!(reloaded.settings.collapsible_separators, false);
+        assert_eq!(
+            reloaded.settings.last_separator_color.as_deref(),
+            Some("#aabbcc")
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
 }

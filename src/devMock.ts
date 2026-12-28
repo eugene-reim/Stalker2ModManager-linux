@@ -4,6 +4,23 @@
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
 
+// Contract shapes produced by the Task 3 backend; Task 4 moves them into types.ts.
+type MockListEntry =
+  | { kind: "mod"; id: string }
+  | { kind: "separator"; id: string; name: string; color: string | null; collapsed: boolean };
+type MockSettings = AppState["settings"] & {
+  collapsibleSeparators: boolean;
+  separatorSummary: boolean;
+  separatorHighlightGroup: boolean;
+  separatorScrollbarColors: boolean;
+  modScrollbarMarks: boolean;
+  lastSeparatorColor: string | null;
+};
+type MockState = Omit<AppState, "settings"> & {
+  settings: MockSettings;
+  entries: MockListEntry[];
+};
+
 const params = new URLSearchParams(location.search);
 const setupFixture = params.get("setup");
 const langParam = (params.get("lang") ?? "").trim().toLowerCase();
@@ -221,6 +238,22 @@ let mods: ModView[] = [
   },
 ];
 
+let entries: MockListEntry[] = mods.map((m) => ({ kind: "mod", id: m.id }));
+let lastSeparatorColor: string | null = null;
+
+function syncModsFromEntries() {
+  const order = entries
+    .filter((entry): entry is Extract<MockListEntry, { kind: "mod" }> => entry.kind === "mod")
+    .map((entry) => entry.id);
+  const byId = new Map(mods.map((m) => [m.id, m]));
+  mods = order
+    .map((id, index) => {
+      const found = byId.get(id);
+      return found ? { ...found, priority: index + 1 } : null;
+    })
+    .filter((m): m is ModView => m !== null);
+}
+
 const mockSteamPath = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\S.T.A.L.K.E.R. 2 Heart of Chornobyl";
 const mockGamePath = params.has("lutris") ? "/home/stalker/Games/stalker2" : mockSteamPath;
 const mockProtonPath = "/home/stalker/.local/share/Steam/compatibilitytools.d/GE-Proton";
@@ -238,7 +271,8 @@ const state = (): AppState => {
   const activePath = setupPathOverride ?? mockGamePath;
   const platform = settingsOverride.platform ?? (params.has("lutris") ? "gog" : "steam");
   const gameProfile = waiting ? null : (settingsOverride.gameProfile ?? defaultProfile);
-  return {
+  const overrideSettings = settingsOverride as Partial<MockSettings>;
+  const snapshot: MockState = {
     recoveryWarnings: params.has("recovery")
       ? [mockUiLanguage() === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
       : [],
@@ -300,6 +334,12 @@ const state = (): AppState => {
       },
       language: mockLanguage,
       ...settingsOverride,
+      collapsibleSeparators: overrideSettings.collapsibleSeparators ?? true,
+      separatorSummary: overrideSettings.separatorSummary ?? true,
+      separatorHighlightGroup: overrideSettings.separatorHighlightGroup ?? true,
+      separatorScrollbarColors: overrideSettings.separatorScrollbarColors ?? true,
+      modScrollbarMarks: overrideSettings.modScrollbarMarks ?? true,
+      lastSeparatorColor,
       protectEngineIni,
     },
     game: waiting
@@ -318,6 +358,7 @@ const state = (): AppState => {
         },
     detected: waiting ? [{ path: mockSteamPath, platform: "steam" }] : [],
     mods,
+    entries,
     profiles: [
       { id: "Default", name: "Default" },
       { id: "Hardcore run", name: "Hardcore run" },
@@ -347,6 +388,7 @@ const state = (): AppState => {
     asiLoader: params.has("asiMissing") ? null : "dsound.dll",
     asiPlugins: params.has("asiMissing") ? 2 : 0,
   };
+  return snapshot;
 };
 
 const CFG = "Stalker2/Content/GameLite/GameData";
@@ -725,8 +767,124 @@ export function install() {
       case "set_enabled":
         mods = mods.map((m) => ((a.ids as string[]).includes(m.id) ? { ...m, enabled: a.enabled as boolean } : m));
         return state();
-      case "reorder_mods":
-        mods = (a.ids as string[]).map((id, i) => ({ ...mods.find((m) => m.id === id)!, priority: i + 1 }));
+      case "reorder_entries": {
+        const ids = a.ids as string[];
+        const ordered: MockListEntry[] = [];
+        for (const id of ids) {
+          const found = entries.find((entry) => entry.id === id);
+          if (found && !ordered.some((entry) => entry.id === id)) ordered.push(found);
+        }
+        for (const entry of entries) {
+          if (!ordered.some((existing) => existing.id === entry.id)) ordered.push(entry);
+        }
+        entries = ordered;
+        syncModsFromEntries();
+        return state();
+      }
+      case "create_separator": {
+        const name = (a.name as string).trim();
+        const id = `${name}_separator`;
+        if (!name) throw new Error(mockUiLanguage() === "ru" ? "Имя разделителя не должно быть пустым" : "Separator name must not be empty");
+        if (entries.some((entry) => entry.id.toLowerCase() === id.toLowerCase())) {
+          throw new Error(
+            mockUiLanguage() === "ru"
+              ? `Папка библиотеки с именем «${id}» уже существует`
+              : `A library folder named “${id}” already exists`,
+          );
+        }
+        const separator: MockListEntry = {
+          kind: "separator",
+          id,
+          name,
+          color: lastSeparatorColor,
+          collapsed: false,
+        };
+        const aboveId = (a.aboveId as string | null) ?? null;
+        const at = aboveId ? entries.findIndex((entry) => entry.id === aboveId) : -1;
+        if (at >= 0) entries.splice(at, 0, separator);
+        else entries.push(separator);
+        return state();
+      }
+      case "rename_separator": {
+        const id = a.id as string;
+        const name = (a.name as string).trim();
+        const current = entries.find((entry) => entry.kind === "separator" && entry.id === id);
+        if (!current || current.kind !== "separator" || !name) {
+          throw new Error(mockUiLanguage() === "ru" ? `Разделитель не найден: ${id}` : `Separator not found: ${id}`);
+        }
+        const newId = `${name}_separator`;
+        if (
+          newId.toLowerCase() !== id.toLowerCase() &&
+          entries.some((entry) => entry.id.toLowerCase() === newId.toLowerCase())
+        ) {
+          throw new Error(
+            mockUiLanguage() === "ru"
+              ? `Папка библиотеки с именем «${newId}» уже существует`
+              : `A library folder named “${newId}” already exists`,
+          );
+        }
+        entries = entries.map((entry) =>
+          entry.kind === "separator" && entry.id === id ? { ...entry, id: newId, name } : entry,
+        );
+        return state();
+      }
+      case "remove_separator":
+        entries = entries.filter((entry) => !(entry.kind === "separator" && entry.id === a.id));
+        return state();
+      case "set_separator_color": {
+        const color = (a.color as string | null) ?? null;
+        const exists = entries.some((entry) => entry.kind === "separator" && entry.id === a.id);
+        if (!exists) {
+          throw new Error(
+            mockUiLanguage() === "ru"
+              ? `Разделитель не найден: ${a.id}`
+              : `Separator not found: ${a.id}`,
+          );
+        }
+        entries = entries.map((entry) =>
+          entry.kind === "separator" && entry.id === a.id ? { ...entry, color } : entry,
+        );
+        lastSeparatorColor = color;
+        return state();
+      }
+      case "set_collapsed": {
+        const ids = new Set(a.ids as string[]);
+        entries = entries.map((entry) =>
+          entry.kind === "separator" && ids.has(entry.id)
+            ? { ...entry, collapsed: a.collapsed as boolean }
+            : entry,
+        );
+        return state();
+      }
+      case "send_mods_to_separator": {
+        const ids = new Set(a.ids as string[]);
+        const separatorId = a.separatorId as string;
+        const targetExists = entries.some((entry) => entry.kind === "separator" && entry.id === separatorId);
+        if (!targetExists) {
+          throw new Error(
+            mockUiLanguage() === "ru"
+              ? `Разделитель не найден: ${separatorId}`
+              : `Separator not found: ${separatorId}`,
+          );
+        }
+        const moved = entries.filter(
+          (entry): entry is Extract<MockListEntry, { kind: "mod" }> =>
+            entry.kind === "mod" && ids.has(entry.id),
+        );
+        if (moved.length === 0) return state();
+        const movedIds = new Set(moved.map((entry) => entry.id));
+        const remaining = entries.filter((entry) => !(entry.kind === "mod" && movedIds.has(entry.id)));
+        const targetIndex = remaining.findIndex((entry) => entry.kind === "separator" && entry.id === separatorId);
+        const nextSeparator = remaining.findIndex(
+          (entry, index) => index > targetIndex && entry.kind === "separator",
+        );
+        const insertAt = nextSeparator >= 0 ? nextSeparator : remaining.length;
+        remaining.splice(insertAt, 0, ...moved);
+        entries = remaining;
+        syncModsFromEntries();
+        return state();
+      }
+      case "rescan_state":
         return state();
       case "update_mod": {
         const patch = a.patch as { forcedFiles?: Record<string, string>; forcedDirs?: Record<string, string> };
