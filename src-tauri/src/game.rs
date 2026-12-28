@@ -177,8 +177,8 @@ struct GameLocation {
 #[cfg(not(test))]
 static GAME_LOCATION: std::sync::RwLock<Option<GameLocation>> = std::sync::RwLock::new(None);
 
-/// Unit tests run in parallel with independent settings, so each test thread
-/// keeps its own active location instead of racing on process-global state.
+// Unit tests run in parallel with independent settings, so each test thread
+// keeps its own active location instead of racing on process-global state.
 #[cfg(test)]
 std::thread_local! {
     static GAME_LOCATION: std::cell::RefCell<Option<GameLocation>> = const { std::cell::RefCell::new(None) };

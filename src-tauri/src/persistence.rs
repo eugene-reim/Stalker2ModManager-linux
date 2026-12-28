@@ -20,7 +20,11 @@ pub fn save(data: &Path, db: &Db) -> Result<()> {
             || id.to_ascii_lowercase().starts_with(".s2mm-")
             || mo2::is_separator_folder(id)
         {
-            bail!("Invalid library mod folder name: {}", entry.id);
+            bail!(tr!(
+                "Invalid library mod folder name: {id}",
+                "Недопустимое имя папки мода: {id}",
+                id = entry.id
+            ));
         }
     }
     // This snapshot is independently replaceable even when state.json is locked.
@@ -179,12 +183,18 @@ enum LoadedState {
 fn decode_candidate(bytes: &[u8]) -> Result<LoadedState> {
     let value: Value = serde_json::from_slice(bytes)?;
     if !value.is_object() || !value["mods"].is_array() {
-        bail!("Invalid state structure (expected an object with mods)");
+        bail!(tr!(
+            "Invalid state structure (expected an object with mods)",
+            "Недопустимая структура состояния (ожидается объект с mods)"
+        ));
     }
     let version = value.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
     if version <= 1 {
         if !value["profiles"].is_array() {
-            bail!("Invalid state structure (expected an object with mods and profiles)");
+            bail!(tr!(
+                "Invalid state structure (expected an object with mods and profiles)",
+                "Недопустимая структура состояния (ожидается объект с mods и profiles)"
+            ));
         }
         let mut legacy: LegacyDb = serde_json::from_value(value)?;
         normalize_language(&mut legacy.settings);
@@ -247,8 +257,14 @@ fn archive_candidates(data: &Path, pairs: &[JournalArchive]) -> Result<()> {
         if to.exists() {
             let _ = std::fs::remove_file(&to);
         }
-        std::fs::rename(&from, &to)
-            .with_context(|| format!("Archiving {} as {}", from.display(), to.display()))?;
+        std::fs::rename(&from, &to).with_context(|| {
+            tr!(
+                "Archiving {from} as {to}",
+                "Архивация {from} в {to}",
+                from = from.display(),
+                to = to.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -298,7 +314,10 @@ fn finish_migration_cleanup(
     let bytes = std::fs::read(&primary)?;
     let db = match decode_candidate(&bytes)? {
         LoadedState::V2(db) => db,
-        LoadedState::V1(_) => bail!("Migration journal exists but state.json is still version 1"),
+        LoadedState::V1(_) => bail!(tr!(
+            "Migration journal exists but state.json is still version 1",
+            "Журнал миграции существует, но state.json всё ещё версии 1"
+        )),
     };
     write_json(&data.join("state.recovery.json"), &db)?;
     // Keep the primary snapshot newer than recovery so the normal loader keeps
@@ -489,111 +508,11 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
     }
 }
 
-fn migrate_v1_in_memory(
-    data: &Path,
-    legacy: LegacyDb,
-    library: &Path,
-) -> (Db, ProfileData) {
-    let mut taken_folders = library::existing_folder_names(library);
-    let mut mod_map: Vec<(String, String)> = Vec::new();
-    for entry in &legacy.mods {
-        let base = library::safe_mod_folder_name(&entry.name);
-        let new_name = mo2::unique_folder_name(&base, &taken_folders);
-        taken_folders.insert(new_name.clone());
-        mod_map.push((entry.id.clone(), new_name));
-    }
-    let mod_lookup: std::collections::BTreeMap<String, String> = mod_map.iter().cloned().collect();
-    let profiles_root = profiles::profiles_root(data);
-    let mut taken_profiles: BTreeSet<String> = std::fs::read_dir(&profiles_root)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut profile_map: Vec<(String, String)> = Vec::new();
-    for profile in &legacy.profiles {
-        let base = sanitize_profile_folder_name(&profile.name);
-        let new_name = mo2::unique_folder_name(&base, &taken_profiles);
-        taken_profiles.insert(new_name.clone());
-        profile_map.push((profile.id.clone(), new_name));
-    }
-    let profile_lookup: std::collections::BTreeMap<String, String> =
-        profile_map.iter().cloned().collect();
-    let mods = legacy
-        .mods
-        .iter()
-        .map(|entry| {
-            let new_name = mod_lookup
-                .get(&entry.id)
-                .cloned()
-                .unwrap_or_else(|| entry.id.clone());
-            let mut migrated = entry.clone();
-            migrated.id = new_name.clone();
-            migrated.name = new_name;
-            migrated.generated_from = migrated
-                .generated_from
-                .as_ref()
-                .and_then(|old| mod_lookup.get(old).cloned());
-            migrated
-        })
-        .collect();
-    let tools = legacy
-        .tools
-        .iter()
-        .map(|tool| {
-            let mut tool = tool.clone();
-            tool.path = rewrite_tool_path(&tool.path, library, &mod_map);
-            if let Some(work_dir) = &tool.work_dir {
-                tool.work_dir = Some(rewrite_tool_path(work_dir, library, &mod_map));
-            }
-            tool
-        })
-        .collect();
-    let active_profile = profile_lookup
-        .get(&legacy.active_profile)
-        .cloned()
-        .or_else(|| profile_map.first().map(|(_, new)| new.clone()))
-        .unwrap_or_else(|| "Default".into());
-    let active_entries = legacy
-        .profiles
-        .iter()
-        .find(|profile| profile.id == legacy.active_profile)
-        .or_else(|| legacy.profiles.first())
-        .map(|profile| {
-            profile
-                .mods
-                .iter()
-                .filter_map(|old| {
-                    let id = mod_lookup.get(&old.id)?;
-                    Some(ProfileEntry::Mod {
-                        id: id.clone(),
-                        enabled: old.enabled,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut db = Db {
-        version: 2,
-        settings: legacy.settings,
-        mods,
-        active_profile,
-        tools,
-    };
-    db.normalize();
-    (db, ProfileData { entries: active_entries, collapsed: BTreeSet::new() })
-}
-
 /// Read-only loader used by CLI dry-runs: never writes state, metadata or
 /// profile files and never creates the data directory.
 pub fn load_read_only(data: &Path, _mods: &Path) -> Result<(Db, ProfileData, Vec<String>)> {
     if journal_path(data).is_file() {
-        bail!(tr!(
-            "A layout migration is pending; start S2MM normally once before using dry-run.",
-            "Ожидается миграция раскладки; один раз запустите S2MM обычным способом перед пробным запуском."
-        ));
+        bail!("{}", migration_pending_message());
     }
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
@@ -667,12 +586,7 @@ pub fn load_read_only(data: &Path, _mods: &Path) -> Result<(Db, ProfileData, Vec
             };
             Ok((db, profile, warnings))
         }
-        LoadedState::V1(mut legacy) => {
-            legacy.normalize();
-            let library = library_dir_for_settings(data, &legacy.settings);
-            let (db, profile) = migrate_v1_in_memory(data, legacy, &library);
-            Ok((db, profile, warnings))
-        }
+        LoadedState::V1(_) => bail!("{}", migration_pending_message()),
     }
 }
 
@@ -796,6 +710,22 @@ fn rewrite_tool_path(value: &str, library: &Path, mods: &[(String, String)]) -> 
     value.to_string()
 }
 
+fn rollback_failure(error: anyhow::Error, rollback_error: anyhow::Error) -> anyhow::Error {
+    let detail = format!("{rollback_error:#}");
+    error.context(tr!(
+        "Rolling back the failed layout migration failed: {detail}",
+        "Откат неудачной миграции раскладки не удался: {detail}",
+        detail = detail
+    ))
+}
+
+fn migration_pending_message() -> String {
+    tr!(
+        "A layout migration is pending; start S2MM normally once before using dry-run.",
+        "Ожидается миграция раскладки; один раз запустите S2MM обычным способом перед пробным запуском."
+    )
+}
+
 fn migrate_v1(
     data: &Path,
     legacy: LegacyDb,
@@ -804,6 +734,18 @@ fn migrate_v1(
     let library = library_dir_for_settings(data, &legacy.settings);
     std::fs::create_dir_all(&library)?;
     write_json(&data.join("state.v1.backup.json"), &legacy)?;
+    let mut legacy = legacy;
+    legacy.mods.retain(|entry| {
+        let has_files = library.join(&entry.id).join("files").is_dir();
+        if !has_files {
+            warnings.push(tr!(
+                "Skipped v1 mod “{}” without a files folder.",
+                "Пропущен мод v1 «{}» без папки files.",
+                entry.name
+            ));
+        }
+        has_files
+    });
 
     let mut taken_folders = library::existing_folder_names(&library);
     let mut mod_map: Vec<(String, String)> = Vec::new();
@@ -891,10 +833,11 @@ fn migrate_v1(
             let new_folder = PathBuf::from(&record.new_folder);
             if old_files.is_dir() {
                 if new_folder.exists() {
-                    bail!(
-                        "Migration target folder already exists: {}",
-                        new_folder.display()
-                    );
+                    bail!(tr!(
+                        "Migration target folder already exists: {path}",
+                        "Целевая папка миграции уже существует: {path}",
+                        path = new_folder.display()
+                    ));
                 }
                 crate::util::move_path(&old_files, &new_folder)?;
             } else if !new_folder.exists() {
@@ -966,9 +909,7 @@ fn migrate_v1(
             let rollback = rollback_migration(data, &journal, &journal_file);
             return match rollback {
                 Ok(()) => Err(error),
-                Err(rollback_error) => Err(error.context(format!(
-                    "Rolling back the failed layout migration failed: {rollback_error:#}"
-                ))),
+                Err(rollback_error) => Err(rollback_failure(error, rollback_error)),
             };
         }
     };
@@ -979,9 +920,7 @@ fn migrate_v1(
         let rollback = rollback_migration(data, &journal, &journal_file);
         return match rollback {
             Ok(()) => Err(error),
-            Err(rollback_error) => Err(error.context(format!(
-                "Rolling back the failed layout migration failed: {rollback_error:#}"
-            ))),
+            Err(rollback_error) => Err(rollback_failure(error, rollback_error)),
         };
     }
     finish_migration_cleanup(data, &journal, &journal_file, warnings)?;
@@ -1570,6 +1509,92 @@ mod tests {
         let meta = std::fs::read_to_string(library.join("Mod A/meta.ini")).unwrap();
         assert!(meta.contains("[General]"), "{meta}");
         assert!(meta.contains("version=1.2"), "{meta}");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn read_only_v1_refuses_with_migration_pending_without_writing() {
+        let data = temp();
+        let library = data.join("mods");
+        let state = legacy_state();
+        write_v1_fixture(&data, &state, &library);
+        let before = std::fs::read(data.join("state.json")).unwrap();
+        let error = load_read_only(&data, &data.join("mods")).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("migration") || message.contains("миграц"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read(data.join("state.json")).unwrap(), before);
+        assert!(!data.join("state.v1.backup.json").exists());
+        assert!(!data.join("layout-migration.json").exists());
+        assert!(!data.join("profiles").exists());
+        assert!(!library.join("aaa/meta.ini").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn read_only_v2_loads_without_writing_metadata_profiles_or_state() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(library.join("Mod")).unwrap();
+        std::fs::write(library.join("Mod/file.txt"), b"content").unwrap();
+        std::fs::write(library.join("readme.txt"), b"stray").unwrap();
+        let db = Db {
+            version: 2,
+            settings: Settings::default(),
+            mods: vec![legacy_entry("Mod", "Mod")],
+            active_profile: "Default".into(),
+            tools: Vec::new(),
+        };
+        write_json(&data.join("state.json"), &db).unwrap();
+        let profiles_root = profiles::profiles_root(&data);
+        profiles::create_profile(&profiles_root, "Default", Vec::new(), None).unwrap();
+        let state_before = std::fs::read(data.join("state.json")).unwrap();
+        let modlist_before = std::fs::read(profiles_root.join("Default/modlist.txt")).unwrap();
+        let (loaded, profile, _) = load_read_only(&data, &data.join("mods")).unwrap();
+        assert_eq!(loaded.mods.len(), 1);
+        assert_eq!(loaded.mods[0].id, "Mod");
+        assert_eq!(
+            profile.entries,
+            vec![ProfileEntry::Mod {
+                id: "Mod".into(),
+                enabled: false
+            }]
+        );
+        assert_eq!(std::fs::read(data.join("state.json")).unwrap(), state_before);
+        assert_eq!(
+            std::fs::read(profiles_root.join("Default/modlist.txt")).unwrap(),
+            modlist_before
+        );
+        assert!(
+            !library.join("Mod/meta.ini").exists(),
+            "read-only v2 load must not write meta.ini"
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn v1_migration_skips_folderless_state_mods() {
+        let data = temp();
+        let library = data.join("mods");
+        let mut state = legacy_state();
+        state.mods.push(legacy_entry("ghost", "Ghost"));
+        state.profiles[0].mods.push(LegacyProfileMod {
+            id: "ghost".into(),
+            enabled: true,
+        });
+        write_v1_fixture(&data, &state, &library);
+        let (db, warnings) = load(&data, &data.join("mods")).unwrap();
+        assert_eq!(db.mods.len(), 2);
+        assert!(db.mods.iter().all(|entry| entry.name != "Ghost"));
+        assert!(!library.join("Ghost").exists());
+        assert!(!library.join("ghost").exists());
+        assert!(warnings.iter().any(|w| w.contains("Ghost")), "{warnings:?}");
+        let backup: Value =
+            serde_json::from_slice(&std::fs::read(data.join("state.v1.backup.json")).unwrap())
+                .unwrap();
+        assert_eq!(backup["mods"].as_array().unwrap().len(), 3);
         std::fs::remove_dir_all(data).unwrap();
     }
 

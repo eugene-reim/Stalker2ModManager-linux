@@ -156,7 +156,7 @@ impl Core {
         profiles::profiles_root(&self.paths.data)
     }
     fn known_folders(&self) -> BTreeSet<String> {
-        let mut names = library::existing_folder_names(&self.mods_dir());
+        let mut names = library::existing_directory_names(&self.mods_dir());
         names.retain(|name| {
             mo2::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
         });
@@ -174,13 +174,6 @@ impl Core {
     }
     fn save_active_profile(&self) -> Result<()> {
         profiles::save_profile(&self.profiles_root(), &self.db.active_profile, &self.profile)
-    }
-    fn reload_active_profile_data(&mut self) -> Result<()> {
-        let root = self.profiles_root();
-        let name = self.db.active_profile.clone();
-        let known = self.known_folders();
-        self.profile = profiles::load_profile(&root, &name, &known)?;
-        Ok(())
     }
     /// Configured mod library, or the default `<data>/mods`.
     fn mods_dir(&self) -> PathBuf {
@@ -1498,22 +1491,29 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn set_mod_library_impl(c: &mut Core, path: Option<String>) -> Result<PathBuf> {
+    let chosen = path
+        .as_ref()
+        .map(|path| path.trim())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let target = chosen.clone().unwrap_or_else(|| c.paths.mods.clone());
+    ensure_no_active_run(c)?;
+    migrate_library(c, &target)?;
+    c.db.settings.library_dir = chosen.map(|path| path.to_string_lossy().into_owned());
+    c.save()?;
+    Ok(target)
+}
+
 #[tauri::command]
 async fn set_mod_library(app: AppHandle, core: State<'_, AppCore>, path: Option<String>) -> Res<StateView> {
-    with_core(&core, move |c| {
-        let chosen = path
-            .as_ref()
-            .map(|path| path.trim())
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
-        let target = chosen.clone().unwrap_or_else(|| c.paths.mods.clone());
-        migrate_library(c, &target)?;
-        c.db.settings.library_dir = chosen.map(|path| path.to_string_lossy().into_owned());
-        c.save()?;
-        let _ = app.asset_protocol_scope().allow_directory(&target, true);
-        Ok(c.state_view())
+    let (state, target) = with_core(&core, move |c| {
+        let target = set_mod_library_impl(c, path)?;
+        Ok((c.state_view(), target))
     })
-    .await
+    .await?;
+    let _ = app.asset_protocol_scope().allow_directory(&target, true);
+    Ok(state)
 }
 
 #[tauri::command]
@@ -1607,11 +1607,9 @@ fn rewrite_downloads_replace(c: &Core, old_id: &str, new_id: &str) -> Result<()>
 }
 
 fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String> {
-    let current = c
-        .db
-        .find_mod(id)
-        .cloned()
-        .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+    if c.db.find_mod(id).is_none() {
+        bail!(tr!("Mod not found", "Мод не найден"));
+    }
     let base = library::safe_mod_folder_name(display_name);
     let mut taken = library::existing_folder_names(&c.mods_dir());
     taken.remove(id);
@@ -1619,25 +1617,34 @@ fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String>
     if new_name == id {
         return Ok(id.to_string());
     }
-    if current.id != id {
-        bail!(tr!("Mod not found", "Мод не найден"));
-    }
     ensure_no_active_run(c)?;
     library::rename_mod_folder(&c.mods_dir(), id, &new_name)?;
     let old = id.to_string();
     let new = new_name.clone();
-    profiles::update_all_modlists(&c.profiles_root(), |entries| {
-        let mut changed = false;
-        for entry in entries.iter_mut() {
-            if let ProfileEntry::Mod { id, .. } = entry {
-                if id == &old {
-                    *id = new.clone();
-                    changed = true;
+    let profile_update = |from: &str, to: &str| -> Result<()> {
+        profiles::update_all_modlists(&c.profiles_root(), |entries| {
+            let mut changed = false;
+            for entry in entries.iter_mut() {
+                if let ProfileEntry::Mod { id, .. } = entry {
+                    if id == from {
+                        *id = to.to_string();
+                        changed = true;
+                    }
                 }
             }
-        }
-        changed
-    })?;
+            changed
+        })
+    };
+    if let Err(error) = profile_update(&old, &new) {
+        let _ = profile_update(&new, &old);
+        let _ = library::rename_mod_folder(&c.mods_dir(), &new, &old);
+        return Err(error);
+    }
+    if let Err(error) = rewrite_downloads_replace(c, &old, &new) {
+        let _ = profile_update(&new, &old);
+        let _ = library::rename_mod_folder(&c.mods_dir(), &new, &old);
+        return Err(error);
+    }
     for entry in &mut c.db.mods {
         if entry.id == old {
             entry.id = new.clone();
@@ -1647,8 +1654,13 @@ fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String>
             entry.generated_from = Some(new.clone());
         }
     }
-    rewrite_downloads_replace(c, &old, &new)?;
-    c.reload_active_profile_data()?;
+    for entry in &mut c.profile.entries {
+        if let ProfileEntry::Mod { id, .. } = entry {
+            if id == &old {
+                *id = new.clone();
+            }
+        }
+    }
     Ok(new_name)
 }
 
@@ -1752,24 +1764,41 @@ async fn reinstall_from_download(app: AppHandle, core: State<'_, AppCore>, id: S
 
 fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
     let library = c.mods_dir();
-    let mut removed: Vec<(String, String)> = Vec::new();
+    let mut candidates: Vec<(String, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for id in ids {
         if !seen.insert(id.as_str()) {
             continue;
         }
         if let Some(entry) = c.db.mods.iter().find(|entry| &entry.id == id) {
-            removed.push((entry.id.clone(), entry.name.clone()));
+            candidates.push((entry.id.clone(), entry.name.clone()));
         }
+    }
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    ensure_no_active_run(c)?;
+    let mut removed: Vec<String> = Vec::new();
+    for (id, name) in candidates {
+        let dir = library.join(&id);
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                c.recovery_warnings.push(tr!(
+                    "Files for “{name}” could not be deleted: {e}",
+                    "Не удалось удалить файлы мода «{name}»: {e}",
+                    name = name,
+                    e = e
+                ));
+                continue;
+            }
+        }
+        removed.push(id);
     }
     if removed.is_empty() {
         return Ok(());
     }
-    ensure_no_active_run(c)?;
-    let removed_ids: BTreeSet<String> = removed.iter().map(|(id, _)| id.clone()).collect();
-    for (id, _) in &removed {
-        c.db.mods.retain(|entry| &entry.id != id);
-    }
+    let removed_ids: BTreeSet<String> = removed.iter().cloned().collect();
+    c.db.mods.retain(|entry| !removed_ids.contains(&entry.id));
     for entry in &mut c.db.mods {
         if entry
             .generated_from
@@ -1789,20 +1818,7 @@ fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
         });
         before != entries.len()
     })?;
-    for (id, name) in removed {
-        let dir = library.join(&id);
-        if dir.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
-                c.recovery_warnings.push(tr!(
-                    "Files for “{name}” could not be deleted: {e}",
-                    "Не удалось удалить файлы мода «{name}»: {e}",
-                    name = name,
-                    e = e
-                ));
-            }
-        }
-    }
-    c.reload_active_profile_data()?;
+    c.load_active_profile()?;
     c.save()?;
     Ok(())
 }
@@ -1901,95 +1917,65 @@ struct ModPatch {
     forced_dirs: Option<BTreeMap<String, String>>,
 }
 
-#[tauri::command]
-async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
-    let downloads = core.inner().downloads.clone();
-    let original_id = id.clone();
-    let (state, target_id) = with_core(&core, move |c| {
-        let forced_clean: Option<BTreeMap<String, String>> = patch
-            .forced_files
-            .map(|files| {
-                let mut clean = BTreeMap::new();
-                for (logical, target) in files {
-                    let logical = logical.trim().to_string();
-                    if logical.is_empty() {
-                        continue;
-                    }
-                    let target = target.trim();
-                    if target.is_empty() {
-                        clean.insert(logical, String::new());
-                        continue;
-                    }
-                    let Some(target) = plan::normalize_forced_target(target) else {
-                        bail!(tr!(
-                            "Invalid target path: {target}",
-                            "Недопустимый целевой путь: {target}",
-                            target = target
-                        ));
-                    };
-                    clean.insert(logical, target);
+fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView, String)> {
+    let ModPatch {
+        name,
+        version,
+        notes,
+        category,
+        nexus_mod_id,
+        excluded_files,
+        dll_targets,
+        forced_files,
+        forced_dirs,
+    } = patch;
+    let forced_clean: Option<BTreeMap<String, String>> = forced_files
+        .map(|files| {
+            let mut clean = BTreeMap::new();
+            for (logical, target) in files {
+                let logical = logical.trim().to_string();
+                if logical.is_empty() {
+                    continue;
                 }
-                Ok(clean)
-            })
-            .transpose()?;
-        let forced_dirs_clean: Option<BTreeMap<String, String>> = patch
-            .forced_dirs
-            .map(|dirs| {
-                let mut clean = BTreeMap::new();
-                for (logical, target) in dirs {
-                    let logical = logical.trim().to_string();
-                    if logical.is_empty() {
-                        continue;
-                    }
-                    let Some(target) = plan::normalize_forced_target(&target) else {
-                        bail!(tr!(
-                            "Invalid target folder: {target}",
-                            "Недопустимая целевая папка: {target}",
-                            target = target
-                        ));
-                    };
-                    clean.insert(logical, target);
+                let target = target.trim();
+                if target.is_empty() {
+                    clean.insert(logical, String::new());
+                    continue;
                 }
-                Ok(clean)
-            })
-            .transpose()?;
-        let target_id = if let Some(name) = patch
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            rename_mod_core(c, &id, name)?
-        } else {
-            id.clone()
-        };
-        let m = c
-            .db
-            .find_mod_mut(&target_id)
-            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-        if let Some(v) = patch.version {
-            m.version = Some(v).filter(|v| !v.trim().is_empty());
-        }
-        if let Some(n) = patch.notes {
-            m.notes = n;
-        }
-        if let Some(cat) = patch.category {
-            m.category = Some(cat).filter(|c| !c.trim().is_empty());
-        }
-        if let Some(nid) = patch.nexus_mod_id {
-            m.nexus = (nid > 0).then(|| NexusRef { game_domain: game::NEXUS_DOMAIN.into(), mod_id: nid, file_id: None });
-            m.update = None;
-        }
-        if let Some(files) = patch.excluded_files {
-            m.excluded_files = files.into_iter().filter(|path| !path.trim().is_empty()).collect();
-        }
-        if let Some(clean) = forced_clean {
-            m.forced_files = clean;
-        }
-        if let Some(clean) = forced_dirs_clean {
-            m.forced_dirs = clean;
-        }
-        if let Some(targets) = patch.dll_targets {
+                let Some(target) = plan::normalize_forced_target(target) else {
+                    bail!(tr!(
+                        "Invalid target path: {target}",
+                        "Недопустимый целевой путь: {target}",
+                        target = target
+                    ));
+                };
+                clean.insert(logical, target);
+            }
+            Ok(clean)
+        })
+        .transpose()?;
+    let forced_dirs_clean: Option<BTreeMap<String, String>> = forced_dirs
+        .map(|dirs| {
+            let mut clean = BTreeMap::new();
+            for (logical, target) in dirs {
+                let logical = logical.trim().to_string();
+                if logical.is_empty() {
+                    continue;
+                }
+                let Some(target) = plan::normalize_forced_target(&target) else {
+                    bail!(tr!(
+                        "Invalid target folder: {target}",
+                        "Недопустимая целевая папка: {target}",
+                        target = target
+                    ));
+                };
+                clean.insert(logical, target);
+            }
+            Ok(clean)
+        })
+        .transpose()?;
+    let dll_clean: Option<BTreeMap<String, String>> = dll_targets
+        .map(|targets| {
             let mut clean = BTreeMap::new();
             for (logical, name) in targets {
                 let logical = logical.trim().to_string();
@@ -2022,14 +2008,73 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                     ));
                 }
             }
+            Ok(clean)
+        })
+        .transpose()?;
+    if c.db.find_mod(id).is_none() {
+        bail!(tr!("Mod not found", "Мод не найден"));
+    }
+    let original_mods = c.db.mods.clone();
+    let original_profile = c.profile.clone();
+    let original_meta_path = library::mod_content_dir(&c.mods_dir(), id).join("meta.ini");
+    let original_meta = std::fs::read(&original_meta_path).ok();
+    let mut renamed_to: Option<String> = None;
+    let target_id = if let Some(display) = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|display| !display.is_empty())
+    {
+        let renamed = rename_mod_core(c, id, display)?;
+        if renamed != id {
+            renamed_to = Some(renamed.clone());
+        }
+        renamed
+    } else {
+        id.to_string()
+    };
+    let step = (move |c: &mut Core, target_id: &str| -> Result<StateView> {
+        let m = c
+            .db
+            .find_mod_mut(target_id)
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+        if let Some(v) = version {
+            m.version = Some(v).filter(|v| !v.trim().is_empty());
+        }
+        if let Some(n) = notes {
+            m.notes = n;
+        }
+        if let Some(cat) = category {
+            m.category = Some(cat).filter(|c| !c.trim().is_empty());
+        }
+        if let Some(nid) = nexus_mod_id {
+            m.nexus = (nid > 0).then(|| NexusRef {
+                game_domain: game::NEXUS_DOMAIN.into(),
+                mod_id: nid,
+                file_id: None,
+            });
+            m.update = None;
+        }
+        if let Some(files) = excluded_files {
+            m.excluded_files = files
+                .into_iter()
+                .filter(|path| !path.trim().is_empty())
+                .collect();
+        }
+        if let Some(clean) = forced_clean {
+            m.forced_files = clean;
+        }
+        if let Some(clean) = forced_dirs_clean {
+            m.forced_dirs = clean;
+        }
+        if let Some(clean) = dll_clean {
             m.dll_targets = clean;
         }
         let entry = c
             .db
-            .find_mod(&target_id)
+            .find_mod(target_id)
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-        let meta_path = library::mod_content_dir(&c.mods_dir(), &target_id).join("meta.ini");
+        let meta_path = library::mod_content_dir(&c.mods_dir(), target_id).join("meta.ini");
         let backup_dir = c.paths.data.join("meta-ini-backups");
         if let Some(warning) =
             library::write_meta_with_backup(&meta_path, &entry, Some(&backup_dir))?
@@ -2037,9 +2082,50 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
             c.recovery_warnings.push(warning);
         }
         c.save()?;
-        Ok((c.state_view(), target_id))
-    })
-    .await?;
+        Ok(c.state_view())
+    })(c, &target_id);
+    match step {
+        Ok(state) => Ok((state, target_id)),
+        Err(error) => {
+            if let Some(new_id) = renamed_to.as_deref() {
+                let old_id = id.to_string();
+                let new_id_owned = new_id.to_string();
+                let _ = profiles::update_all_modlists(&c.profiles_root(), |entries| {
+                    let mut changed = false;
+                    for entry in entries.iter_mut() {
+                        if let ProfileEntry::Mod { id, .. } = entry {
+                            if id == &new_id_owned {
+                                *id = old_id.clone();
+                                changed = true;
+                            }
+                        }
+                    }
+                    changed
+                });
+                let _ = rewrite_downloads_replace(c, &new_id_owned, &old_id);
+                let _ = library::rename_mod_folder(&c.mods_dir(), &new_id_owned, &old_id);
+            }
+            let restore_meta_path = library::mod_content_dir(&c.mods_dir(), id).join("meta.ini");
+            match &original_meta {
+                Some(bytes) => {
+                    let _ = crate::util::write_bytes(&restore_meta_path, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&restore_meta_path);
+                }
+            }
+            c.db.mods = original_mods;
+            c.profile = original_profile;
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
+    let downloads = core.inner().downloads.clone();
+    let original_id = id.clone();
+    let (state, target_id) = with_core(&core, move |c| update_mod_impl(c, &id, patch)).await?;
     if target_id != original_id {
         let mut list = downloads.lock().unwrap_or_else(|p| p.into_inner());
         for download in list.iter_mut() {
@@ -2129,7 +2215,7 @@ fn move_after_base(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()
         entries.insert(insert, item);
         true
     })?;
-    c.reload_active_profile_data()?;
+    c.load_active_profile()?;
     Ok(())
 }
 fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
@@ -2145,7 +2231,7 @@ fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Res
     let base_name = c.db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default();
     let current_name = c.db.find_mod(generated_id).map(|m| m.name.clone()).unwrap_or_default();
     let generated_id = if !current_name.to_lowercase().contains("patch") {
-        rename_mod_core(c, generated_id, &format!("{base_name} — patch"))?
+        rename_mod_core(c, generated_id, &format!("{base_name} - patch"))?
     } else {
         generated_id.to_string()
     };
@@ -2178,7 +2264,7 @@ fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<Strin
         &library,
         &abs,
         InstallMeta {
-            name: Some(format!("{base_name} — patch")),
+            name: Some(format!("{base_name} - patch")),
             ..Default::default()
         },
         None,

@@ -1282,4 +1282,50 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn root_layout_skips_root_meta_ini_but_keeps_nested_meta_ini() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-root-layout-meta-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mods = root.join("mods");
+        let mod_dir = mods.join("m");
+        std::fs::create_dir_all(mod_dir.join("Stalker2/Content/Paks")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Sub")).unwrap();
+        std::fs::write(mod_dir.join("meta.ini"), "[General]\r\nversion=1\r\n").unwrap();
+        std::fs::write(mod_dir.join("Sub/meta.ini"), "nested=1\r\n").unwrap();
+        std::fs::write(mod_dir.join("Stalker2/Content/Paks/Mod_P.pak"), b"pak").unwrap();
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "name": "m",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "rootLayout": true,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap();
+        let mut db = Db::default();
+        db.mods.push(entry);
+        let (planned, info) = plan_mod_with(&db, &game(), &mods, "m", 1, true);
+        assert!(
+            !planned.iter().any(|f| f.logical.eq_ignore_ascii_case("meta.ini")),
+            "{:?}",
+            planned.iter().map(|f| &f.logical).collect::<Vec<_>>()
+        );
+        assert!(
+            !info
+                .unmapped
+                .iter()
+                .any(|logical| logical.eq_ignore_ascii_case("meta.ini")),
+            "{:?}",
+            info.unmapped
+        );
+        assert!(
+            info.unmapped.iter().any(|logical| logical == "Sub/meta.ini"),
+            "{:?}",
+            info.unmapped
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }

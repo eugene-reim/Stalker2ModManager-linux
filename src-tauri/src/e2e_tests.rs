@@ -905,6 +905,7 @@ fn real_library_serializes() {
     crate::util::write_json(&tmp.join("state.json"), &db).expect("save failed");
     println!("saved {} mods", db.mods.len());
     let _ = std::fs::remove_dir_all(&tmp);
+}
 
 #[test]
 fn rename_and_remove_mod_update_profiles_links_and_guard_active_run() {
@@ -1020,4 +1021,190 @@ fn rename_and_remove_mod_update_profiles_links_and_guard_active_run() {
     );
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn known_folders_ignores_stray_files_and_profile_normalization_does_not_use_them() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-known-folders-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    let data = tmp.join("data");
+    let mods = data.join("mods");
+    std::fs::create_dir_all(mods.join("Real")).unwrap();
+    std::fs::write(mods.join("readme.txt"), b"stray file").unwrap();
+    let core = core_for(&data, &game_root);
+    let known = core.known_folders();
+    assert!(!known.contains("readme.txt"), "{known:?}");
+    assert!(known.contains("Real"), "{known:?}");
+    let profiles_root = crate::profiles::profiles_root(&data);
+    crate::profiles::create_profile(&profiles_root, "Default", Vec::new(), None).unwrap();
+    let profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    assert_eq!(
+        profile.entries,
+        vec![ProfileEntry::Mod {
+            id: "Real".into(),
+            enabled: false
+        }]
+    );
+    assert!(profile
+        .entries
+        .iter()
+        .all(|entry| !matches!(entry, ProfileEntry::Mod { id, .. } if id == "readme.txt")));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn set_mod_library_is_blocked_while_an_owned_run_is_active() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-set-library-run-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    let data = tmp.join("data");
+    let mods = data.join("mods");
+    std::fs::create_dir_all(mods.join("Mod")).unwrap();
+    std::fs::write(mods.join("Mod/file.txt"), b"old").unwrap();
+    let custom = tmp.join("custom-library");
+    let mut core = core_for(&data, &game_root);
+    let staging = crate::staging::state::Staging::new(&data, &data.join("overwrite"));
+    staging.begin_vfs(&game_root).unwrap();
+    let error = crate::set_mod_library_impl(
+        &mut core,
+        Some(custom.to_string_lossy().into_owned()),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Stop the running game or tool"),
+        "{error:#}"
+    );
+    assert!(mods.join("Mod/file.txt").is_file());
+    assert!(!custom.exists());
+    assert_eq!(core.db.settings.library_dir, None);
+    let _ = std::fs::remove_file(&staging.paths.run);
+    let _ = std::fs::remove_file(&staging.paths.lock);
+    let target = crate::set_mod_library_impl(
+        &mut core,
+        Some(custom.to_string_lossy().into_owned()),
+    )
+    .unwrap();
+    assert_eq!(target, custom);
+    assert!(custom.join("Mod/file.txt").is_file());
+    assert!(!mods.join("Mod").exists());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn update_mod_validates_injection_targets_before_renaming_folder() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-update-mod-atomic-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    let data = tmp.join("data");
+    let mods = data.join("mods");
+    std::fs::create_dir_all(mods.join("Old")).unwrap();
+    std::fs::write(mods.join("Old/Old_P.pak"), b"pak").unwrap();
+    let mut core = core_for(&data, &game_root);
+    let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "Old",
+        "name": "Old",
+        "version": "1.0",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "layout": {
+            "root": "",
+            "fomod": false,
+            "base": [{ "src": "Old_P.pak", "dest": "Old_P.pak", "priority": 0 }],
+            "groups": []
+        }
+    }))
+    .unwrap();
+    core.db.mods.push(entry);
+    let profiles_root = crate::profiles::profiles_root(&data);
+    crate::profiles::create_profile(&profiles_root, "Default", Vec::new(), None).unwrap();
+    crate::profiles::save_profile(
+        &profiles_root,
+        "Default",
+        &ProfileData {
+            entries: vec![ProfileEntry::Mod {
+                id: "Old".into(),
+                enabled: true,
+            }],
+            collapsed: Default::default(),
+        },
+    )
+    .unwrap();
+    let known = core.known_folders();
+    core.profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+
+    let invalid = crate::ModPatch {
+        name: Some("Renamed".into()),
+        version: None,
+        notes: None,
+        category: None,
+        nexus_mod_id: None,
+        excluded_files: None,
+        dll_targets: Some(std::collections::BTreeMap::from([(
+            "bad.txt".to_string(),
+            "version.dll".to_string(),
+        )])),
+        forced_files: None,
+        forced_dirs: None,
+    };
+    let error = match crate::update_mod_impl(&mut core, "Old", invalid) {
+        Err(error) => error,
+        Ok(_) => panic!("invalid DLL injection must be rejected"),
+    };
+    assert!(format!("{error:#}").contains("Only DLL files"), "{error:#}");
+    assert!(mods.join("Old/Old_P.pak").is_file());
+    assert!(!mods.join("Renamed").exists());
+    assert!(core.db.find_mod("Old").is_some());
+    assert!(core.db.find_mod("Renamed").is_none());
+    let profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    assert_eq!(
+        profile.entries,
+        vec![ProfileEntry::Mod {
+            id: "Old".into(),
+            enabled: true
+        }]
+    );
+
+    let valid = crate::ModPatch {
+        name: Some("New Name".into()),
+        version: Some("2.0".into()),
+        notes: Some("Updated notes".into()),
+        category: None,
+        nexus_mod_id: None,
+        excluded_files: None,
+        dll_targets: None,
+        forced_files: None,
+        forced_dirs: None,
+    };
+    let (_, target_id) = crate::update_mod_impl(&mut core, "Old", valid).unwrap();
+    assert_eq!(target_id, "New Name");
+    assert!(mods.join("New Name/Old_P.pak").is_file());
+    assert!(!mods.join("Old").exists());
+    let renamed = core.db.find_mod("New Name").unwrap();
+    assert_eq!(renamed.version.as_deref(), Some("2.0"));
+    assert_eq!(renamed.notes, "Updated notes");
+    let meta = std::fs::read_to_string(mods.join("New Name/meta.ini")).unwrap();
+    assert!(meta.contains("version=2.0"), "{meta}");
+    assert!(meta.contains("notes=Updated notes"), "{meta}");
+    let known = core.known_folders();
+    let profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    assert_eq!(
+        profile.entries,
+        vec![ProfileEntry::Mod {
+            id: "New Name".into(),
+            enabled: true
+        }]
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
 }

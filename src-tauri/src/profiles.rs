@@ -2,6 +2,7 @@
 //! `settings.ini`, normalized against the current library folder names.
 
 use crate::mo2;
+use crate::tr;
 use crate::util;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeSet, HashMap};
@@ -36,6 +37,9 @@ pub fn ensure_default_profile(root: &Path) -> Result<()> {
     if !dir.join("modlist.txt").is_file() {
         write_modlist_file(&dir, &[])?;
     }
+    if !dir.join("settings.ini").is_file() {
+        util::write_bytes(&dir.join("settings.ini"), b"")?;
+    }
     Ok(())
 }
 
@@ -55,19 +59,35 @@ pub fn scan_profiles(root: &Path) -> Vec<String> {
 
 pub fn validate_new_name(name: &str) -> Result<()> {
     if !mo2::is_modlist_name_valid(name) {
-        bail!("Invalid profile name: {name}");
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
     }
     let invalid_windows = name.chars().any(|ch| {
         matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*') || ch.is_control()
     });
     if invalid_windows || name.ends_with('.') || name.ends_with(' ') {
-        bail!("Invalid profile name: {name}");
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
     }
     if mo2::is_separator_folder(name) {
-        bail!("Profile name must not end in _separator: {name}");
+        bail!(tr!(
+            "Profile name must not end in _separator: {name}",
+            "Имя профиля не должно заканчиваться на _separator: {name}",
+            name = name
+        ));
     }
     if name.to_ascii_lowercase().starts_with(".s2mm-") {
-        bail!("Profile name uses a reserved prefix: {name}");
+        bail!(tr!(
+            "Profile name uses a reserved prefix: {name}",
+            "Имя профиля использует зарезервированный префикс: {name}",
+            name = name
+        ));
     }
     Ok(())
 }
@@ -117,11 +137,19 @@ fn load_profile_impl(
     write: bool,
 ) -> Result<ProfileData> {
     if !safe_existing_name(name) {
-        bail!("Invalid profile name: {name}");
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
     }
     let dir = root.join(name);
     if !dir.join("modlist.txt").is_file() {
-        bail!("Profile not found: {name}");
+        bail!(tr!(
+            "Profile not found: {name}",
+            "Профиль не найден: {name}",
+            name = name
+        ));
     }
     let entries = read_entries(&dir);
     let (entries, changed) = normalize_entries(entries, known);
@@ -158,7 +186,11 @@ fn write_collapsed_settings(dir: &Path, collapsed: &BTreeSet<String>) -> Result<
 
 pub fn save_profile(root: &Path, name: &str, data: &ProfileData) -> Result<()> {
     if !safe_existing_name(name) {
-        bail!("Invalid profile name: {name}");
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
     }
     let dir = root.join(name);
     std::fs::create_dir_all(&dir)?;
@@ -232,12 +264,20 @@ fn ensure_profile_absent(root: &Path, name: &str, allow: Option<&str>) -> Result
             if existing.eq_ignore_ascii_case(name)
                 && allow.map(|old| old != existing).unwrap_or(true)
             {
-                bail!("A profile named “{existing}” already exists");
+                bail!(tr!(
+                    "A profile named “{existing}” already exists",
+                    "Профиль с именем «{existing}» уже существует",
+                    existing = existing
+                ));
             }
         }
     }
     if root.join(name).exists() && allow != Some(name) {
-        bail!("A profile named “{name}” already exists");
+        bail!(tr!(
+            "A profile named “{name}” already exists",
+            "Профиль с именем «{name}» уже существует",
+            name = name
+        ));
     }
     Ok(())
 }
@@ -254,11 +294,19 @@ pub fn create_profile(
     let dir = root.join(name);
     if let Some(source) = copy_from {
         if !safe_existing_name(source) {
-            bail!("Invalid profile name: {source}");
+            bail!(tr!(
+                "Invalid profile name: {source}",
+                "Недопустимое имя профиля: {source}",
+                source = source
+            ));
         }
         let src = root.join(source);
         if !src.is_dir() {
-            bail!("Profile not found: {source}");
+            bail!(tr!(
+                "Profile not found: {source}",
+                "Профиль не найден: {source}",
+                source = source
+            ));
         }
         util::copy_dir(&src, &dir)?;
         return Ok(());
@@ -271,7 +319,11 @@ pub fn create_profile(
 
 pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<()> {
     if !safe_existing_name(old) {
-        bail!("Invalid profile name: {old}");
+        bail!(tr!(
+            "Invalid profile name: {old}",
+            "Недопустимое имя профиля: {old}",
+            old = old
+        ));
     }
     validate_new_name(new)?;
     if old == new {
@@ -279,7 +331,11 @@ pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<()> {
     }
     let old_dir = root.join(old);
     if !old_dir.is_dir() {
-        bail!("Profile not found: {old}");
+        bail!(tr!(
+            "Profile not found: {old}",
+            "Профиль не найден: {old}",
+            old = old
+        ));
     }
     ensure_profile_absent(root, new, Some(old))?;
     let new_dir = root.join(new);
@@ -288,21 +344,44 @@ pub fn rename_profile(root: &Path, old: &str, new: &str) -> Result<()> {
             ".s2mm-profile-rename-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        util::move_path(&old_dir, &temp).with_context(|| format!("Renaming profile {old}"))?;
+        util::move_path(&old_dir, &temp).with_context(|| {
+            tr!(
+                "Renaming profile {old}",
+                "Переименование профиля {old}",
+                old = old
+            )
+        })?;
         if let Err(error) = util::move_path(&temp, &new_dir) {
             let _ = util::move_path(&temp, &old_dir);
-            return Err(error).with_context(|| format!("Renaming profile {old} to {new}"));
+            return Err(error).with_context(|| {
+                tr!(
+                    "Renaming profile {old} to {new}",
+                    "Переименование профиля {old} в {new}",
+                    old = old,
+                    new = new
+                )
+            });
         }
     } else {
-        util::move_path(&old_dir, &new_dir)
-            .with_context(|| format!("Renaming profile {old} to {new}"))?;
+        util::move_path(&old_dir, &new_dir).with_context(|| {
+            tr!(
+                "Renaming profile {old} to {new}",
+                "Переименование профиля {old} в {new}",
+                old = old,
+                new = new
+            )
+        })?;
     }
     Ok(())
 }
 
 pub fn remove_profile(root: &Path, name: &str) -> Result<()> {
     if !safe_existing_name(name) {
-        bail!("Invalid profile name: {name}");
+        bail!(tr!(
+            "Invalid profile name: {name}",
+            "Недопустимое имя профиля: {name}",
+            name = name
+        ));
     }
     let dir = root.join(name);
     if dir.exists() {
@@ -350,6 +429,10 @@ mod tests {
         assert_eq!(scan_profiles(&root), vec!["Default".to_string()]);
         let text = std::fs::read_to_string(root.join("Default/modlist.txt")).unwrap();
         assert_eq!(text, format!("{}\r\n", mo2::MODLIST_HEADER));
+        assert_eq!(
+            std::fs::read_to_string(root.join("Default/settings.ini")).unwrap(),
+            ""
+        );
         // A second call is a no-op and does not recreate a deleted custom profile.
         std::fs::create_dir_all(root.join("Custom")).unwrap();
         std::fs::write(

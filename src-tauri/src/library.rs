@@ -57,6 +57,22 @@ pub fn existing_folder_names(mods_root: &Path) -> BTreeSet<String> {
     names
 }
 
+/// Directory-only names for library normalization (stray files are not mods).
+pub fn existing_directory_names(mods_root: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(mods_root) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        if entry.path().is_dir() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
 pub fn meta_is_valid(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.contains('\0') {
@@ -349,7 +365,16 @@ fn scan_impl(
         if !path.is_dir() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(_) => {
+                result.warnings.push(tr!(
+                    "Skipped library entry with a non-UTF-8 name.",
+                    "Пропущена запись библиотеки с именем в кодировке не-UTF-8."
+                ));
+                continue;
+            }
+        };
         if name.to_ascii_lowercase().starts_with(".s2mm-") {
             result.warnings.push(tr!(
                 "Skipped reserved library entry “{}”.",
@@ -369,8 +394,10 @@ fn scan_impl(
         let meta_path = path.join("meta.ini");
         if mo2::is_separator_folder(&name) {
             if write {
-                if let Err(error) = validate_separator_meta(&meta_path, backup_dir) {
-                    result.warnings.push(error.to_string());
+                match validate_separator_meta(&meta_path, backup_dir) {
+                    Ok(Some(warning)) => result.warnings.push(warning),
+                    Ok(None) => {}
+                    Err(error) => result.warnings.push(error.to_string()),
                 }
             }
             result.separators.insert(name);
@@ -490,15 +517,26 @@ pub fn rename_mod_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
         return Ok(());
     }
     if !mo2::is_modlist_name_valid(old) || !mo2::is_modlist_name_valid(new) {
-        bail!("Invalid mod folder name");
+        bail!(tr!(
+            "Invalid mod folder name",
+            "Недопустимое имя папки мода"
+        ));
     }
     let old_dir = mods_root.join(old);
     let new_dir = mods_root.join(new);
     if !old_dir.is_dir() {
-        bail!("Mod folder not found: {old}");
+        bail!(tr!(
+            "Mod folder not found: {old}",
+            "Папка мода не найдена: {old}",
+            old = old
+        ));
     }
     if new_dir.exists() && !old.eq_ignore_ascii_case(new) {
-        bail!("A mod folder named “{new}” already exists");
+        bail!(tr!(
+            "A mod folder named “{new}” already exists",
+            "Папка мода с именем «{new}» уже существует",
+            new = new
+        ));
     }
     if old.eq_ignore_ascii_case(new) {
         let temp = mods_root.join(format!(".s2mm-rename-{}", uuid::Uuid::new_v4().simple()));
@@ -819,6 +857,51 @@ mod tests {
             "root meta.ini must not block wrapper detection"
         );
         assert!(!entry.layout.fomod);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn scan_backs_up_invalid_separator_meta_ini() {
+        let root = temp("sep-meta");
+        let mods = root.join("mods");
+        let backups = root.join("backups");
+        let sep = mods.join("Group_separator");
+        std::fs::create_dir_all(&sep).unwrap();
+        std::fs::write(sep.join("meta.ini"), b"\0bad").unwrap();
+        let scan = scan_with_backup(&mods, &[], Some(&backups)).unwrap();
+        assert!(scan.separators.contains("Group_separator"));
+        assert!(
+            scan.warnings.iter().any(|w| w.contains("meta.ini")),
+            "{:?}",
+            scan.warnings
+        );
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        let meta = std::fs::read_to_string(sep.join("meta.ini")).unwrap();
+        assert!(meta.contains("[General]"), "{meta}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_skips_non_utf8_folder_names() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let root = temp("non-utf8");
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let bad = mods.join(OsString::from_vec(vec![b'b', b'a', b'd', 0xff]));
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("x.txt"), b"x").unwrap();
+        std::fs::create_dir_all(mods.join("Good")).unwrap();
+        std::fs::write(mods.join("Good/x.txt"), b"x").unwrap();
+        let scan = scan(&mods, &[]).unwrap();
+        assert_eq!(
+            scan.mods.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["Good"]
+        );
+        assert!(
+            scan.warnings.iter().any(|w| w.contains("non-UTF-8")),
+            "{:?}",
+            scan.warnings
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }
