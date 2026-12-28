@@ -130,7 +130,7 @@ pub fn installed_games() -> Result<Vec<LutrisGame>> {
     match errors.into_iter().next() {
         Some(e) => Err(e),
         None => bail!(tr!(
-            "Lutris was not found. Install Lutris or choose a different launch method.", "Lutris не найден. Установите Lutris или выберите другой способ запуска."
+            "Lutris was not found. Install Lutris or configure the launch profile manually.", "Lutris не найден. Установите Lutris или настройте профиль запуска вручную."
         )),
     }
 }

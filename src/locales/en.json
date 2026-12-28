@@ -444,7 +444,7 @@
   "settings.game.modsFolder": "Mods folder",
   "settings.game.otherInstalls": "Other installations:",
   "settings.game.platform": "Platform",
-  "settings.game.platformHint": "Determines the launch method and config folder.",
+  "settings.game.platformHint": "Determines the config folder and platform-specific launch environment.",
   "settings.game.steamBuild": "Steam build",
   "settings.game.ue4ssInstalled": "installed ({dir})",
   "settings.game.ue4ssMissing": "not installed – Lua mods need UE4SS",

@@ -444,7 +444,7 @@
   "settings.game.modsFolder": "Папка модов",
   "settings.game.otherInstalls": "Другие установки:",
   "settings.game.platform": "Платформа",
-  "settings.game.platformHint": "Определяет способ запуска и папку конфигурации.",
+  "settings.game.platformHint": "Определяет папку конфигурации и среду запуска для текущей платформы.",
   "settings.game.steamBuild": "Сборка Steam",
   "settings.game.ue4ssInstalled": "установлено ({dir})",
   "settings.game.ue4ssMissing": "не установлено — Lua-модам нужен UE4SS",
