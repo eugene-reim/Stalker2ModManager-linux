@@ -52,6 +52,12 @@ All notable changes to the Linux build of S2MM.
 
 ### Fixed
 
+- Dropdowns across selects, the profile and run menus, and mod row action and
+  right-click menus now share one behavior: clicking the trigger again or
+  clicking outside closes the menu, Escape restores focus, the menu flips and
+  scrolls within the viewport, keyboard navigation and typeahead skip disabled
+  entries, and triggers expose expanded and controls state. The mod row `⋯`
+  actions button and right-click menu keep their existing actions and labels.
 - `s2mm vfs run` handles Ctrl-Z/SIGTSTP: stopping the child restores terminal
   foreground to the invoking job, stops S2MM under normal job control, and
   `fg`/SIGCONT re-hands the terminal to the child and resumes it.

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   clampDropdownMinWidth,
   computeDropdownPosition,
@@ -280,8 +280,23 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
     "profile Button and run IconButton must receive shared trigger ref/ARIA props",
   );
   assert.equal((source.match(/role="menu"/g) ?? []).length, 2, "both Shell menus must keep menu role");
-  assert.match(source, /role="menu"\s+align="start"\s+size="md"/);
-  assert.match(source, /role="menu"\s+align="end"\s+size="md"/);
+  // Check attributes per Dropdown tag so declaration order is not significant.
+  const attributeBlocks = [...source.matchAll(/<Dropdown\b([\s\S]*?)trigger=\{/g)].map((match) => match[1]);
+  assert.equal(attributeBlocks.length, 2, "Shell must define profile and run Dropdown attribute blocks");
+  const expectDropdownAttrs = (attrs, label) => {
+    assert.ok(
+      attributeBlocks.some((block) => attrs.every((attr) => block.includes(attr))),
+      `Shell ${label} Dropdown must declare ${attrs.join(", ")}`,
+    );
+  };
+  expectDropdownAttrs(
+    ['role="menu"', 'align="start"', 'size="md"', 'label={t("shell.profile.title")}'],
+    "profile",
+  );
+  expectDropdownAttrs(
+    ['role="menu"', 'align="end"', 'size="md"', 'label={t("shell.topbar.runMenu")}'],
+    "run",
+  );
   assert.doesNotMatch(source, /from "\.\/Menu"/);
   assert.doesNotMatch(source, /<Menu\b/);
   assert.doesNotMatch(source, /\bopenMenu\b/);
@@ -289,10 +304,16 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   assert.doesNotMatch(source, /\bsetRunAnchor\b/);
   assert.doesNotMatch(source, /\brunTrigger\b/);
   assert.doesNotMatch(source, /\brunTriggerButton\b/);
-  assert.doesNotMatch(source, /querySelector/);
-  assert.doesNotMatch(source, /getBoundingClientRect/);
+  // Guard the removed trigger-rect helpers without banning unrelated DOM work.
+  assert.doesNotMatch(source, /\b(?:trigger|runTrigger)\.current\b/);
+  assert.doesNotMatch(source, /\.querySelector<[^>]*>\("button"\)/);
+  assert.doesNotMatch(source, /const\s+box\s*=\s*[^\n]*getBoundingClientRect\(\)/);
   assert.doesNotMatch(source, /\bignore=/);
   assert.doesNotMatch(source, /\breturnFocus=/);
+  assert.doesNotMatch(source, /\baria-haspopup\s*=/, "Shell triggers must inherit aria-haspopup from triggerProps");
+  assert.doesNotMatch(source, /\baria-expanded\s*=/, "Shell triggers must inherit aria-expanded from triggerProps");
+  assert.doesNotMatch(source, /\baria-controls\s*=/, "Shell triggers must inherit aria-controls from triggerProps");
+  assert.doesNotMatch(source, /<div className="relative">\s*<Dropdown/, "ProfileMenu wrapper has no positioning role");
   for (const token of [
     "api.switchProfile",
     "api.createProfile",
@@ -307,6 +328,66 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   ]) {
     assert.ok(source.includes(token), `Shell.tsx must preserve ${JSON.stringify(token)}`);
   }
+});
+
+test("Dropdown trigger props expose ARIA state and keyboard context-menu opening", () => {
+  const source = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assert.match(source, /"aria-haspopup": role/);
+  assert.match(source, /"aria-expanded": matchesOpen/);
+  assert.match(source, /"aria-controls": matchesOpen \? menuId : undefined/);
+  assert.match(source, /"ContextMenu"/);
+  assert.match(source, /event\.key === "F10"/);
+  assert.match(source, /openFromElement\(event\.currentTarget, \{ keyboard: true/);
+  assert.match(source, /contextMenu: opts\.contextMenu \?\? false/);
+  assert.match(source, /trigger\?\.contains\(target\) && \(!contextMenu \|\| event\.button === 2\)/);
+});
+
+test("ModsPage row and context menus use shared Dropdown controller", () => {
+  const source = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assert.match(source, /import \{[^}]*\buseDropdown\b[^}]*\} from "\.\.\/components\/Dropdown"/);
+  assert.match(source, /\bDropdownItem\b/);
+  assert.match(source, /\bDropdownTriggerProps\b/);
+  assert.match(source, /useDropdown\(\{(?=[^}]*role:\s*"menu")(?=[^}]*size:\s*"sm")/);
+  assert.match(source, /\bopenAt\(/);
+  assert.match(source, /\bopenAt\([\s\S]{0,180}key:\s*mod\.id/);
+  assert.match(source, /contextMenu:\s*true/);
+  assert.match(source, /\brenderMenu\(/);
+  assert.match(source, /\btriggerProps\(/);
+  assert.match(source, /menuTriggerProps=\{modMenu\.triggerProps\(m\.id\)\}/);
+  assert.match(source, /focus-visible:opacity-100/);
+  assert.doesNotMatch(source, /(?<!-)\bfocus:/);
+  const iconButton = source.match(/<IconButton\b[\s\S]*?label=\{t\("mods\.row\.menu"[\s\S]*?\}>/)?.[0] ?? "";
+  assert.ok(iconButton, "ModsPage row menu button must keep the localized Actions for label");
+  assert.match(iconButton, /\{\.\.\.menuTriggerProps\}/, "row menu button must spread shared trigger props");
+  assert.match(iconButton, /menuTriggerProps\.onClick/, "row menu button click must go through shared trigger toggle");
+  assert.match(
+    source,
+    /onContextMenu=\{\(e\) => \{[\s\S]*?e\.clientX[\s\S]*?e\.clientY[\s\S]*?e\.currentTarget/,
+    "row right-click must open at the pointer and keep the row as trigger",
+  );
+  assert.doesNotMatch(source, /from "\.\.\/components\/Menu"/);
+  assert.doesNotMatch(source, /<Menu\b/);
+  assert.doesNotMatch(source, /\bMenuItem\b/);
+  assert.doesNotMatch(source, /\bconst \[menu,\s*setMenu\]/);
+  assert.doesNotMatch(source, /onMenu=\{/);
+  assert.doesNotMatch(source, /getBoundingClientRect/);
+  for (const token of [
+    "mods.row.menu",
+    "mods.menu.selected",
+    "mods.selection.count",
+    "mods.selection.selectAll",
+    "mods.selection.clear",
+    "confirmDialog",
+    "danger: true",
+    "separated: true",
+    "heading:",
+  ]) {
+    assert.ok(source.includes(token), `ModsPage must preserve ${JSON.stringify(token)}`);
+  }
+});
+
+test("legacy Menu component is retired", () => {
+  assert.equal(existsSync("src/components/Menu.tsx"), false, "src/components/Menu.tsx must be removed");
 });
 
 test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring", () => {

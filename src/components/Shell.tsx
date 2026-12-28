@@ -203,11 +203,12 @@ function ProfileMenu() {
   ];
 
   return (
-    <div className="relative">
+    <div>
       <Dropdown
         role="menu"
         align="start"
         size="md"
+        label={t("shell.profile.title")}
         items={items}
         trigger={(triggerProps) => (
           <Button variant="secondary" {...triggerProps}>
@@ -345,6 +346,7 @@ export function TopBar() {
               role="menu"
               align="end"
               size="md"
+              label={t("shell.topbar.runMenu")}
               disabled={runMenuDisabled}
               items={runItems}
               trigger={(triggerProps) => (

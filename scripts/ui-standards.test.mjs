@@ -8,7 +8,6 @@ import { readFileSync } from "node:fs";
 const PRIMITIVE_OWNERS = new Set([
   "src/components/ui.tsx",
   "src/components/Select.tsx",
-  "src/components/Menu.tsx",
   "src/components/Dropdown.tsx",
 ]);
 
@@ -387,13 +386,6 @@ test("control primitives use only sm/md canonical sizes", () => {
     "Dropdown",
   );
   assert.doesNotMatch(dropdown, /text-\[/);
-
-  // Menu.tsx remains live for Shell/ModsPage until Tasks 2/3 migrate them.
-  const menu = readFileSync("src/components/Menu.tsx", "utf8");
-  assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
-  assert.match(menu, /size = "md"/);
-  assertIncludes(menu, ["py-0.5 text-xs", "py-1 text-sm", "h-7 px-2 text-xs", "h-8 px-2.5 text-sm"], "Menu");
-  assert.doesNotMatch(menu, /text-\[/);
 
   const css = readFileSync("src/styles.css", "utf8");
   assertIncludes(
