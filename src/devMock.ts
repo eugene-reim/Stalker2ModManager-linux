@@ -661,17 +661,6 @@ export function install() {
         };
       case "read_save":
         return save;
-      case "autosort_preview":
-        return [
-          { id: "ue4ss", from: 0, to: 0, reason: "Framework/base" },
-          { id: "mcm", from: 1, to: 1, reason: "Framework/base" },
-          { id: "lua", from: 6, to: 2, reason: "Script/DLL mod without pak conflicts" },
-          { id: "overhaul", from: 2, to: 3, reason: "Pak mod · 412 assets" },
-          { id: "hud", from: 4, to: 4, reason: "Pak mod · 38 assets" },
-          { id: "ballistics", from: 3, to: 5, reason: "Pak mod · 12 assets" },
-          { id: "nightvision", from: 7, to: 6, reason: "Pak mod · 4 assets" },
-          { id: "weight", from: 5, to: 7, reason: "Patch/compatibility – has to win" },
-        ];
       case "detect_games":
         return awaitingSetup() ? [{ path: mockSteamPath, platform: "steam" }] : [];
       case "setup_steam_profile":

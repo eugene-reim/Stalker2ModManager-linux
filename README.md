@@ -57,18 +57,16 @@ By default S2MM no longer renames pak files or flattens their folders: mods keep
 
 ### Load order and conflicts
 
-Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is active, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another, or preview an auto-sort suggestion before applying it.
+Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is active, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another.
 
 Conflict detection reads pak and IoStore indexes. It helps identify overlapping content; it does not establish whether an entire mod collection is compatible.
 
 ![Conflict details and file overrides](docs/media/03-conflicts.png)
 
 <details>
-<summary>Reordering and auto-sort preview</summary>
+<summary>Reordering mods</summary>
 
 ![Reordering mods](docs/media/reorder.gif)
-
-![Auto-sort preview](docs/media/08-autosort.png)
 
 </details>
 
