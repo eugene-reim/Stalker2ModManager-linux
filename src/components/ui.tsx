@@ -1,5 +1,7 @@
 import {
+  forwardRef,
   useEffect,
+  useId,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
@@ -7,17 +9,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { Check, Minus, X } from "lucide-react";
-import { ask } from "@tauri-apps/plugin-dialog";
 import { locale, t, type MessageKey } from "../i18n";
-
-export function confirmDialog(message: string, okLabel?: string) {
-  return ask(message, {
-    title: "S2MM",
-    kind: "warning",
-    okLabel: okLabel ?? t("common.action.yes"),
-    cancelLabel: t("common.action.cancel"),
-  });
-}
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -28,17 +20,14 @@ const variants: Record<Variant, string> = {
   danger: "bg-danger-soft text-danger border border-danger/40 hover:bg-danger/25",
 };
 
-export function Button({
-  variant = "secondary",
-  size = "md",
-  icon,
-  children,
-  className = "",
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; icon?: ReactNode }) {
+export const Button = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; icon?: ReactNode }
+>(function Button({ variant = "secondary", size = "md", icon, children, className = "", ...rest }, ref) {
   const sz = size === "sm" ? "h-7 px-2.5 text-xs gap-1.5" : "h-9 px-3.5 text-sm gap-2";
   return (
     <button
+      ref={ref}
       className={`inline-flex shrink-0 items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-40 ${sz} ${variants[variant]} ${className}`}
       {...rest}
     >
@@ -46,7 +35,7 @@ export function Button({
       {children}
     </button>
   );
-}
+});
 
 export function IconButton({
   label,
@@ -435,13 +424,18 @@ export function Modal({
   children,
   footer,
   width = "max-w-2xl",
+  role = "dialog",
+  describedBy,
 }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: string;
+  role?: "dialog" | "alertdialog";
+  describedBy?: string;
 }) {
+  const titleId = useId();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -450,13 +444,15 @@ export function Modal({
   return (
     <Overlay z={40} className="p-6" onMouseDown={onClose}>
       <div
-        role="dialog"
+        role={role}
         aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={describedBy}
         className={`flex max-h-full w-full ${width} flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-2xl`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <h2 className="font-display text-xl font-semibold tracking-wide">{title}</h2>
+          <h2 id={titleId} className="font-display text-xl font-semibold tracking-wide">{title}</h2>
           <IconButton label={t("common.action.close")} onClick={onClose}>
             <X size={18} />
           </IconButton>
