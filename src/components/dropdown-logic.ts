@@ -130,8 +130,17 @@ export function typeaheadIndex(
   return find((label) => label.startsWith(needle)) ?? find((label) => label.includes(needle));
 }
 
-export type FocusRestoreReason = "escape" | "select" | "outside" | "tab" | "blur";
+export const DROPDOWN_MAX_WIDTH = 352;
+export const DROPDOWN_VIEWPORT_MARGIN = 8;
 
-export function shouldRestoreFocus(reason: FocusRestoreReason): boolean {
+export function clampDropdownMinWidth(minWidth: number, viewportWidth: number): number {
+  const viewportCap = Math.max(0, viewportWidth - DROPDOWN_VIEWPORT_MARGIN * 2);
+  return Math.max(0, Math.min(minWidth, DROPDOWN_MAX_WIDTH, viewportCap));
+}
+
+export type FocusRestoreReason = "escape" | "select" | "outside" | "tab" | "blur";
+export type DropdownDismissReason = FocusRestoreReason | "toggle" | "resize" | "scroll";
+
+export function shouldRestoreFocus(reason: DropdownDismissReason): boolean {
   return reason === "escape" || reason === "select";
 }

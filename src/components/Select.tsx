@@ -1,3 +1,4 @@
+import { useMemo, useRef } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Dropdown, type DropdownItem } from "./Dropdown";
 
@@ -40,14 +41,22 @@ export function Select({
     sm: "h-7 rounded-md pl-2 pr-1.5 text-xs",
     md: "h-9 rounded-md pl-2.5 pr-2 text-sm",
   } as const;
-  const items: DropdownItem[] = options.map((option) => ({
-    key: option.value || "__empty__",
-    label: option.label,
-    disabled: option.disabled,
-    checked: option.value === value,
-    icon: <span className="flex h-4 w-4 items-center justify-center">{option.value === value && <Check size={13} />}</span>,
-    onSelect: () => onChange(option.value),
-  }));
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const items: DropdownItem[] = useMemo(
+    () =>
+      options.map((option) => ({
+        key: option.value || "__empty__",
+        label: option.label,
+        disabled: option.disabled,
+        checked: option.value === value,
+        icon: (
+          <span className="flex h-4 w-4 items-center justify-center">{option.value === value && <Check size={13} />}</span>
+        ),
+        onSelect: () => onChangeRef.current(option.value),
+      })),
+    [options, value],
+  );
 
   return (
     <Dropdown
@@ -66,7 +75,7 @@ export function Select({
             aria-label={ariaLabel}
             title={title}
             disabled={disabled}
-            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors focus-visible:border-border-accent focus-visible:shadow-[0_0_0_2px_var(--color-focus-ring)] focus-visible:outline-none disabled:opacity-50 ${
+            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors disabled:opacity-50 ${
               open
                 ? "border-border-accent shadow-[inset_0_0_0_1px_var(--color-border-accent)]"
                 : "border-border-strong hover:border-border-control hover:bg-elevated"

@@ -352,9 +352,11 @@ test("control primitives use only sm/md canonical sizes", () => {
   assert.match(select, /role="listbox"/);
   assert.match(select, /\{\.\.\.triggerProps\}/);
   assert.match(select, /dropdown-trigger/);
-  assert.match(select, /focus-visible:/);
+  assert.match(select, /useMemo/);
+  assert.match(select, /max-w-full/);
+  assert.match(select, /min-w-0 flex-1 truncate/);
   assert.doesNotMatch(select, /<Menu\b/);
-  assert.doesNotMatch(select, /focus:border-accent|focus:outline-none/);
+  assert.doesNotMatch(select, /focus-visible:|focus:border-accent|focus:outline-none/);
 
   const dropdown = readFileSync("src/components/Dropdown.tsx", "utf8");
   assertIncludes(
@@ -372,6 +374,7 @@ test("control primitives use only sm/md canonical sizes", () => {
       "text-text-primary",
       "text-text-disabled",
       "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]",
+      "clampDropdownMinWidth",
       '"aria-haspopup"',
       '"aria-expanded"',
       '"aria-controls"',
@@ -384,6 +387,13 @@ test("control primitives use only sm/md canonical sizes", () => {
     "Dropdown",
   );
   assert.doesNotMatch(dropdown, /text-\[/);
+
+  // Menu.tsx remains live for Shell/ModsPage until Tasks 2/3 migrate them.
+  const menu = readFileSync("src/components/Menu.tsx", "utf8");
+  assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
+  assert.match(menu, /size = "md"/);
+  assertIncludes(menu, ["py-0.5 text-xs", "py-1 text-sm", "h-7 px-2 text-xs", "h-8 px-2.5 text-sm"], "Menu");
+  assert.doesNotMatch(menu, /text-\[/);
 
   const css = readFileSync("src/styles.css", "utf8");
   assertIncludes(
@@ -403,6 +413,8 @@ test("control primitives use only sm/md canonical sizes", () => {
     ],
     "dropdown styles",
   );
+  assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*border-color:\s*var\(--color-border-accent\)/);
+  assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
 });
 
 test("keyboard and overlay contracts preserved", () => {

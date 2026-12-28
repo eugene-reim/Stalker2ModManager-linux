@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  clampDropdownMinWidth,
   computeDropdownPosition,
   edgeActiveIndex,
   initialActiveIndex,
@@ -19,21 +20,14 @@ import {
   shouldRestoreFocus,
   typeaheadIndex,
   type DropdownAnchor,
+  type DropdownDismissReason,
   type DropdownPosition,
 } from "./dropdown-logic";
 
 export type DropdownRole = "menu" | "listbox";
 export type DropdownSize = "sm" | "md";
 export type DropdownAlign = "start" | "end";
-export type DropdownCloseReason =
-  | "escape"
-  | "select"
-  | "outside"
-  | "tab"
-  | "blur"
-  | "toggle"
-  | "resize"
-  | "scroll";
+export type DropdownCloseReason = DropdownDismissReason;
 
 export interface DropdownItem {
   /** Stable id, also used for keyboard activation tracking. */
@@ -128,11 +122,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const menuEl = document.getElementById(menuId);
       const focusInsideMenu = active !== null && (active === menuEl || !!menuEl?.contains(active));
-      const restore =
-        reason === "escape" || reason === "select" || reason === "outside" || reason === "tab" || reason === "blur"
-          ? shouldRestoreFocus(reason)
-          : false;
-      if (restore) {
+      if (shouldRestoreFocus(reason)) {
         const target = state.returnFocus ?? state.trigger;
         if (target?.isConnected) target.focus({ preventScroll: true });
       } else if (reason === "toggle" && state.trigger?.isConnected) {
@@ -350,6 +340,7 @@ function DropdownSurface({
   const [keyboard, setKeyboard] = useState(initialKeyboard);
   const [position, setPosition] = useState<DropdownPosition | null>(null);
   const typeaheadRef = useRef<{ query: string; timer: number | null }>({ query: "", timer: null });
+  const clampedMinWidth = minWidth === undefined ? undefined : clampDropdownMinWidth(minWidth, window.innerWidth);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -380,7 +371,7 @@ function DropdownSurface({
     if (active === null) return;
     const node = document.getElementById(`${menuId}-item-${active}`);
     node?.scrollIntoView({ block: "nearest" });
-  }, [active, items, menuId]);
+  }, [active, menuId]);
 
   useEffect(() => {
     const menuEl = menuRef.current;
@@ -516,7 +507,7 @@ function DropdownSurface({
       style={{
         left: position?.left ?? 0,
         top: position?.top ?? 0,
-        minWidth,
+        minWidth: clampedMinWidth,
         maxHeight: position?.maxHeight,
         visibility: position ? "visible" : "hidden",
         outline: "none",

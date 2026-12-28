@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  clampDropdownMinWidth,
   computeDropdownPosition,
   edgeActiveIndex,
   initialActiveIndex,
@@ -180,12 +181,23 @@ test("typeaheadIndex prefers a prefix match over an earlier substring match", ()
   assert.equal(typeaheadIndex(items, "up", 2), 2);
 });
 
+test("clampDropdownMinWidth caps trigger width at 352px and viewport margin", () => {
+  assert.equal(clampDropdownMinWidth(600, 1000), 352);
+  assert.equal(clampDropdownMinWidth(600, 300), 284);
+  assert.equal(clampDropdownMinWidth(120, 1000), 120);
+  assert.equal(clampDropdownMinWidth(600, 100), 84);
+  assert.equal(clampDropdownMinWidth(0, 1000), 0);
+});
+
 test("shouldRestoreFocus is true only for escape and select", () => {
   assert.equal(shouldRestoreFocus("escape"), true);
   assert.equal(shouldRestoreFocus("select"), true);
   assert.equal(shouldRestoreFocus("outside"), false);
   assert.equal(shouldRestoreFocus("tab"), false);
   assert.equal(shouldRestoreFocus("blur"), false);
+  assert.equal(shouldRestoreFocus("toggle"), false);
+  assert.equal(shouldRestoreFocus("resize"), false);
+  assert.equal(shouldRestoreFocus("scroll"), false);
 });
 
 test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => {
@@ -208,6 +220,10 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.match(source, /typeaheadIndex/);
   assert.match(source, /initialActiveIndex/);
   assert.match(source, /computeDropdownPosition/);
+  assert.match(source, /clampDropdownMinWidth/);
+  assert.match(source, /shouldRestoreFocus\(reason\)/);
+  assert.match(source, /\[active, menuId\]/);
+  assert.doesNotMatch(source, /\[active, items, menuId\]/);
   assert.match(source, /scrollIntoView/);
   assert.match(source, /pointerdown/);
   assert.match(source, /Escape/);
@@ -238,12 +254,14 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.match(source, /role="listbox"/);
   assert.match(source, /\{\.\.\.triggerProps\}/);
   assert.match(source, /dropdown-trigger/);
-  assert.match(source, /focus-visible:/);
+  assert.match(source, /useMemo/);
+  assert.match(source, /max-w-full/);
+  assert.match(source, /min-w-0 flex-1 truncate/);
   assert.match(source, /checked: option\.value === value/);
   assert.match(source, /disabled: option\.disabled/);
   assert.doesNotMatch(source, /<Menu\b/);
   assert.doesNotMatch(source, /from "\.\/Menu"/);
-  assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
+  assert.doesNotMatch(source, /focus-visible:|focus:border-accent|focus:outline-none/);
 });
 
 test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring", () => {
