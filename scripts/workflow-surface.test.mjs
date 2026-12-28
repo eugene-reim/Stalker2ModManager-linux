@@ -100,6 +100,52 @@ const v2File = (path) =>
 const v2Agent = (name) =>
   v2File(`.opencode/agents/${name}.md`);
 
+const v2Body = (text) => text.replace(/^---\n[\s\S]*?\n---\n/, "");
+
+const v2Permissions = (text) => {
+  const match = text.match(/^---\n([\s\S]*?)\n---\n/);
+  v2Assert.ok(match, "agent must declare YAML frontmatter");
+  const frontmatter = match[1].split("\n");
+  const start = frontmatter.findIndex((line) => line === "permissions:");
+  v2Assert.ok(start >= 0, "agent frontmatter must declare permissions");
+  const rules = [];
+  let current = null;
+  for (let i = start + 1; i < frontmatter.length; i++) {
+    const line = frontmatter[i];
+    if (line.trim() === "") continue;
+    if (!line.startsWith("  ")) break;
+    const action = line.match(/^  - action:\s*(.+)$/);
+    if (action) {
+      current = { action: action[1].replace(/^"|"$/g, "") };
+      rules.push(current);
+      continue;
+    }
+    const field = line.match(/^    (resource|effect):\s*(.+)$/);
+    v2Assert.ok(field, `unexpected permission rule line: ${line}`);
+    v2Assert.ok(current, "permission rule field before action");
+    current[field[1]] = field[2].replace(/^"|"$/g, "");
+  }
+  return rules;
+};
+
+const V2_CTX_MCPLS_RULES = [
+  { action: "ctx_*", resource: "*", effect: "deny" },
+  { action: "ctx_doctor", resource: "*", effect: "allow" },
+  { action: "ctx_search", resource: "*", effect: "allow" },
+  { action: "ctx_index", resource: "*", effect: "allow" },
+  { action: "ctx_resume", resource: "*", effect: "allow" },
+  { action: "ctx_stats", resource: "*", effect: "allow" },
+  { action: "ctx_batch", resource: "*", effect: "allow" },
+  { action: "ctx_execute", resource: "shell", effect: "allow" },
+  { action: "mcpls_*", resource: "*", effect: "deny" },
+  { action: "mcpls_get_hover", resource: "*", effect: "allow" },
+  { action: "mcpls_get_definition", resource: "*", effect: "allow" },
+  { action: "mcpls_get_references", resource: "*", effect: "allow" },
+  { action: "mcpls_get_document_symbols", resource: "*", effect: "allow" },
+  { action: "mcpls_workspace_symbol_search", resource: "*", effect: "allow" },
+  { action: "mcpls_get_diagnostics", resource: "*", effect: "allow" },
+];
+
 v2Test("V3: project selects orchestrator", () => {
   const config = JSON.parse(v2File("opencode.json"));
   v2Assert.equal(config.default_agent, "orchestrator");
@@ -311,4 +357,52 @@ v2Test("V3: legacy launcher guidance is retired after #57", () => {
   const game = v2File(".opencode/skills/s2mm-game-test/SKILL.md");
   v2Assert.match(game, /Steam fallback/);
   v2Assert.match(game, /Lutris VFS acceptance path/);
+});
+
+v2Test("V3: project agents own the ctx and mcpls permission rules", () => {
+  for (const role of ["orchestrator", "implementer", "reviewer", "verifier"]) {
+    const rules = v2Permissions(v2Agent(role));
+    v2Assert.deepEqual(rules.slice(-V2_CTX_MCPLS_RULES.length), V2_CTX_MCPLS_RULES, role);
+    const protocolRules = rules.filter(
+      (rule) => rule.action.startsWith("ctx_") || rule.action.startsWith("mcpls_")
+    );
+    v2Assert.equal(protocolRules.length, V2_CTX_MCPLS_RULES.length, `${role} duplicate or missing ctx/mcpls rules`);
+  }
+});
+
+v2Test("V3: local opencode config keeps only built-in agent permissions", () => {
+  const path = ".opencode/opencode.json";
+  // .opencode/opencode.json is a git-excluded local environment file; pin it when present.
+  if (!existsSync(path)) return;
+  const config = JSON.parse(v2File(path));
+  v2Assert.equal(config.$schema, "https://opencode.ai/config.json");
+  v2Assert.ok(config.mcp && typeof config.mcp === "object", "mcp config is preserved");
+  v2Assert.deepEqual(Object.keys(config.agents).sort(), ["explore", "general"]);
+});
+
+v2Test("V3: project agents document runtime and instruction permissions", () => {
+  for (const role of ["orchestrator", "implementer", "reviewer", "verifier"]) {
+    const body = v2Body(v2Agent(role));
+    v2Assert.match(body, /^## Permissions$/m, `${role} must document Permissions`);
+    v2Assert.match(body, /permission denial is final/i, `${role} must state denial is final`);
+    v2Assert.match(body, /do not retry it or\s+bypass it/i, `${role} must forbid bypassing denials`);
+  }
+
+  const orchestrator = v2Body(v2Agent("orchestrator"));
+  for (const path of ["docs/STATE.md", "AGENTS.md", "docs/decisions/**", ".superpowers/sdd/**"]) {
+    v2Assert.ok(orchestrator.includes(path), `orchestrator Permissions must name ${path}`);
+  }
+  v2Assert.match(orchestrator, /all other edits are denied/i);
+  v2Assert.match(orchestrator, /scripts\/rebuild-restart-rpm\.sh\*/);
+
+  const implementer = v2Body(v2Agent("implementer"));
+  v2Assert.match(implementer, /instruction-bound to the assigned\s+worktree, never the primary checkout/i);
+  v2Assert.match(implementer, /subagents are denied/i);
+
+  const reviewer = v2Body(v2Agent("reviewer"));
+  v2Assert.match(reviewer, /edits are denied/i);
+  v2Assert.match(reviewer, /read-only review duty/i);
+
+  const verifier = v2Body(v2Agent("verifier"));
+  v2Assert.match(verifier, /edits are denied/i);
 });

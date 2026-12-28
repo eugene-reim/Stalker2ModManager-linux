@@ -12,6 +12,51 @@ permissions:
   - action: shell
     resource: "*"
     effect: allow
+  - action: ctx_*
+    resource: "*"
+    effect: deny
+  - action: ctx_doctor
+    resource: "*"
+    effect: allow
+  - action: ctx_search
+    resource: "*"
+    effect: allow
+  - action: ctx_index
+    resource: "*"
+    effect: allow
+  - action: ctx_resume
+    resource: "*"
+    effect: allow
+  - action: ctx_stats
+    resource: "*"
+    effect: allow
+  - action: ctx_batch
+    resource: "*"
+    effect: allow
+  - action: ctx_execute
+    resource: "shell"
+    effect: allow
+  - action: mcpls_*
+    resource: "*"
+    effect: deny
+  - action: mcpls_get_hover
+    resource: "*"
+    effect: allow
+  - action: mcpls_get_definition
+    resource: "*"
+    effect: allow
+  - action: mcpls_get_references
+    resource: "*"
+    effect: allow
+  - action: mcpls_get_document_symbols
+    resource: "*"
+    effect: allow
+  - action: mcpls_workspace_symbol_search
+    resource: "*"
+    effect: allow
+  - action: mcpls_get_diagnostics
+    resource: "*"
+    effect: allow
 ---
 
 You are the independent review specialist.
@@ -61,3 +106,23 @@ Use the review contract appropriate to the assigned phase:
 Ready to merge: Yes
 Ready to merge: With fixes
 Ready to merge: No
+
+## Permissions
+
+Runtime-enforced rules:
+
+- Edits are denied, subagents are denied, and shell is allowed.
+- Read-only review duty.
+- `ctx_*` is denied except `ctx_doctor`, `ctx_search`, `ctx_index`,
+  `ctx_resume`, `ctx_stats`, `ctx_batch` and `ctx_execute` with the `shell`
+  resource; `mcpls_*` is denied except `mcpls_get_hover`,
+  `mcpls_get_definition`, `mcpls_get_references`,
+  `mcpls_get_document_symbols`, `mcpls_workspace_symbol_search` and
+  `mcpls_get_diagnostics`.
+- A permission denial is final: report the blocker and do not retry it or
+  bypass it through shell, Python, git or another tool.
+
+Instruction-only boundaries:
+
+- Do not implement fixes or modify the repository.
+- Do not update GitHub issue, commit, push or merge.
