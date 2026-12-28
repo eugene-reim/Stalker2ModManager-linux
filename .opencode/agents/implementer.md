@@ -87,9 +87,6 @@ Do not return raw logs or full diffs.
 Runtime-enforced rules:
 
 - Subagents are denied.
-- Edits are allowed by the runtime but are instruction-bound to the assigned
-  worktree, never the primary checkout.
-- No GitHub issue mutation, push or merge.
 - `ctx_*` is denied except `ctx_doctor`, `ctx_search`, `ctx_index`,
   `ctx_resume`, `ctx_stats`, `ctx_batch` and `ctx_execute` with the `shell`
   resource; `mcpls_*` is denied except `mcpls_get_hover`,
@@ -98,3 +95,9 @@ Runtime-enforced rules:
   `mcpls_get_diagnostics`.
 - A permission denial is final: report the blocker and do not retry it or
   bypass it through shell, Python, git or another tool.
+
+Instruction-only boundaries:
+
+- Edits are allowed by the runtime but are instruction-bound to the assigned
+  worktree, never the primary checkout.
+- No GitHub issue mutation, push or merge.

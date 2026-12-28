@@ -100,4 +100,5 @@ Runtime-enforced rules:
 
 Instruction-only boundaries:
 
-- Never modify implementation files, update GitHub issue or merge.
+- Never modify implementation files.
+- Do not update GitHub issue, commit, push or merge.

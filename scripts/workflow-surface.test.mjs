@@ -383,16 +383,43 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
     v2Assert.ok(orchestrator.includes(path), `orchestrator Permissions must name ${path}`);
   }
   v2Assert.match(orchestrator, /all other edits are denied/i);
+  v2Assert.match(
+    orchestrator,
+    /subagents are allowed only for `explore`, `implementer`, `reviewer`\s+and\s+`verifier`/i,
+  );
   v2Assert.match(orchestrator, /scripts\/rebuild-restart-rpm\.sh\*/);
+  v2Assert.match(
+    orchestrator,
+    /only\s+`scripts\/rebuild-restart-rpm\.sh --status`\s+is allowed/i,
+  );
 
   const implementer = v2Body(v2Agent("implementer"));
-  v2Assert.match(implementer, /instruction-bound to the assigned\s+worktree, never the primary checkout/i);
   v2Assert.match(implementer, /subagents are denied/i);
+  v2Assert.match(
+    implementer,
+    /Instruction-only boundaries:[\s\S]*instruction-bound to the assigned\s+worktree, never the primary checkout/i,
+  );
+  v2Assert.match(
+    implementer,
+    /Instruction-only boundaries:[\s\S]*No GitHub issue mutation, push or merge\./,
+  );
 
   const reviewer = v2Body(v2Agent("reviewer"));
   v2Assert.match(reviewer, /edits are denied/i);
+  v2Assert.match(reviewer, /subagents are denied/i);
+  v2Assert.match(reviewer, /shell is allowed/i);
   v2Assert.match(reviewer, /read-only review duty/i);
 
   const verifier = v2Body(v2Agent("verifier"));
   v2Assert.match(verifier, /edits are denied/i);
+  v2Assert.match(verifier, /subagents are denied/i);
+  v2Assert.match(verifier, /shell is allowed/i);
+  v2Assert.match(
+    verifier,
+    /Instruction-only boundaries:[\s\S]*Never modify implementation files/i,
+  );
+  v2Assert.match(
+    verifier,
+    /Instruction-only boundaries:[\s\S]*Do not update GitHub issue, commit, push or merge\./,
+  );
 });
