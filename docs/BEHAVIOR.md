@@ -179,7 +179,7 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   merged layer is built with hard links to the winning mod source: if
   hard-linking fails, layer build fails with an explicit error instead of
   silently copying.
-- Launch uses the S2MM-owned `umu-run` path using a
+- Launch uses the S2MM-owned `umu-run` path with a
   saved launch profile: the game folder, an existing executable inside it, an
   existing Wine or Steam `compatdata` prefix (`drive_c` or `pfx/drive_c`) and a
   compatible Proton folder with an executable `proton` script. Runtime lookups

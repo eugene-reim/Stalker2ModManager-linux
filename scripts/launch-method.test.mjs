@@ -6,6 +6,11 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf
 const locales = Object.fromEntries(
   ["en", "ru"].map((lang) => [lang, JSON.parse(read(`src/locales/${lang}.json`))]),
 );
+const removedLaunchMethodLocaleKeys = [
+  "settings.launch.method",
+  "settings.launch.methodHint",
+  "settings.launch.proton",
+];
 
 test("locale hints describe VFS write routing and accepted prefix shapes", () => {
   for (const [lang, dict] of Object.entries(locales)) {
@@ -167,12 +172,13 @@ test("launch method setting is removed from types, settings UI, devMock and loca
   assert.equal(page.includes("launchMethod"), false, "Settings UI must not read or save launchMethod");
   assert.equal(page.includes("settings.launch.method"), false, "Settings UI must not render the launch method row");
   assert.equal(page.includes("settings.launch.proton"), false, "Settings UI must not render the Proton method option");
+  assert.equal(page.includes("settings.launch.steam"), false, "Steam launch label must be removed");
   assert.equal(page.includes('value: "steam"'), false, "Steam launch option must be removed");
   assert.equal(page.includes("useSteam"), false, "Steam launch dispatch branch must be removed");
   const mock = read("src/devMock.ts");
   assert.equal(mock.includes("launchMethod"), false, "devMock must not set or read launchMethod");
   for (const [lang, dict] of Object.entries(locales)) {
-    for (const key of ["settings.launch.method", "settings.launch.methodHint", "settings.launch.proton"]) {
+    for (const key of removedLaunchMethodLocaleKeys) {
       assert.equal(key in dict, false, `${lang} still has ${key}`);
     }
   }
@@ -190,11 +196,7 @@ test("vfsStaging and the VFS mode toggle are removed from settings, types and lo
   for (const [lang, dict] of Object.entries(locales)) {
     assert.equal("settings.launch.vfs" in dict, false, `${lang} still has settings.launch.vfs`);
     assert.equal("settings.launch.vfsHint" in dict, false, `${lang} still has settings.launch.vfsHint`);
-    for (const key of [
-      "settings.launch.method",
-      "settings.launch.methodHint",
-      "settings.launch.proton",
-    ]) {
+    for (const key of removedLaunchMethodLocaleKeys) {
       assert.equal(key in dict, false, `${lang} still has ${key}`);
     }
     for (const key of [
