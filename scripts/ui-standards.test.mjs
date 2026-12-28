@@ -411,11 +411,14 @@ test("confirmation dialogs use the shared in-app alert dialog", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
   assert.doesNotMatch(ui, /@tauri-apps\/plugin-dialog/);
   assert.doesNotMatch(ui, /export function confirmDialog\b/);
+  assert.match(ui, /export const Button = forwardRef/);
+  assert.match(ui, /ref=\{ref\}/);
   const modal = exportedBlock(ui, "Modal");
   assert.match(modal, /role\?: "dialog" \| "alertdialog"/);
   assert.match(modal, /role = "dialog"/);
   assert.match(modal, /aria-labelledby=\{titleId\}/);
   assert.match(modal, /aria-describedby=\{describedBy\}/);
+  assert.match(modal, /<h2 id=\{titleId\}/);
 
   const dialog = readFileSync("src/components/ConfirmDialog.tsx", "utf8");
   assert.doesNotMatch(dialog, /@tauri-apps\/plugin-dialog/);
