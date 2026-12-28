@@ -1,6 +1,5 @@
-import { useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import { Menu, type MenuItem } from "./Menu";
+import { Dropdown, type DropdownItem } from "./Dropdown";
 
 export interface SelectOption {
   value: string;
@@ -9,9 +8,9 @@ export interface SelectOption {
 }
 
 /**
- * Form select with the app's own popup instead of the GTK-styled native
- * control. The trigger sizes itself to the selected label; the popup is at
- * least as wide as the trigger and grows with its options.
+ * Form select with the shared dropdown listbox popup instead of the
+ * GTK-styled native control. The trigger sizes itself to the selected label;
+ * the popup is at least as wide as the trigger and grows with its options.
  */
 export function Select({
   value,
@@ -36,26 +35,12 @@ export function Select({
   disabled?: boolean;
   className?: string;
 }) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [rect, setRect] = useState<DOMRect | null>(null);
-  const [open, setOpen] = useState(false);
   const current = options.find((option) => option.value === value);
   const sizes = {
     sm: "h-7 rounded-md pl-2 pr-1.5 text-xs",
     md: "h-9 rounded-md pl-2.5 pr-2 text-sm",
   } as const;
-
-  const toggle = () => {
-    if (!trigger.current) return;
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setRect(trigger.current.getBoundingClientRect());
-    setOpen(true);
-  };
-
-  const items: MenuItem[] = options.map((option) => ({
+  const items: DropdownItem[] = options.map((option) => ({
     key: option.value || "__empty__",
     label: option.label,
     disabled: option.disabled,
@@ -65,35 +50,38 @@ export function Select({
   }));
 
   return (
-    <>
-      <button
-        ref={trigger}
-        type="button"
-        aria-label={ariaLabel}
-        title={title}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={toggle}
-        className={`inline-flex ${sizes[size]} max-w-full items-center gap-1.5 border border-line-strong bg-bg text-left text-text hover:bg-hover focus:border-accent focus:outline-none disabled:opacity-50 ${className}`}
-      >
-        <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-dim"}`}>{current?.label ?? placeholder ?? ""}</span>
-        <ChevronDown size={14} className="shrink-0 text-dim" />
-      </button>
-      {open && rect && (
-        <Menu
-          x={align === "end" ? rect.right : rect.left}
-          y={rect.bottom + 4}
-          align={align}
-          role="listbox"
-          size={size}
-          minWidth={rect.width}
-          items={items}
-          ignore={trigger.current}
-          returnFocus={trigger.current}
-          onClose={() => setOpen(false)}
-        />
-      )}
-    </>
+    <Dropdown
+      items={items}
+      role="listbox"
+      size={size}
+      align={align}
+      disabled={disabled}
+      label={ariaLabel}
+      trigger={(triggerProps) => {
+        const open = triggerProps["aria-expanded"];
+        return (
+          <button
+            {...triggerProps}
+            type="button"
+            aria-label={ariaLabel}
+            title={title}
+            disabled={disabled}
+            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors focus-visible:border-border-accent focus-visible:shadow-[0_0_0_2px_var(--color-focus-ring)] focus-visible:outline-none disabled:opacity-50 ${
+              open
+                ? "border-border-accent shadow-[inset_0_0_0_1px_var(--color-border-accent)]"
+                : "border-border-strong hover:border-border-control hover:bg-elevated"
+            } ${className}`}
+          >
+            <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-text-tertiary"}`}>
+              {current?.label ?? placeholder ?? ""}
+            </span>
+            <ChevronDown
+              size={14}
+              className={`shrink-0 text-text-secondary transition-transform ${open ? "rotate-180" : ""}`}
+            />
+          </button>
+        );
+      }}
+    />
   );
 }

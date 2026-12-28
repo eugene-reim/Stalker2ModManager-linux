@@ -9,6 +9,7 @@ const PRIMITIVE_OWNERS = new Set([
   "src/components/ui.tsx",
   "src/components/Select.tsx",
   "src/components/Menu.tsx",
+  "src/components/Dropdown.tsx",
 ]);
 
 // All screens are migrated; keep this set empty so raw controls cannot return.
@@ -160,8 +161,8 @@ export function findViolations(contentByFile, options = {}) {
 }
 
 function exportedBlock(source, name) {
-  const marker = `export function ${name}`;
-  const start = source.indexOf(marker);
+  let start = source.indexOf(`export function ${name}`);
+  if (start === -1) start = source.indexOf(`export const ${name} = forwardRef`);
   assert.ok(start !== -1, `ui.tsx must export ${name}`);
   const rest = source.slice(start + 1);
   const next = rest.search(/\nexport (function|const|interface|type) /);
@@ -346,13 +347,62 @@ test("control primitives use only sm/md canonical sizes", () => {
 
   const select = readFileSync("src/components/Select.tsx", "utf8");
   assert.match(select, /sm:\s*"h-7 rounded-md pl-2 pr-1\.5 text-xs"/);
-  assert.match(select, /<Menu[\s\S]*?\bsize=\{size\}[\s\S]*?\/>/);
+  assert.match(select, /md:\s*"h-9 rounded-md pl-2\.5 pr-2 text-sm"/);
+  assert.match(select, /import \{ Dropdown/);
+  assert.match(select, /role="listbox"/);
+  assert.match(select, /\{\.\.\.triggerProps\}/);
+  assert.match(select, /dropdown-trigger/);
+  assert.match(select, /focus-visible:/);
+  assert.doesNotMatch(select, /<Menu\b/);
+  assert.doesNotMatch(select, /focus:border-accent|focus:outline-none/);
 
-  const menu = readFileSync("src/components/Menu.tsx", "utf8");
-  assert.match(menu, /size\?:\s*"sm"\s*\|\s*"md"/);
-  assert.match(menu, /size = "md"/);
-  assertIncludes(menu, ["py-0.5 text-xs", "py-1 text-sm", "h-7 px-2 text-xs", "h-8 px-2.5 text-sm"], "Menu");
-  assert.doesNotMatch(menu, /text-\[/);
+  const dropdown = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assertIncludes(
+    dropdown,
+    [
+      "bg-overlay",
+      "border border-border-overlay",
+      "rounded-lg",
+      "shadow-[0_8px_24px_var(--color-shadow),0_2px_4px_var(--color-shadow-soft)]",
+      "max-w-[min(352px,calc(100vw-16px))]",
+      "h-9 px-2.5 text-sm",
+      "h-7 px-2 text-xs",
+      "bg-accent-soft",
+      "bg-overlay-hover",
+      "text-text-primary",
+      "text-text-disabled",
+      "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]",
+      '"aria-haspopup"',
+      '"aria-expanded"',
+      '"aria-controls"',
+      "aria-activedescendant",
+      "aria-selected",
+      "aria-checked",
+      "scrollIntoView",
+      "createPortal",
+    ],
+    "Dropdown",
+  );
+  assert.doesNotMatch(dropdown, /text-\[/);
+
+  const css = readFileSync("src/styles.css", "utf8");
+  assertIncludes(
+    css,
+    [
+      "--color-control: #24261E",
+      "--color-elevated: #2A2C24",
+      "--color-overlay: #32342B",
+      "--color-border-overlay: rgba(236,232,219,0.16)",
+      "--color-border-control: #8A8C77",
+      "--color-overlay-hover: rgba(236,232,219,0.07)",
+      "--color-accent-soft: rgba(224,165,38,0.14)",
+      "--color-focus-ring: rgba(224,165,38,0.9)",
+      "--color-shadow: rgba(0,0,0,0.55)",
+      "--color-shadow-soft: rgba(0,0,0,0.35)",
+      ".dropdown-trigger:focus-visible",
+    ],
+    "dropdown styles",
+  );
 });
 
 test("keyboard and overlay contracts preserved", () => {
