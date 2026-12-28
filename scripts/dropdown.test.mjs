@@ -264,6 +264,51 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.doesNotMatch(source, /focus-visible:|focus:border-accent|focus:outline-none/);
 });
 
+test("Shell profile and run menus use shared Dropdown triggers", () => {
+  const source = readFileSync("src/components/Shell.tsx", "utf8");
+  assert.match(source, /import \{[^}]*\bDropdown\b[^}]*\} from "\.\/Dropdown"/);
+  assert.match(source, /\bDropdownItem\b/);
+  assert.equal((source.match(/<Dropdown\b/g) ?? []).length, 2, "Shell must render profile and run menus through Dropdown");
+  assert.equal(
+    (source.match(/trigger=\{\(triggerProps\) => \(/g) ?? []).length,
+    2,
+    "both Shell menus must use Dropdown render-prop triggers",
+  );
+  assert.equal(
+    (source.match(/\.\.\.triggerProps/g) ?? []).length,
+    2,
+    "profile Button and run IconButton must receive shared trigger ref/ARIA props",
+  );
+  assert.equal((source.match(/role="menu"/g) ?? []).length, 2, "both Shell menus must keep menu role");
+  assert.match(source, /role="menu"\s+align="start"\s+size="md"/);
+  assert.match(source, /role="menu"\s+align="end"\s+size="md"/);
+  assert.doesNotMatch(source, /from "\.\/Menu"/);
+  assert.doesNotMatch(source, /<Menu\b/);
+  assert.doesNotMatch(source, /\bopenMenu\b/);
+  assert.doesNotMatch(source, /\bsetAnchor\b/);
+  assert.doesNotMatch(source, /\bsetRunAnchor\b/);
+  assert.doesNotMatch(source, /\brunTrigger\b/);
+  assert.doesNotMatch(source, /\brunTriggerButton\b/);
+  assert.doesNotMatch(source, /querySelector/);
+  assert.doesNotMatch(source, /getBoundingClientRect/);
+  assert.doesNotMatch(source, /\bignore=/);
+  assert.doesNotMatch(source, /\breturnFocus=/);
+  for (const token of [
+    "api.switchProfile",
+    "api.createProfile",
+    "api.renameProfile",
+    "api.deleteProfile",
+    "confirmDialog",
+    "api.runGame",
+    "api.runTool",
+    "shell.profile.title",
+    "shell.topbar.runMenu",
+    "shell.topbar.runGame",
+  ]) {
+    assert.ok(source.includes(token), `Shell.tsx must preserve ${JSON.stringify(token)}`);
+  }
+});
+
 test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring", () => {
   const css = readFileSync("src/styles.css", "utf8");
   for (const token of [

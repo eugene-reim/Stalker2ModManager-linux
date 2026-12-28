@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -37,7 +37,7 @@ import {
   TextButton,
 } from "./ui";
 import { confirmDialog } from "./ConfirmDialog";
-import { Menu, type MenuItem } from "./Menu";
+import { Dropdown, type DropdownItem } from "./Dropdown";
 import { t } from "../i18n";
 
 export function Logo() {
@@ -141,8 +141,6 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
 
 function ProfileMenu() {
   const { state, run, setState } = useStore();
-  const trigger = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const [dialog, setDialog] = useState<null | "new" | "rename">(null);
   const [name, setName] = useState("");
   const [copy, setCopy] = useState(true);
@@ -157,7 +155,7 @@ function ProfileMenu() {
     setDialog(null);
   };
 
-  const items: MenuItem[] = [
+  const items: DropdownItem[] = [
     ...state.profiles.map((profile) => ({
       key: profile.id,
       label: profileName(profile.id, profile.name),
@@ -204,37 +202,21 @@ function ProfileMenu() {
     },
   ];
 
-  const triggerButton = () => trigger.current?.querySelector<HTMLButtonElement>("button") ?? null;
-  const openMenu = () => {
-    const button = triggerButton();
-    if (!button) return;
-    const box = button.getBoundingClientRect();
-    setAnchor({ x: box.left, y: box.bottom + 4 });
-  };
-
   return (
-    <div className="relative" ref={trigger}>
-      <Button
-        variant="secondary"
-        onClick={openMenu}
-        aria-haspopup="menu"
-        aria-expanded={!!anchor}
-      >
-        <span className="label-caps text-xs text-dim">{t("shell.profile.title")}</span>
-        <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
-        <ChevronDown size={15} className="text-dim" />
-      </Button>
-      {anchor && (
-        <Menu
-          x={anchor.x}
-          y={anchor.y}
-          size="md"
-          items={items}
-          ignore={trigger.current}
-          returnFocus={triggerButton()}
-          onClose={() => setAnchor(null)}
-        />
-      )}
+    <div className="relative">
+      <Dropdown
+        role="menu"
+        align="start"
+        size="md"
+        items={items}
+        trigger={(triggerProps) => (
+          <Button variant="secondary" {...triggerProps}>
+            <span className="label-caps text-xs text-dim">{t("shell.profile.title")}</span>
+            <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
+            <ChevronDown size={15} className="text-dim" />
+          </Button>
+        )}
+      />
       {dialog && (
         <Modal
           title={dialog === "new" ? t("shell.profile.new") : t("shell.profile.rename")}
@@ -272,15 +254,13 @@ function ProfileMenu() {
 
 export function TopBar() {
   const { state, run, setState, setPage, refresh } = useStore();
-  const runTrigger = useRef<HTMLSpanElement>(null);
-  const runTriggerButton = () => runTrigger.current?.querySelector<HTMLButtonElement>("button") ?? null;
-  const [runAnchor, setRunAnchor] = useState<{ x: number; y: number } | null>(null);
   if (!state) return null;
   const game = state.game;
   const runState = state.run;
   const owned = runState.kind === "owned";
   const external = runState.kind === "external";
   const launchIssue = state.launchIssue;
+  const runMenuDisabled = !game?.valid || external || (!!launchIssue && state.externalTools.length === 0);
 
   const confirmConflicts = async () => {
     if (state.dllConflicts.length === 0) return true;
@@ -289,7 +269,6 @@ export function TopBar() {
   };
 
   const start = async (toolId?: string) => {
-    setRunAnchor(null);
     if (!toolId && launchIssue) return;
     if (!(await confirmConflicts())) return;
     const next = await run(() => (toolId ? api.runTool(toolId) : api.runGame()), {
@@ -310,6 +289,24 @@ export function TopBar() {
     if (next) setState(next);
     else await refresh();
   };
+
+  const runItems: DropdownItem[] = [
+    {
+      key: "run",
+      label: t("shell.topbar.runGame"),
+      icon: <Play size={15} />,
+      disabled: !!launchIssue,
+      hint: launchIssue ?? undefined,
+      onSelect: () => start(),
+    },
+    ...state.externalTools.map((tool, index) => ({
+      key: tool.id,
+      label: tool.name,
+      icon: <Wrench size={15} />,
+      separated: index === 0,
+      onSelect: () => start(tool.id),
+    })),
+  ];
 
   return (
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-panel/60 px-5">
@@ -344,53 +341,25 @@ export function TopBar() {
             >
               {t("shell.topbar.run")}
             </Button>
-            <span ref={runTrigger} className="flex">
-              <IconButton
-                type="button"
-                size="md"
-                label={t("shell.topbar.runMenu")}
-                aria-haspopup="menu"
-                aria-expanded={!!runAnchor}
-                disabled={!game?.valid || external || (!!launchIssue && state.externalTools.length === 0)}
-                onClick={() => {
-                  const button = runTriggerButton();
-                  if (!button) return;
-                  const box = button.getBoundingClientRect();
-                  setRunAnchor({ x: box.right, y: box.bottom + 4 });
-                }}
-                className="rounded-l-none border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
-              >
-                <ChevronDown size={15} />
-              </IconButton>
-            </span>
-            {runAnchor && (
-              <Menu
-                x={runAnchor.x}
-                y={runAnchor.y}
-                align="end"
-                size="md"
-                ignore={runTrigger.current}
-                returnFocus={runTriggerButton()}
-                items={[
-                  {
-                    key: "run",
-                    label: t("shell.topbar.runGame"),
-                    icon: <Play size={15} />,
-                    disabled: !!launchIssue,
-                    hint: launchIssue ?? undefined,
-                    onSelect: () => start(),
-                  },
-                  ...state.externalTools.map((tool, index) => ({
-                    key: tool.id,
-                    label: tool.name,
-                    icon: <Wrench size={15} />,
-                    separated: index === 0,
-                    onSelect: () => start(tool.id),
-                  })),
-                ]}
-                onClose={() => setRunAnchor(null)}
-              />
-            )}
+            <Dropdown
+              role="menu"
+              align="end"
+              size="md"
+              disabled={runMenuDisabled}
+              items={runItems}
+              trigger={(triggerProps) => (
+                <IconButton
+                  {...triggerProps}
+                  type="button"
+                  size="md"
+                  label={t("shell.topbar.runMenu")}
+                  disabled={runMenuDisabled}
+                  className="rounded-l-none border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
+                >
+                  <ChevronDown size={15} />
+                </IconButton>
+              )}
+            />
           </div>
         )}
         {!owned && !external && launchIssue && (
