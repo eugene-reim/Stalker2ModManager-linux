@@ -9,6 +9,8 @@
 | .opencode/commands/, .opencode/skills/ | Operational commands and project-specific skill adaptations |
 | docs/BEHAVIOR.md | Current product behavior and data locations |
 | docs/decisions/ | Durable architecture and workflow rationale |
+| docs/design-system.md | Design system rules, components, contrast and token sync workflow |
+| design/tokens.json | Tracked snapshot of Doop design tokens |
 | docs/STATE.md (ignored) | Short-lived local recovery snapshot |
 | .superpowers/sdd/ (ignored) | Temporary SDD plan projections, briefs and reports |
 | .opencode/tools/s2mm, scripts/s2mm-cli.sh (ignored) | Optional local helpers |
