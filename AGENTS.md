@@ -32,6 +32,11 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   permissions, such as removing a temporary worktree after its branch is
   verifiably merged and clean, are delegated to a subagent with sufficient
   rights; the primary agent does not perform them directly.
+- Project role runtime permissions live in each `.opencode/agents/*.md`
+  frontmatter and are described in its Permissions section. A machine-local
+  ignored `.opencode/opencode.json` may add local tool restrictions
+  (`ctx_*`/`mcpls_*`) but is not tracked; OpenCode does not put raw permission
+  rules into model context. A permission denial is final.
 - One major roadmap item per branch or PR. Use `/handoff` at phase boundaries.
   Complete the current task before taking the next unless the user reprioritizes.
 - All project agents use DeepSeek V4.1 Flash only: plan and orchestrator use
