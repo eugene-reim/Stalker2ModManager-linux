@@ -407,6 +407,32 @@ test("keyboard and overlay contracts preserved", () => {
   assert.match(options, /id=\{descriptionId\}/);
 });
 
+test("confirmation dialogs use the shared in-app alert dialog", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  assert.doesNotMatch(ui, /@tauri-apps\/plugin-dialog/);
+  assert.doesNotMatch(ui, /export function confirmDialog\b/);
+  const modal = exportedBlock(ui, "Modal");
+  assert.match(modal, /role\?: "dialog" \| "alertdialog"/);
+  assert.match(modal, /role = "dialog"/);
+  assert.match(modal, /aria-labelledby=\{titleId\}/);
+  assert.match(modal, /aria-describedby=\{describedBy\}/);
+
+  const dialog = readFileSync("src/components/ConfirmDialog.tsx", "utf8");
+  assert.doesNotMatch(dialog, /@tauri-apps\/plugin-dialog/);
+  assert.match(dialog, /export function confirmDialog\b/);
+  assert.match(dialog, /export function ConfirmHost\b/);
+  const confirm = exportedBlock(dialog, "ConfirmDialog");
+  assert.match(confirm, /<Modal\b/);
+  assert.match(confirm, /role="alertdialog"/);
+  assert.match(confirm, /whitespace-pre-line/);
+  assert.match(confirm, /cancelRef\.current\?\.focus\(\)/);
+  assert.match(confirm, /previous\?\.focus\(\)/);
+  assertIncludes(confirm, ['t("common.action.cancel")', 'variant="danger"', "onClose={onCancel}"], "ConfirmDialog");
+
+  const main = readFileSync("src/main.tsx", "utf8");
+  assert.match(main, /<ConfirmHost\s*\/>/);
+});
+
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {
   assert.equal(GRANDFATHERED.size, 0, "all screens must be migrated out of GRANDFATHERED");
   const offending = [

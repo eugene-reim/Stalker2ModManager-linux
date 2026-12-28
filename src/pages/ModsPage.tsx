@@ -46,9 +46,9 @@ import {
   Panel,
   PillFilter,
   Toggle,
-  confirmDialog,
   kindLabel,
 } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { Menu, type MenuItem } from "../components/Menu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";

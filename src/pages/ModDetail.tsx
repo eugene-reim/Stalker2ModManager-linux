@@ -30,11 +30,11 @@ import {
   Tabs,
   Textarea,
   Toggle,
-  confirmDialog,
   formatBytes,
   formatDate,
   kindLabel,
 } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { ModFileTree, UnmappedTree } from "../components/ModFileTree";
 import { Select } from "../components/Select";
 import type { ConflictReport, ModDetails, ModView } from "../types";

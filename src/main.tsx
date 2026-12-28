@@ -9,6 +9,7 @@ import "@fontsource/roboto-condensed/cyrillic-700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "./styles.css";
 import App from "./App";
+import { ConfirmHost } from "./components/ConfirmDialog";
 import { StoreProvider } from "./store";
 
 async function boot() {
@@ -20,6 +21,7 @@ async function boot() {
     <React.StrictMode>
       <StoreProvider>
         <App />
+        <ConfirmHost />
       </StoreProvider>
     </React.StrictMode>,
   );
