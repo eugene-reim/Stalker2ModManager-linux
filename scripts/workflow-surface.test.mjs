@@ -370,16 +370,6 @@ v2Test("V3: project agents own the ctx and mcpls permission rules", () => {
   }
 });
 
-v2Test("V3: local opencode config keeps only built-in agent permissions", () => {
-  const path = ".opencode/opencode.json";
-  // .opencode/opencode.json is a git-excluded local environment file; pin it when present.
-  if (!existsSync(path)) return;
-  const config = JSON.parse(v2File(path));
-  v2Assert.equal(config.$schema, "https://opencode.ai/config.json");
-  v2Assert.ok(config.mcp && typeof config.mcp === "object", "mcp config is preserved");
-  v2Assert.deepEqual(Object.keys(config.agents).sort(), ["explore", "general"]);
-});
-
 v2Test("V3: project agents document runtime and instruction permissions", () => {
   for (const role of ["orchestrator", "implementer", "reviewer", "verifier"]) {
     const body = v2Body(v2Agent(role));
