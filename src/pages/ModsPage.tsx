@@ -17,7 +17,6 @@ import {
   FileCog,
   FilePlus2,
   FolderOpen,
-  FolderPlus,
   FolderTree,
   GripVertical,
   ListChecks,
@@ -31,7 +30,6 @@ import {
   Settings2,
   Sparkles,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import { api, nexusModUrl } from "../api";
@@ -54,7 +52,6 @@ import {
 import { Menu, type MenuItem } from "../components/Menu";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
-import { AutosortDialog } from "./AutosortDialog";
 import { t, tp, type MessageKey } from "../i18n";
 
 type Filter = "all" | "enabled" | "disabled" | "updates" | "issues";
@@ -277,7 +274,6 @@ export function ModsPage() {
   const toggleMods = useToggleMods();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const [sorting, setSorting] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastChecked, setLastChecked] = useState<string | null>(null);
@@ -672,11 +668,6 @@ export function ModsPage() {
     if (files) install(Array.isArray(files) ? files : [files]);
   };
 
-  const addFolder = async () => {
-    const dir = await open({ directory: true, title: t("mods.action.addModFolder") });
-    if (typeof dir === "string") install([dir]);
-  };
-
   return (
     <div className="flex h-full">
       <section className="flex min-w-0 flex-1 flex-col">
@@ -686,9 +677,6 @@ export function ModsPage() {
         <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
           <Button variant="primary" icon={<FilePlus2 size={16} />} onClick={addFiles}>
             {t("mods.action.add")}
-          </Button>
-          <Button icon={<FolderPlus size={16} />} onClick={addFolder}>
-            {t("common.label.folder")}
           </Button>
           {state.nexusEnabled && state.settings.nexusApiKey && (
             <Button
@@ -705,9 +693,6 @@ export function ModsPage() {
               {t("mods.action.checkUpdates")}
             </Button>
           )}
-          <Button icon={<Wand2 size={15} />} onClick={() => setSorting(true)} disabled={mods.length < 2}>
-            {t("autosort.title")}
-          </Button>
           <Button
             icon={<ListChecks size={15} />}
             variant={selecting ? "primary" : "secondary"}
@@ -903,7 +888,6 @@ export function ModsPage() {
         </div>
       </section>
       {selected && <ModDetail key={selected.id} mod={selected} />}
-      {sorting && <AutosortDialog onClose={() => setSorting(false)} />}
       {menu && (
         <Menu
           x={menu.x}

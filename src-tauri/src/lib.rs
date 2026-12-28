@@ -1,5 +1,4 @@
 mod archive;
-mod autosort;
 #[cfg(test)]
 mod e2e_tests;
 mod fomod;
@@ -1811,28 +1810,6 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
         }
         c.save()?;
         Ok(c.state_view())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn autosort_preview(core: State<'_, AppCore>) -> Res<Vec<autosort::SortEntry>> {
-    with_core(&core, |c| {
-        let g = c.require_game()?;
-        let profile = c.db.profile().clone();
-        let library = c.mods_dir();
-        let mut inputs = Vec::new();
-        for (i, pm) in profile.mods.iter().enumerate() {
-            let Some(entry) = c.db.find_mod(&pm.id) else { continue };
-            let (files, info) = plan::plan_mod(&c.db, &g, &library, &pm.id, i + 1);
-            let assets = files
-                .iter()
-                .filter(|f| matches!(util::ext_lower(&f.logical).as_str(), "pak" | "utoc"))
-                .map(|f| c.cache.assets(&f.src).map(|a| a.len()).unwrap_or(0))
-                .sum();
-            inputs.push(autosort::SortInput { id: pm.id.clone(), name: entry.name.clone(), kinds: info.kinds.into_iter().collect(), assets });
-        }
-        Ok(autosort::sort(&inputs))
     })
     .await
 }
@@ -4327,7 +4304,6 @@ pub fn run() {
             remove_mods,
             set_enabled,
             reorder_mods,
-            autosort_preview,
             set_selection,
             update_mod,
             attach_generated,

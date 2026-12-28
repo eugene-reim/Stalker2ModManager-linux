@@ -77,13 +77,6 @@ export interface MangoHudSettings {
   extra: string;
 }
 
-export interface SortEntry {
-  id: string;
-  from: number;
-  to: number;
-  reason: string;
-}
-
 export interface ToolMod {
   modId: string | null;
   enabled: boolean;

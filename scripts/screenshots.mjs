@@ -124,11 +124,6 @@ await shot("05-mod-settings");
 await nav("Game tweaks");
 await shot("06-game-tweaks");
 
-await nav("Mods");
-await click("main button", "Auto-sort");
-await sleep(500);
-await shot("08-autosort");
-
 console.log("GIFs:");
 // Drag "Quick Actions" from position 7 up to position 3.
 {
