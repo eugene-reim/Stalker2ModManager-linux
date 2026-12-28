@@ -102,6 +102,13 @@ const v2Agent = (name) =>
 
 const v2Body = (text) => text.replace(/^---\n[\s\S]*?\n---\n/, "");
 
+const v2PermissionsBody = (role) => {
+  const body = v2Body(v2Agent(role));
+  const heading = body.search(/^## Permissions\s*$/m);
+  v2Assert.ok(heading >= 0, `${role} must document Permissions`);
+  return body.slice(heading);
+};
+
 const v2Permissions = (text) => {
   const match = text.match(/^---\n([\s\S]*?)\n---\n/);
   v2Assert.ok(match, "agent must declare YAML frontmatter");
@@ -372,13 +379,17 @@ v2Test("V3: project agents own the ctx and mcpls permission rules", () => {
 
 v2Test("V3: project agents document runtime and instruction permissions", () => {
   for (const role of ["orchestrator", "implementer", "reviewer", "verifier"]) {
-    const body = v2Body(v2Agent(role));
-    v2Assert.match(body, /^## Permissions$/m, `${role} must document Permissions`);
-    v2Assert.match(body, /permission denial is final/i, `${role} must state denial is final`);
-    v2Assert.match(body, /do not retry it or\s+bypass it/i, `${role} must forbid bypassing denials`);
+    const permissions = v2PermissionsBody(role);
+    v2Assert.match(permissions, /^## Permissions$/m, `${role} must document Permissions`);
+    v2Assert.match(permissions, /permission denial is final/i, `${role} must state denial is final`);
+    v2Assert.match(
+      permissions,
+      /do not retry it or\s+bypass it/i,
+      `${role} must forbid bypassing denials`,
+    );
   }
 
-  const orchestrator = v2Body(v2Agent("orchestrator"));
+  const orchestrator = v2PermissionsBody("orchestrator");
   for (const path of ["docs/STATE.md", "AGENTS.md", "docs/decisions/**", ".superpowers/sdd/**"]) {
     v2Assert.ok(orchestrator.includes(path), `orchestrator Permissions must name ${path}`);
   }
@@ -393,7 +404,7 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
     /only\s+`scripts\/rebuild-restart-rpm\.sh --status`\s+is allowed/i,
   );
 
-  const implementer = v2Body(v2Agent("implementer"));
+  const implementer = v2PermissionsBody("implementer");
   v2Assert.match(implementer, /subagents are denied/i);
   v2Assert.match(
     implementer,
@@ -404,13 +415,16 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
     /Instruction-only boundaries:[\s\S]*No GitHub issue mutation, push or merge\./,
   );
 
-  const reviewer = v2Body(v2Agent("reviewer"));
+  const reviewer = v2PermissionsBody("reviewer");
   v2Assert.match(reviewer, /edits are denied/i);
   v2Assert.match(reviewer, /subagents are denied/i);
   v2Assert.match(reviewer, /shell is allowed/i);
-  v2Assert.match(reviewer, /read-only review duty/i);
+  v2Assert.match(
+    reviewer,
+    /Instruction-only boundaries:[\s\S]*read-only review duty/i,
+  );
 
-  const verifier = v2Body(v2Agent("verifier"));
+  const verifier = v2PermissionsBody("verifier");
   v2Assert.match(verifier, /edits are denied/i);
   v2Assert.match(verifier, /subagents are denied/i);
   v2Assert.match(verifier, /shell is allowed/i);

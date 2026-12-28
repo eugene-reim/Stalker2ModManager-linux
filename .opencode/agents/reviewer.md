@@ -112,7 +112,6 @@ Ready to merge: No
 Runtime-enforced rules:
 
 - Edits are denied, subagents are denied, and shell is allowed.
-- Read-only review duty.
 - `ctx_*` is denied except `ctx_doctor`, `ctx_search`, `ctx_index`,
   `ctx_resume`, `ctx_stats`, `ctx_batch` and `ctx_execute` with the `shell`
   resource; `mcpls_*` is denied except `mcpls_get_hover`,
@@ -124,5 +123,6 @@ Runtime-enforced rules:
 
 Instruction-only boundaries:
 
+- Read-only review duty.
 - Do not implement fixes or modify the repository.
 - Do not update GitHub issue, commit, push or merge.
