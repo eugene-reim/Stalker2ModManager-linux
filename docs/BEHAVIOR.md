@@ -179,13 +179,13 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   merged layer is built with hard links to the winning mod source: if
   hard-linking fails, layer build fails with an explicit error instead of
   silently copying.
-- `Auto` and `Proton` both launch through the S2MM-owned `umu-run` path using a
+- Launch uses the S2MM-owned `umu-run` path using a
   saved launch profile: the game folder, an existing executable inside it, an
   existing Wine or Steam `compatdata` prefix (`drive_c` or `pfx/drive_c`) and a
   compatible Proton folder with an executable `proton` script. Runtime lookups
   use the effective Wine prefix root: `<prefix>/pfx` when the saved folder is a
   Steam compatdata root containing `pfx/drive_c`, otherwise `<prefix>`. Steam
-  installations require a valid saved profile for both methods; a missing or
+  installations require a valid saved profile; a missing or
   invalid profile fails before staging with an actionable localized error (for
   example asking to set up a Proton profile or select a compatible Proton
   installation). Steam-client dispatch is removed (no `steam://`,
@@ -195,11 +195,12 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `STEAM_COMPAT_CLIENT_INSTALL_PATH`; `SteamClientLaunch`, `SteamAppId` and
   `SteamGameId` are not injected. Set the profile up manually or explicitly
   import it from Lutris. Launch does not update Lutris configuration.
-  Stored legacy launch methods migrate safely in memory: `steam` reads as
-  `auto`, and `direct`/`lutris` read as `proton` (loading does not rewrite
-  `state.json`). S2MM-owned Proton launches and tools launched from the UI
-  require a working Linux `systemd --user` manager and the host `systemctl`
-  and `systemd-run` commands.
+  The obsolete Launch method setting is removed. Stale legacy `launchMethod`
+  values in `state.json` (`auto`, `proton`, `steam`, `direct`, `lutris`) are
+  ignored and dropped on the next save; loading does not rewrite `state.json`.
+  S2MM-owned Proton launches and tools launched from the UI require a working
+  Linux `systemd --user` manager and the host `systemctl` and `systemd-run`
+  commands.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; every installation includes VFS
   variables. `s2mm vfs launch` uses the same VFS spec (`--dry-run` prints it).

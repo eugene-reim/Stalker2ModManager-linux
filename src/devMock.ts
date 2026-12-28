@@ -246,7 +246,6 @@ const state = (): AppState => {
       gamePath: waiting ? null : activePath,
       platform,
       configDir: null,
-      launchMethod: "auto",
       launchArgs: "",
       gameProfile,
       addPSuffix: true,
@@ -340,7 +339,7 @@ const state = (): AppState => {
     externalTools,
     run: mockRun,
     launchIssue:
-      (settingsOverride.launchMethod === "proton" || params.has("lutris")) && !gameProfile
+      params.has("lutris") && !gameProfile
         ? mockUiLanguage() === "ru"
           ? "Настройте профиль Proton в настройках запуска."
           : "Set up a Proton profile in Launch settings."

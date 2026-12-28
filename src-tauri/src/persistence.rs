@@ -171,11 +171,7 @@ mod tests {
 
     #[test]
     fn legacy_launch_methods_keep_the_primary_state_readable() {
-        for (method, expected) in [
-            ("direct", crate::model::LaunchMethod::Proton),
-            ("lutris", crate::model::LaunchMethod::Proton),
-            ("steam", crate::model::LaunchMethod::Auto),
-        ] {
+        for method in ["auto", "proton", "steam", "direct", "lutris"] {
             let dir = temp();
             let path = dir.join("state.json");
             let state = serde_json::json!({
@@ -194,16 +190,20 @@ mod tests {
             std::fs::remove_dir_all(dir).unwrap();
 
             let (db, warnings) = result.unwrap();
-            assert!(warnings.is_empty());
+            assert!(warnings.is_empty(), "{method} must not produce warnings: {warnings:?}");
             assert!(db.find_mod("retained").is_some());
-            assert_eq!(db.settings.launch_method, expected, "stored {method}");
-            assert_eq!(db.settings.launch_args, "-nosplash");
-            assert!(db.settings.game_profile.is_none());
+            assert_eq!(db.settings.launch_args, "-nosplash", "{method} launchArgs");
+            assert!(db.settings.game_profile.is_none(), "{method} gameProfile");
+            let saved = serde_json::to_value(&db).unwrap();
+            assert!(
+                saved["settings"].get("launchMethod").is_none(),
+                "{method} loaded state must reserialize without launchMethod: {saved}"
+            );
             assert_eq!(db.profiles.len(), 1, "an empty profile list becomes the Default profile");
             assert_eq!(db.profiles[0].id, "default");
             assert_eq!(db.profiles[0].name, "Default");
             assert_eq!(db.active_profile, "default");
-            assert_eq!(after, bytes);
+            assert_eq!(after, bytes, "{method} loading must not rewrite state.json");
         }
     }
 

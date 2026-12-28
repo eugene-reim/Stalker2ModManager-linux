@@ -422,7 +422,7 @@ fn tool_launch_spec_with_client_root(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Db, LaunchMethod};
+    use crate::model::Db;
 
     fn game(platform: Platform) -> GameInfo {
         GameInfo {
@@ -440,13 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn steam_installations_require_a_saved_profile_for_auto_and_proton() {
-        for method in [LaunchMethod::Auto, LaunchMethod::Proton] {
-            let settings = Settings { launch_method: method, ..Settings::default() };
-            let error = target(&game(Platform::Steam), &settings).err()
-                .expect("Steam launch must require a saved profile");
-            assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "{method:?} missing-profile error: {error:#}");
-        }
+    fn steam_installations_require_a_saved_profile() {
+        let error = target(&game(Platform::Steam), &Settings::default()).err()
+            .expect("Steam launch must require a saved profile");
+        assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "missing-profile error: {error:#}");
         assert!(target(&game(Platform::Gog), &Settings::default()).is_err());
         assert!(target(&game(Platform::Unknown), &Settings::default()).is_err());
     }

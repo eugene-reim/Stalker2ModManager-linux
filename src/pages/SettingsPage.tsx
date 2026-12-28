@@ -239,18 +239,6 @@ export function SettingsPage() {
         <section className="mt-8" id="launch-settings">
           <SectionTitle>{t("settings.section.launch")}</SectionTitle>
           <Panel className="space-y-5 px-5! py-5!">
-            <Row label={t("settings.launch.method")} desc={t("settings.launch.methodHint")}>
-              <Select
-                align="end"
-                ariaLabel={t("settings.launch.method")}
-                value={s.launchMethod}
-                onChange={(value) => save({ launchMethod: value as Settings["launchMethod"] })}
-                options={[
-                  { value: "auto", label: t("common.label.auto") },
-                  { value: "proton", label: t("settings.launch.proton") },
-                ]}
-              />
-            </Row>
             <>
               {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
               {(

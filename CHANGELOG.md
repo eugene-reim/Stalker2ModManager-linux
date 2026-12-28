@@ -86,6 +86,11 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- The obsolete Launch method setting is removed (#131). The Settings -> Launch
+  row, `LaunchMethod` type/enum, `Settings.launch_method` field, dev preview
+  mock value and launch method labels are gone; stale `launchMethod` values in
+  `state.json` (`auto`, `proton`, `steam`, `direct`, `lutris`) load safely, are
+  ignored and are dropped on the next save.
 - Overwrite and root-layout mods now store files under shared root folders
   (`~mods`, `Win64`, `GameRoot`) while plan targets and Overwrite CLI paths
   keep displaying game-relative paths (#115); mod config and keybinding labels
