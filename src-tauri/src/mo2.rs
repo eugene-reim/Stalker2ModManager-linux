@@ -120,7 +120,11 @@ pub fn unique_folder_name(base: &str, taken: &BTreeSet<String>) -> String {
 pub fn is_modlist_name_valid(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
-        && !name.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0' | '/' | '\\'))
 }
 
 struct IniLine {
@@ -282,96 +286,14 @@ fn decode_ini_value(raw: &str) -> IniDecodedValue {
                 '\\' => {
                     i += 1;
                     if i >= n {
-                        skip_to_outer = true;
+                        // Qt treats a trailing backslash as end of input and
+                        // skips the chop-limit update for it.
                         break;
                     }
-                    let ch = chars[i];
-                    i += 1;
-                    match ch {
-                        'a' => {
-                            sres.push('\x07');
-                            chop_limit = sres.len();
-                        }
-                        'b' => {
-                            sres.push('\x08');
-                            chop_limit = sres.len();
-                        }
-                        'f' => {
-                            sres.push('\x0c');
-                            chop_limit = sres.len();
-                        }
-                        'n' => {
-                            sres.push('\n');
-                            chop_limit = sres.len();
-                        }
-                        'r' => {
-                            sres.push('\r');
-                            chop_limit = sres.len();
-                        }
-                        't' => {
-                            sres.push('\t');
-                            chop_limit = sres.len();
-                        }
-                        'v' => {
-                            sres.push('\x0b');
-                            chop_limit = sres.len();
-                        }
-                        '"' => {
-                            sres.push('"');
-                            chop_limit = sres.len();
-                        }
-                        '?' => {
-                            sres.push('?');
-                            chop_limit = sres.len();
-                        }
-                        '\'' => {
-                            sres.push('\'');
-                            chop_limit = sres.len();
-                        }
-                        '\\' => {
-                            sres.push('\\');
-                            chop_limit = sres.len();
-                        }
-                        'x' => {
-                            if i >= n {
-                                skip_to_outer = true;
-                                break;
-                            }
-                            if is_hex_digit(chars[i]) {
-                                let mut val: u32 = 0;
-                                while i < n && is_hex_digit(chars[i]) {
-                                    val = (val << 4) | chars[i].to_digit(16).unwrap_or(0);
-                                    i += 1;
-                                }
-                                let ch = char::from_u32(val & 0xFFFF).unwrap_or('\u{fffd}');
-                                sres.push(ch);
-                            }
-                            chop_limit = sres.len();
-                        }
-                        '0'..='7' => {
-                            let mut val: u32 = ch.to_digit(8).unwrap_or(0);
-                            while i < n {
-                                if let Some(d) = chars[i].to_digit(8) {
-                                    val = ((val << 3) | d) & 0xFFFF;
-                                    i += 1;
-                                } else {
-                                    break;
-                                }
-                            }
-                            let ch = char::from_u32(val).unwrap_or('\u{fffd}');
-                            sres.push(ch);
-                            chop_limit = sres.len();
-                        }
-                        '\n' | '\r' => {
-                            if i < n && (chars[i] == '\n' || chars[i] == '\r') && chars[i] != ch {
-                                i += 1;
-                            }
-                            chop_limit = sres.len();
-                        }
-                        _ => {
-                            chop_limit = sres.len();
-                        }
+                    if let Some(ch) = decode_escape_sequence(&chars, &mut i) {
+                        sres.push(ch);
                     }
+                    chop_limit = sres.len();
                 }
                 '"' => {
                     i += 1;
@@ -475,6 +397,12 @@ pub fn ini_get_list(ini: &str, section: &str, key: &str) -> Vec<String> {
     }
 }
 
+/// Sets or removes a QSettings string key.
+///
+/// The value is always treated as a logical QString: a leading `@` is escaped
+/// as `@@` and charset escapes are applied with the codec on. For raw
+/// QSettings variant payloads (such as MO2's `color` value), use
+/// [`ini_set_variant_raw`] instead so the payload is not doubled or re-encoded.
 pub fn ini_set(ini: &str, section: &str, key: &str, value: Option<&str>) -> String {
     match value {
         Some(value) => {
@@ -483,6 +411,24 @@ pub fn ini_set(ini: &str, section: &str, key: &str, value: Option<&str>) -> Stri
         }
         None => ini_set_raw(ini, section, key, None),
     }
+}
+
+/// Writes a raw QSettings variant string (for example the output of
+/// [`encode_mo2_color`] or `@ByteArray(...)`) without applying QSettings
+/// string escaping twice.
+///
+/// Raw variant strings carry their binary payload as characters
+/// `0x00..=0xFF`; Qt escapes those with the text codec off (`\xNN` for bytes
+/// `>= 0x7F`) plus the usual `\0`/quote/backslash rules. MO2 `meta.ini`
+/// `color` writes must use this entry point, while reading goes through
+/// [`ini_get`] followed by [`parse_mo2_color`].
+pub fn ini_set_variant_raw(ini: &str, section: &str, key: &str, value: &str) -> String {
+    debug_assert!(
+        is_qsettings_raw_variant(value),
+        "ini_set_variant_raw expects a raw @Variant/@ByteArray/@DateTime string"
+    );
+    let encoded = escape_qsettings_string(value, false);
+    ini_set_raw(ini, section, key, Some(&encoded))
 }
 
 pub fn ini_set_list(ini: &str, section: &str, key: &str, items: &[String]) -> String {
@@ -585,15 +531,18 @@ fn is_qsettings_raw_variant(value: &str) -> bool {
         || value.starts_with("@DateTime(")
 }
 
+/// Encodes a logical QString value for a QSettings INI line.
+///
+/// Qt first runs the QString through `variantToString`, which doubles a
+/// leading `@` so the value is not mistaken for a QVariant type specifier;
+/// then `iniEscapedString` escapes the text with the UTF-8 codec enabled.
 fn encode_qsettings_value(value: &str) -> String {
-    if is_qsettings_raw_variant(value) {
-        escape_qsettings_string(value)
-    } else if value.starts_with('@') {
-        let prepared = format!("@{value}");
-        escape_qsettings_string(&prepared)
+    let prepared = if value.starts_with('@') {
+        format!("@{value}")
     } else {
-        escape_qsettings_string(value)
-    }
+        value.to_string()
+    };
+    escape_qsettings_string(&prepared, true)
 }
 
 fn encode_qsettings_list_item(item: &str) -> String {
@@ -602,11 +551,16 @@ fn encode_qsettings_list_item(item: &str) -> String {
     } else {
         item.to_string()
     };
-    escape_qsettings_string(&prepared)
+    escape_qsettings_string(&prepared, true)
 }
 
-fn escape_qsettings_string(value: &str) -> String {
-    let use_codec = !is_qsettings_raw_variant(value);
+/// Escapes a QSettings INI value.
+///
+/// `use_codec` mirrors Qt's `iniEscapedString`: normal QString values are
+/// UTF-8 encoded, while raw QVariant payload strings (which carry their binary
+/// bytes as characters `0x00..=0xFF`) are escaped with the codec off so bytes
+/// `>= 0x7F` become `\xNN` and the payload stays ASCII in the INI file.
+fn escape_qsettings_string(value: &str, use_codec: bool) -> String {
     let mut result = String::new();
     let mut needs_quotes = false;
     let mut escape_next_if_digit = false;
@@ -643,9 +597,10 @@ fn escape_qsettings_string(value: &str) -> String {
                     result.push_str("\\x");
                     result.push_str(&format!("{:x}", code));
                     escape_next_if_digit = true;
-                } else if use_codec {
-                    result.push(ch);
                 } else {
+                    // Printable ASCII is emitted as-is regardless of the codec;
+                    // with the codec on, non-ASCII characters are emitted as
+                    // UTF-8 text into the Rust string.
                     result.push(ch);
                 }
             }
@@ -689,6 +644,11 @@ pub fn argb_to_hex_color(argb: u32) -> String {
     }
 }
 
+/// Decodes a MO2 color value: either plain `#RRGGBB`/`#RRGGBBAA` hex or a
+/// QSettings `@Variant(...)` QColor encoding.
+///
+/// `value` may be the raw variant string returned by `ini_get` after a
+/// QSettings unescape, or the escaped ASCII literal form; both are accepted.
 pub fn parse_mo2_color(value: &str) -> Option<u32> {
     let mut trimmed = value.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
@@ -702,6 +662,17 @@ pub fn parse_mo2_color(value: &str) -> Option<u32> {
     decode_qcolor_bytes(&bytes)
 }
 
+/// Decodes a QVariant payload from a MO2 `@Variant(...)` value.
+///
+/// `parse_mo2_color` accepts both representations:
+/// - the raw variant string returned by `ini_get` (payload bytes stored as
+///   chars `0x00..=0xFF`, including NULs), and
+/// - the escaped ASCII literal form as written in `meta.ini`
+///   (`\0`, `\x43`, ...).
+///
+/// Raw variant payloads always start with the big-endian variant type id,
+/// whose high three bytes are NUL, so the payload is escaped ASCII iff every
+/// character is printable ASCII.
 fn decode_variant_payload(inner: &str) -> Option<Vec<u8>> {
     let chars: Vec<char> = inner.chars().collect();
     let escaped_ascii = chars.iter().all(|&ch| (' '..='~').contains(&ch));
@@ -721,6 +692,64 @@ fn decode_variant_payload(inner: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Decodes one QSettings backslash escape sequence.
+///
+/// `chars` is the decoded INI value and `*i` points at the character after the
+/// backslash. On return `*i` points after the consumed sequence. Returns `None`
+/// when the escape emits no character: `\x` without a hex digit, a line
+/// continuation, an unknown escape, or end of input.
+fn decode_escape_sequence(chars: &[char], i: &mut usize) -> Option<char> {
+    let n = chars.len();
+    if *i >= n {
+        return None;
+    }
+    let ch = chars[*i];
+    *i += 1;
+    match ch {
+        'a' => Some('\x07'),
+        'b' => Some('\x08'),
+        'f' => Some('\x0c'),
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        'v' => Some('\x0b'),
+        '"' => Some('"'),
+        '?' => Some('?'),
+        '\'' => Some('\''),
+        '\\' => Some('\\'),
+        'x' => {
+            if *i >= n || !is_hex_digit(chars[*i]) {
+                return None;
+            }
+            let mut val: u32 = 0;
+            while *i < n && is_hex_digit(chars[*i]) {
+                val = ((val << 4) | chars[*i].to_digit(16).unwrap_or(0)) & 0xFFFF;
+                *i += 1;
+            }
+            Some(char::from_u32(val).unwrap_or('\u{fffd}'))
+        }
+        '0'..='7' => {
+            let mut val: u32 = ch.to_digit(8).unwrap_or(0);
+            while *i < n {
+                if let Some(d) = chars[*i].to_digit(8) {
+                    val = ((val << 3) | d) & 0xFFFF;
+                    *i += 1;
+                } else {
+                    break;
+                }
+            }
+            Some(char::from_u32(val).unwrap_or('\u{fffd}'))
+        }
+        '\n' | '\r' => {
+            if *i < n && (chars[*i] == '\n' || chars[*i] == '\r') && chars[*i] != ch {
+                *i += 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn unescape_basic(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
@@ -729,62 +758,25 @@ fn unescape_basic(text: &str) -> String {
     while i < n {
         let ch = chars[i];
         i += 1;
-        if ch != '\\' {
+        if ch == '\\' {
+            if let Some(escaped) = decode_escape_sequence(&chars, &mut i) {
+                out.push(escaped);
+            }
+        } else {
             out.push(ch);
-            continue;
-        }
-        if i >= n {
-            break;
-        }
-        let esc = chars[i];
-        i += 1;
-        match esc {
-            'a' => out.push('\x07'),
-            'b' => out.push('\x08'),
-            'f' => out.push('\x0c'),
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            'v' => out.push('\x0b'),
-            '"' => out.push('"'),
-            '?' => out.push('?'),
-            '\'' => out.push('\''),
-            '\\' => out.push('\\'),
-            'x' => {
-                let mut val: u32 = 0;
-                let mut any = false;
-                while i < n && is_hex_digit(chars[i]) {
-                    val = ((val << 4) | chars[i].to_digit(16).unwrap_or(0)) & 0xFFFF;
-                    i += 1;
-                    any = true;
-                }
-                if any {
-                    out.push(char::from_u32(val).unwrap_or('\u{fffd}'));
-                }
-            }
-            '0'..='7' => {
-                let mut val: u32 = esc.to_digit(8).unwrap_or(0);
-                while i < n {
-                    if let Some(d) = chars[i].to_digit(8) {
-                        val = ((val << 3) | d) & 0xFFFF;
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                out.push(char::from_u32(val).unwrap_or('\u{fffd}'));
-            }
-            '\n' | '\r' => {
-                if i < n && (chars[i] == '\n' || chars[i] == '\r') && chars[i] != esc {
-                    i += 1;
-                }
-            }
-            _ => {}
         }
     }
     out
 }
 
+/// Decodes the 15-byte Qt 6 QColor QDataStream payload (QDataStream Qt_4_0
+/// version, used by QSettings `@Variant`):
+///
+/// `type id: u32 (0x00000043 QColor) | spec: u8 | a: u16 | r: u16 | g: u16 | b: u16 | pad: u16`
+///
+/// All multi-byte fields are big-endian. `spec` is 0 for an invalid QColor and
+/// 1 for `QColor::Rgb` (the only valid spec MO2 writes); components are
+/// 16-bit values where 8-bit color bytes are stored as `byte * 0x0101`.
 fn decode_qcolor_bytes(bytes: &[u8]) -> Option<u32> {
     if bytes.len() != 15 {
         return None;
@@ -807,10 +799,23 @@ fn decode_qcolor_bytes(bytes: &[u8]) -> Option<u32> {
     Some((a8 << 24) | (r8 << 16) | (g8 << 8) | b8)
 }
 
+/// Converts a Qt 16-bit QColor component (`byte * 0x0101`) back to 8 bits.
 fn div_257(value: u16) -> u8 {
     ((value as u32 + 128) / 257) as u8
 }
 
+/// Encodes an ARGB color as a raw Qt QSettings QVariant string.
+///
+/// The returned value is the unescaped variant payload (`@Variant(` followed
+/// by the 15 bytes as chars `0x00..=0xFF`, then `)`). Pass it to
+/// [`ini_set_variant_raw`] to write an INI line with codec-off QSettings
+/// escaping, yielding MO2's exact `color=@Variant(\0\0\0\x43...)` format.
+/// Do not pass it to [`ini_set`], which would treat it as a normal string and
+/// double the leading `@`.
+///
+/// Byte layout (see [`decode_qcolor_bytes`]): `00 00 00 43` (QColor variant),
+/// spec `01` (Rgb), then a/r/g/b/pad as big-endian u16 with components scaled
+/// by `0x0101`.
 pub fn encode_mo2_color(argb: u32) -> String {
     let a = ((argb >> 24) & 0xFF) as u8;
     let r = ((argb >> 16) & 0xFF) as u8;
@@ -1044,6 +1049,11 @@ mod tests {
         assert!(!is_modlist_name_valid("line\nbreak"));
         assert!(!is_modlist_name_valid("line\rbreak"));
         assert!(!is_modlist_name_valid("nul\0byte"));
+        assert!(!is_modlist_name_valid(".."));
+        assert!(!is_modlist_name_valid("."));
+        assert!(!is_modlist_name_valid("../x"));
+        assert!(!is_modlist_name_valid("a/b"));
+        assert!(!is_modlist_name_valid("a\\b"));
     }
 
     #[test]
@@ -1166,6 +1176,37 @@ mod tests {
             let ini = ini_set("", "S", "k", Some(value));
             assert_eq!(ini_get(&ini, "S", "k").as_deref(), Some(value));
         }
+    }
+
+    #[test]
+    fn ini_set_doubles_leading_at_for_literal_strings() {
+        let value = "@Variant(not a raw payload)";
+        let ini = ini_set("", "S", "k", Some(value));
+        assert_eq!(ini, "[S]\r\nk=@@Variant(not a raw payload)\r\n");
+        assert_eq!(ini_get(&ini, "S", "k").as_deref(), Some(value));
+
+        let value = "@leading";
+        let ini = ini_set("", "S", "k", Some(value));
+        assert_eq!(ini, "[S]\r\nk=@@leading\r\n");
+        assert_eq!(ini_get(&ini, "S", "k").as_deref(), Some(value));
+
+        let value = "@Variant(plain)";
+        let encoded_list = ini_set_list("", "S", "k", &[value.to_string()]);
+        assert_eq!(
+            ini_get_list(&encoded_list, "S", "k"),
+            vec![value.to_string()]
+        );
+    }
+
+    #[test]
+    fn qsettings_escape_decoders_share_escape_tokens() {
+        let encoded = r#"a\nb\tc\0\x61\\\"\x62g"#;
+        let expected = "a\nb\tc\0a\\\"bg";
+        match decode_ini_value(encoded) {
+            IniDecodedValue::Single(value) => assert_eq!(value, expected),
+            IniDecodedValue::List(_) => panic!("expected single value"),
+        }
+        assert_eq!(unescape_basic(encoded), expected);
     }
 
     #[test]
@@ -1318,7 +1359,7 @@ mod tests {
     #[test]
     fn mo2_color_encodes_exact_qsettings_variant_line() {
         let encoded = encode_mo2_color(0xFF112233);
-        let ini = ini_set("", "General", "color", Some(&encoded));
+        let ini = ini_set_variant_raw("", "General", "color", &encoded);
         assert_eq!(
             ini,
             format!(
@@ -1328,6 +1369,10 @@ mod tests {
         );
         let decoded = ini_get(&ini, "General", "color").expect("color value");
         assert_eq!(parse_mo2_color(&decoded), Some(0xFF112233));
+
+        // Using ini_set would encode the raw variant as a normal string.
+        let as_string = ini_set("", "General", "color", Some(&encoded));
+        assert!(as_string.contains("color=@@Variant("));
     }
 
     #[test]
@@ -1343,7 +1388,7 @@ mod tests {
             let raw = encode_mo2_color(argb);
             assert_eq!(parse_mo2_color(&raw), Some(argb), "raw {argb:#010x}");
 
-            let ini = ini_set("", "General", "color", Some(&raw));
+            let ini = ini_set_variant_raw("", "General", "color", &raw);
             let decoded = ini_get(&ini, "General", "color").expect("color value");
             assert_eq!(parse_mo2_color(&decoded), Some(argb), "ini {argb:#010x}");
 

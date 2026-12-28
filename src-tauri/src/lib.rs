@@ -12,6 +12,8 @@ mod layout;
 mod lutris;
 mod mangohud;
 mod model;
+// Public primitives are consumed by Tasks 2-5 (profiles, library, migration, separators).
+#[allow(dead_code)]
 mod mo2;
 mod nexus;
 pub mod vfs;
