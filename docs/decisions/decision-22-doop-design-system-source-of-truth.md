@@ -16,7 +16,7 @@ prototype was stopped and abandoned at the maintainer's request, and the work
 moved to the team's Doop canvas `UQg9Sgi3eG`
 (https://doop.svc.lambda-lab.uk/c/UQg9Sgi3eG), a shared multiplayer canvas
 that renders complete live HTML frames and exposes tokens, style guidelines
-and components through MCP. At Stage A handoff the canvas holds 69 tokens, the
+and components through MCP. At Stage A handoff the canvas holds 70 tokens, the
 `s2mm-design-system` style guide, 27 components, and Foundations, Components
 and Screens pages with representative Settings, Tweaks and Mods mockups. The
 shared primitive layer from issue #124 stays; visual values evolve in Stage B.
@@ -29,19 +29,30 @@ shared primitive layer from issue #124 stays; visual values evolve in Stage B.
   elevation recipes, and component variants, states and usage rules. Frames
   reference tokens only.
 - The repository tracks `design/tokens.json` as a snapshot of the Doop
-  `get_tokens` JSON export: all 69 Doop tokens verbatim (29 color, 4 radius,
+  `get_tokens` JSON export: all 70 Doop tokens verbatim (30 color, 4 radius,
   15 spacing/sizing, 2 font families, 3 font weights, 7 font sizes, 7 line
   heights, 2 letter spacings) plus a semantic role map, composite typography
   roles and effects composed from those tokens because Doop has no composite
   text-style or shadow token type. The schema is documented in
   `docs/design-system.md`.
-- `--color-border-control` (`#8A8C77`) and `--color-overlay-hover`
+- `--color-border-control` (`#8A8C77`), `--color-border-overlay`
+  (`rgba(236,232,219,0.16)`) and `--color-overlay-hover`
   (`rgba(236,232,219,0.07)`) are part of the Doop export and snapshot.
-  `border-control` is the interactive rest border on elevated/overlay
-  surfaces where `border-strong` falls below 3:1; `overlay-hover` is the 7%
-  text-primary hover tint for overlay menu/popover rows because overlay is the
-  top surface tier. `border-subtle` stays divider-only; selected rows on
+  `border-control` is the interactive rest border on elevated/overlay surfaces
+  (4.11:1 / 3.67:1, >= 3:1 everywhere); `border-overlay` is the decorative
+  floating-surface hairline for menus, popovers, modals and toasts
+  (text-primary at 16%, not an interactive boundary); `overlay-hover` is the
+  7% text-primary hover tint for overlay menu/popover rows because overlay is
+  the top surface tier. `border-subtle` stays divider-only; selected rows on
   overlay pair `accent-soft` with `text-primary`, never accent text.
+- Task 6 refinements keep elevated `#2A2C24` and overlay `#32342B` for the
+  compressed upper surface scale, use `border-overlay` with radius 8 and the
+  two-layer popover shadow for menus/Toasts and `border-overlay` with radius 12
+  for modals, and make focus rings keyboard-only via `:focus-visible` (mouse
+  clicks show hover/active only; text inputs may keep a caret and subtle active
+  border without a ring). The universal dropdown behavior spec lives in
+  `docs/design-system.md` and is the implementation reference for issue #134;
+  deferred component API gaps stay in #129.
 - Change flow: edit tokens on the Doop canvas, export via `get_tokens` JSON,
   update `design/tokens.json`, then update code and docs and refresh
   screenshots. Hand-editing code tokens without updating Doop is not allowed.
@@ -79,6 +90,8 @@ shared primitive layer from issue #124 stays; visual values evolve in Stage B.
   in `docs/BEHAVIOR.md` remain stale until Stage B bundles the new fonts and
   restyles the shared primitives.
 - Mockup frames stay Draft until the maintainer approves them; Stage B work
-  waits for that approval. Stage B must add `--color-overlay-hover` to
-  `src/styles.css` and use it for overlay menu/popover row hover with
-  `text-primary`.
+  waits for that approval. Stage B must add `--color-overlay-hover` and
+  `--color-border-overlay` to `src/styles.css`, apply elevated `#2A2C24` and
+  overlay `#32342B`, and use `border-overlay` for floating menus, popovers,
+  modals and Toasts while keeping `border-strong`/`border-control` (>= 3:1)
+  for controls and triggers.
