@@ -51,7 +51,7 @@ test("locales drop auto-sort keys and the Add folder label", () => {
 
 test("ModsPage keeps Add files and drops the Add folder button", () => {
   const content = read("src/pages/ModsPage.tsx");
-  assert.equal(content.includes("mods.action.add"), true, "Add files label must remain");
+  assert.equal(content.includes('t("mods.action.add")'), true, "Add files label must remain");
   assert.equal(content.includes("addFolder"), false, "addFolder handler must be removed");
   assert.equal(content.includes("FolderPlus"), false, "FolderPlus icon must be removed");
 });
