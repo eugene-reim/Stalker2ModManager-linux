@@ -70,6 +70,7 @@ fn exec(spec: &ExecSpec) -> Result<()> {
     }
 
     strip_appimage_environment();
+    std::env::set_var("S2MM_VFS_UPPER_ROOTS", crate::roots::env_mapping());
     for (key, value) in &spec.env {
         std::env::set_var(key, value);
     }

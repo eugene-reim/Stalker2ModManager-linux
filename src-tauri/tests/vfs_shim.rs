@@ -26,6 +26,39 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+const UPPER_ROOTS: &str =
+    "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot";
+
+fn storage_rel(virtual_rel: &str) -> String {
+    let parts: Vec<&str> = virtual_rel.trim_start_matches('/').split('/').collect();
+    let prefix = |expected: &[&str]| {
+        parts.len() >= expected.len()
+            && parts
+                .iter()
+                .zip(expected)
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    };
+    if prefix(&["Stalker2", "Content", "Paks", "~mods"]) {
+        if parts.len() == 4 {
+            "~mods".to_string()
+        } else {
+            format!("~mods/{}", parts[4..].join("/"))
+        }
+    } else if prefix(&["Stalker2", "Binaries", "Win64"]) {
+        if parts.len() == 3 {
+            "Win64".to_string()
+        } else {
+            format!("Win64/{}", parts[3..].join("/"))
+        }
+    } else {
+        format!("GameRoot/{}", parts.join("/"))
+    }
+}
+
+fn upper_path(upper: &Path, virtual_rel: &str) -> PathBuf {
+    upper.join(storage_rel(virtual_rel))
+}
+
 fn sha256(path: &Path) -> String {
     let output = Command::new("sha256sum")
         .arg(path)
@@ -96,7 +129,8 @@ fn run_sh(
         .env("LD_PRELOAD", &shim)
         .env("S2MM_VFS_ROOT", game)
         .env("S2MM_VFS_UPPER", upper)
-        .env("S2MM_VFS_LAYER", layer);
+        .env("S2MM_VFS_LAYER", layer)
+        .env("S2MM_VFS_UPPER_ROOTS", UPPER_ROOTS);
     for (key, value) in extra_env {
         command.env(key, value);
     }
@@ -268,10 +302,10 @@ echo relative-new > new-rel.txt
         "relative-mod\n"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("dir/new-rel.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/dir/new-rel.txt")).unwrap(),
         "relative-new\n"
     );
-    assert!(!upper.join("dir/mod.txt").exists());
+    assert!(!upper.join("GameRoot/dir/mod.txt").exists());
     assert!(!root.join("dir/new-rel.txt").exists());
 }
 
@@ -406,34 +440,34 @@ echo crash-dump > "$R/Stalker2/Saved/Crashes/crash.dmp"
         fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
         "recreated\n"
     );
-    assert!(!upper.join("real.txt").exists());
-    assert!(!upper.join("rename-target.txt").exists());
-    assert!(!upper.join("rename-src.txt").exists());
-    assert!(!upper.join("dir/mod-dir.txt").exists());
+    assert!(!upper.join("GameRoot/real.txt").exists());
+    assert!(!upper.join("GameRoot/rename-target.txt").exists());
+    assert!(!upper.join("GameRoot/rename-src.txt").exists());
+    assert!(!upper.join("GameRoot/dir/mod-dir.txt").exists());
     assert_eq!(
-        fs::read_to_string(upper.join("base-only.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/base-only.txt")).unwrap(),
         "base-copy-2\n"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("dir/real.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/dir/real.txt")).unwrap(),
         "base-dir\n"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("over.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/over.txt")).unwrap(),
         "second\n"
     );
-    assert!(!upper.join("mod-only.txt").exists());
+    assert!(!upper.join("GameRoot/mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
+        fs::read_to_string(upper.join("Win64/vkd3d-proton.cache.write")).unwrap(),
         "cache-write\n"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
         "game-log\n"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Saved/Crashes/crash.dmp")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Saved/Crashes/crash.dmp")).unwrap(),
         "crash-dump\n"
     );
     for relative in [
@@ -479,7 +513,7 @@ fn nested_cache_and_log_writes_through_unlisted_drive_symlink_land_in_overwrite(
         .unwrap();
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Binaries/Win64/vkd3d-proton.cache.write")).unwrap(),
+        fs::read_to_string(upper.join("Win64/vkd3d-proton.cache.write")).unwrap(),
         "cache-data"
     );
     assert!(!game
@@ -527,7 +561,7 @@ int main(int argc, char **argv) {
         .unwrap();
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Saved/Logs/Stalker2.log")).unwrap(),
         "log-data"
     );
     assert!(!game.join("Stalker2/Saved/Logs/Stalker2.log").exists());
@@ -586,7 +620,7 @@ fn built_layer_writes_modify_winning_source_in_place() {
     assert_success(&output);
     assert_eq!(fs::read_to_string(&high_src).unwrap(), "edited");
     assert_eq!(fs::read_to_string(&low_src).unwrap(), "low");
-    assert!(!upper.join("Stalker2/Content/Paks/a.pak").exists());
+    assert!(!upper.join("GameRoot/Stalker2/Content/Paks/a.pak").exists());
 }
 
 #[test]
@@ -696,7 +730,10 @@ int main(int argc, char **argv) {
     assert_eq!(sha256(&mod_src), new_sha);
     assert_eq!(sha256(&layer_pak), new_sha);
 
-    assert!(!upper.join(pak_rel).exists(), "pak landed in Overwrite");
+    assert!(
+        !upper_path(&upper, pak_rel).exists(),
+        "pak landed in Overwrite"
+    );
     assert!(
         !upper
             .join("Stalker2/Content/Paks/Medicine.pak.tmp")
@@ -714,7 +751,7 @@ int main(int argc, char **argv) {
         "whiteout marker survived rename recreate"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("Stalker2/Content/Paks/Medicine.pak.bak")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Content/Paks/Medicine.pak.bak")).unwrap(),
         "backup-old-pak"
     );
     assert!(!root.join(pak_rel).exists(), "real pak was created");
@@ -935,7 +972,7 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("temp-rename.txt")).unwrap(),
         "temp-renamed"
     );
-    assert!(!upper.join("temp-rename.txt").exists());
+    assert!(!upper.join("GameRoot/temp-rename.txt").exists());
 
     assert_eq!(
         fs::read_to_string(mods.join("whiteout-rename.txt")).unwrap(),
@@ -943,7 +980,7 @@ int main(int argc, char **argv) {
     );
     assert_eq!(src_inode("whiteout-rename.txt"), before[1]);
     assert_eq!(layer_inode("whiteout-rename.txt"), before[1]);
-    assert!(!upper.join("whiteout-rename.txt").exists());
+    assert!(!upper.join("GameRoot/whiteout-rename.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/whiteout-rename.txt").exists());
 
     assert_eq!(
@@ -951,10 +988,10 @@ int main(int argc, char **argv) {
         "base-orig"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("base/rename-base.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/base/rename-base.txt")).unwrap(),
         "base-renamed"
     );
-    assert!(!upper.join("base/rename-base.txt.tmp").exists());
+    assert!(!upper.join("GameRoot/base/rename-base.txt.tmp").exists());
 
     assert_eq!(
         fs::read_to_string(mods.join("layer-src.txt")).unwrap(),
@@ -963,7 +1000,7 @@ int main(int argc, char **argv) {
     assert_eq!(src_inode("layer-src.txt"), before[2]);
     assert_eq!(layer_inode("layer-src.txt"), before[2]);
     assert_eq!(
-        fs::read_to_string(upper.join("layer-src.bak")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/layer-src.bak")).unwrap(),
         "layer-source"
     );
     assert!(!layer.join("layer-src.bak").exists());
@@ -984,7 +1021,7 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("layer-to.txt")).unwrap(),
         "layer-from-content"
     );
-    assert!(!upper.join("layer-to.txt").exists());
+    assert!(!upper.join("GameRoot/layer-to.txt").exists());
     assert!(upper.join(".s2mm-whiteout/layer-from.txt").is_file());
 
     assert_eq!(
@@ -997,7 +1034,7 @@ int main(int argc, char **argv) {
         fs::metadata(mods.join("open-recreate.txt")).unwrap().len(),
         5
     );
-    assert!(!upper.join("open-recreate.txt").exists());
+    assert!(!upper.join("GameRoot/open-recreate.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/open-recreate.txt").exists());
 
     assert_eq!(
@@ -1006,7 +1043,7 @@ int main(int argc, char **argv) {
     );
     assert_eq!(src_inode("failed-rplus.txt"), before[6]);
     assert_eq!(layer_inode("failed-rplus.txt"), before[6]);
-    assert!(!upper.join("failed-rplus.txt").exists());
+    assert!(!upper.join("GameRoot/failed-rplus.txt").exists());
     assert!(upper.join(".s2mm-whiteout/failed-rplus.txt").is_file());
 
     assert_eq!(
@@ -1015,7 +1052,7 @@ int main(int argc, char **argv) {
     );
     assert_eq!(src_inode("delete-only.txt"), before[7]);
     assert_eq!(layer_inode("delete-only.txt"), before[7]);
-    assert!(!upper.join("delete-only.txt").exists());
+    assert!(!upper.join("GameRoot/delete-only.txt").exists());
     assert!(upper.join(".s2mm-whiteout/delete-only.txt").is_file());
 }
 
@@ -1230,7 +1267,7 @@ int main(int argc, char **argv) {
             "layer entry inode changed for {rel}"
         );
         assert!(
-            !upper.join(rel).exists(),
+            !upper_path(&upper, rel).exists(),
             "recreate created an Overwrite shadow for {rel}"
         );
         assert!(
@@ -1471,7 +1508,10 @@ int main(int argc, char **argv) {
             before[i],
             "layer entry inode changed for {rel}"
         );
-        assert!(!upper.join(rel).exists(), "Overwrite shadow for {rel}");
+        assert!(
+            !upper_path(&upper, rel).exists(),
+            "Overwrite shadow for {rel}"
+        );
         assert!(
             !upper.join(".s2mm-whiteout").join(rel).exists(),
             "whiteout survived stdio recreate for {rel}"
@@ -1494,8 +1534,8 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("renameat-dest.txt")).unwrap(),
         "renameat-replaced"
     );
-    assert!(!upper.join("renameat-dest.txt").exists());
-    assert!(!upper.join("renameat.tmp").exists());
+    assert!(!upper.join("GameRoot/renameat-dest.txt").exists());
+    assert!(!upper.join("GameRoot/renameat.tmp").exists());
     assert!(!upper.join(".s2mm-whiteout/renameat-dest.txt").exists());
 
     assert_eq!(
@@ -1516,8 +1556,8 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("renameat2-dest.txt")).unwrap(),
         "renameat2-replaced"
     );
-    assert!(!upper.join("renameat2-dest.txt").exists());
-    assert!(!upper.join("renameat2.tmp").exists());
+    assert!(!upper.join("GameRoot/renameat2-dest.txt").exists());
+    assert!(!upper.join("GameRoot/renameat2.tmp").exists());
     assert!(!upper.join(".s2mm-whiteout/renameat2-dest.txt").exists());
 
     assert_eq!(
@@ -1533,7 +1573,7 @@ int main(int argc, char **argv) {
         rename_before[0]
     );
     assert_eq!(
-        fs::read_to_string(upper.join("renameat-src.bak")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/renameat-src.bak")).unwrap(),
         "renameat-source"
     );
     assert!(!layer.join("renameat-src.bak").exists());
@@ -1641,7 +1681,7 @@ int main(int argc, char **argv) {
         assert_eq!(fs::read_to_string(layer.join(rel)).unwrap(), *old);
         assert_eq!(fs::metadata(mods.join(rel)).unwrap().ino(), before[i]);
         assert_eq!(fs::metadata(layer.join(rel)).unwrap().ino(), before[i]);
-        assert!(!upper.join(rel).exists());
+        assert!(!upper_path(&upper, rel).exists());
         assert!(
             upper.join(".s2mm-whiteout").join(rel).is_file(),
             "failed recreate truncate cleared the whiteout for {rel}"
@@ -1833,7 +1873,7 @@ int main(int argc, char **argv) {
             fs::metadata(mods.join(rel)).unwrap().len(),
             old.len() as u64
         );
-        assert!(!upper.join(rel).exists());
+        assert!(!upper_path(&upper, rel).exists());
         assert!(
             upper.join(".s2mm-whiteout").join(rel).is_file(),
             "failed read-only recreate truncate cleared the whiteout for {rel}"
@@ -1965,7 +2005,7 @@ int main(int argc, char **argv) {
     assert_eq!(fs::metadata(&dst_src).unwrap().ino(), dst_ino);
     assert_eq!(fs::metadata(&dst_layer).unwrap().ino(), dst_ino);
     assert_eq!(
-        fs::read_to_string(upper.join(src_rel)).unwrap(),
+        fs::read_to_string(upper_path(&upper, src_rel)).unwrap(),
         "rename-new",
         "failed rename should leave the Overwrite temp source behind"
     );
@@ -2092,7 +2132,7 @@ int main(int argc, char **argv) {
     assert_eq!(fs::metadata(&pak_src).unwrap().ino(), pak_ino);
     assert_eq!(fs::metadata(&pak_layer).unwrap().ino(), pak_ino);
     assert_eq!(fs::metadata(&pak_src).unwrap().len(), 3333);
-    assert!(!upper.join(pak_rel).exists());
+    assert!(!upper_path(&upper, pak_rel).exists());
     assert!(!upper
         .join("Stalker2/Content/Paks/Medicine32.pak.tmp")
         .exists());
@@ -2101,7 +2141,7 @@ int main(int argc, char **argv) {
     assert_eq!(fs::read_to_string(&trunc_layer).unwrap(), "small");
     assert_eq!(fs::metadata(&trunc_src).unwrap().ino(), trunc_ino);
     assert_eq!(fs::metadata(&trunc_layer).unwrap().ino(), trunc_ino);
-    assert!(!upper.join(trunc_rel).exists());
+    assert!(!upper_path(&upper, trunc_rel).exists());
     assert!(!root.join("Stalker2").exists());
     assert!(!root.join(trunc_rel).exists());
 }
@@ -2138,7 +2178,7 @@ fn failed_read_write_fopen_and_freopen_keep_whiteout() {
             "missing whiteout marker {rel}"
         );
     }
-    assert!(!upper.join("dir").exists());
+    assert!(!upper.join("GameRoot/dir").exists());
 
     let helper = compile_c_probe(
         &dir,
@@ -2190,7 +2230,7 @@ int main(int argc, char **argv) {
         );
     }
     assert!(
-        !upper.join("dir").exists(),
+        !upper.join("GameRoot/dir").exists(),
         "failed r+ probes created Overwrite parents"
     );
     assert_eq!(
@@ -2233,7 +2273,7 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
         "recreated"
     );
-    assert!(!upper.join("mod-only.txt").exists());
+    assert!(!upper.join("GameRoot/mod-only.txt").exists());
     assert!(!upper.join(".s2mm-whiteout/mod-only.txt").exists());
 }
 
@@ -2246,7 +2286,7 @@ fn exclusive_create_rejects_existing_virtual_paths_without_side_effects() {
     write(&root.join("base-only.txt"), "base");
     write(&root.join("nested/base.txt"), "nested-base");
     write(&layer.join("mod-only.txt"), "mod");
-    write(&upper.join("over.txt"), "over");
+    write(&upper.join("GameRoot/over.txt"), "over");
     fs::create_dir_all(upper.join(".s2mm-whiteout")).unwrap();
     fs::write(upper.join(".s2mm-whiteout/deleted.txt"), b"keep-marker").unwrap();
     shim(&dir);
@@ -2373,7 +2413,10 @@ int main(int argc, char **argv) {
         fs::read_to_string(layer.join("mod-only.txt")).unwrap(),
         "mod"
     );
-    assert_eq!(fs::read_to_string(upper.join("over.txt")).unwrap(), "over");
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/over.txt")).unwrap(),
+        "over"
+    );
     assert_eq!(
         fs::read_to_string(upper.join(".s2mm-whiteout/deleted.txt")).unwrap(),
         "keep-marker"
@@ -2391,7 +2434,7 @@ int main(int argc, char **argv) {
         .unwrap();
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("new-exclusive.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/new-exclusive.txt")).unwrap(),
         "created"
     );
     assert!(
@@ -2419,7 +2462,7 @@ fn both_shim_bitnesses_load_for_matching_process_classes() {
     let upper = dir.join("upper");
     write(&root.join("dir/real.txt"), "real");
     write(&layer.join("dir/mod.txt"), "mod");
-    write(&upper.join("dir/over.txt"), "over");
+    write(&upper.join("GameRoot/dir/over.txt"), "over");
     let shim64 = dir.join("s2mm-vfs.so");
     let shim32 = dir.join("s2mm-vfs32.so");
     fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
@@ -2572,7 +2615,7 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        fs::read_to_string(upper.join("dir/over.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/dir/over.txt")).unwrap(),
         "ov"
     );
     assert_eq!(
@@ -2590,7 +2633,7 @@ fn readdir64_preserves_high_inodes_on_32_bit_shim() {
     let upper = dir.join("upper");
     write(&root.join("dir/real.txt"), "real");
     write(&layer.join("dir/mod.txt"), "mod");
-    write(&upper.join("dir/over.txt"), "over");
+    write(&upper.join("GameRoot/dir/over.txt"), "over");
     let shim32 = dir.join("s2mm-vfs32.so");
     fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
     let compiler = ["cc", "gcc", "clang"]
@@ -2707,7 +2750,10 @@ int main(int argc, char **argv) {
         .env("S2MM_VFS_ROOT", &root)
         .env("S2MM_VFS_UPPER", &upper)
         .env("S2MM_VFS_LAYER", &layer)
-        .env("S2MM_TEST_HIGH_INO_PATH", upper.join("dir/over.txt"))
+        .env(
+            "S2MM_TEST_HIGH_INO_PATH",
+            upper.join("GameRoot/dir/over.txt"),
+        )
         .output()
         .unwrap();
     assert!(
@@ -2728,7 +2774,7 @@ fn internal_scans_and_whiteouts_survive_legacy_readdir_eoverflow_on_32_bit_shim(
     write(&root.join("dir/real.txt"), "real");
     write(&root.join("dir/deleted.txt"), "deleted");
     write(&layer.join("dir/mod.txt"), "mod");
-    write(&upper.join("dir/over.txt"), "over");
+    write(&upper.join("GameRoot/dir/over.txt"), "over");
     write(&upper.join(".s2mm-whiteout/dir/mod.txt"), "wo");
     write(&upper.join(".s2mm-whiteout/dir/deleted.txt"), "wo");
     let shim32 = dir.join("s2mm-vfs32.so");
@@ -2886,18 +2932,18 @@ fn wine_style_enumeration_merges_overwrite_and_hides_whiteouts() {
     write(&layer.join("laydir/mod.txt"), "mod");
     write(&layer.join("laydir/dup.txt"), "layer-dup");
     write(&layer.join("laydir/gone.txt"), "gone-layer");
-    write(&upper.join("laydir/over.txt"), "over");
-    write(&upper.join("laydir/dup.txt"), "upper-dup");
+    write(&upper.join("GameRoot/laydir/over.txt"), "over");
+    write(&upper.join("GameRoot/laydir/dup.txt"), "upper-dup");
     write(&upper.join(".s2mm-whiteout/laydir/gone.txt"), "wo");
     // Base-existing directory.
     write(&root.join("basedir/real.txt"), "real");
     write(&root.join("basedir/gone.txt"), "gone-base");
     write(&layer.join("basedir/mod.txt"), "mod-base");
-    write(&upper.join("basedir/over.txt"), "over-base");
+    write(&upper.join("GameRoot/basedir/over.txt"), "over-base");
     write(&upper.join(".s2mm-whiteout/basedir/gone.txt"), "wo");
     // Upper-only directory with an internal marker that must stay hidden.
-    write(&upper.join("updir/up.txt"), "up");
-    write(&upper.join("updir/.s2mm-internal"), "secret");
+    write(&upper.join("GameRoot/updir/up.txt"), "up");
+    write(&upper.join("GameRoot/updir/.s2mm-internal"), "secret");
     shim(&dir);
     let before_root = tree(&root);
     let before_layer = tree(&layer);
@@ -3087,10 +3133,10 @@ fn dirfd_operations_from_layer_and_upper_directories_use_merged_semantics() {
     write(&layer.join("ldir/mod.txt"), "mod");
     write(&layer.join("ldir/shadow.txt"), "layer-shadow");
     write(&layer.join("ldir/gone.txt"), "gone-layer");
-    write(&upper.join("ldir/over.txt"), "over");
-    write(&upper.join("ldir/shadow.txt"), "upper-shadow");
+    write(&upper.join("GameRoot/ldir/over.txt"), "over");
+    write(&upper.join("GameRoot/ldir/shadow.txt"), "upper-shadow");
     write(&upper.join(".s2mm-whiteout/ldir/gone.txt"), "wo");
-    write(&upper.join("udir/up.txt"), "up");
+    write(&upper.join("GameRoot/udir/up.txt"), "up");
     shim(&dir);
     let before_root = tree(&root);
     let before_layer = tree(&layer);
@@ -3193,7 +3239,7 @@ int main(int argc, char **argv) {
         "dirfd operations leaked into the mod layer"
     );
     assert!(
-        upper.join("ldir/made").is_dir(),
+        upper.join("GameRoot/ldir/made").is_dir(),
         "mkdirat did not create Overwrite dir"
     );
     assert_eq!(
@@ -3217,15 +3263,15 @@ int main(int argc, char **argv) {
         "unlinkat did not whiteout"
     );
     assert_eq!(
-        fs::read_to_string(upper.join("ldir/over.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/ldir/over.txt")).unwrap(),
         "over"
     );
     assert!(
-        upper.join("udir/umade").is_dir(),
+        upper.join("GameRoot/udir/umade").is_dir(),
         "upper mkdirat did not land in upper"
     );
     assert!(
-        !upper.join("udir/up.txt").exists(),
+        !upper.join("GameRoot/udir/up.txt").exists(),
         "upper unlinkat left the file"
     );
 }
@@ -3238,7 +3284,7 @@ fn rewinddir_rebuilds_merged_entries_after_new_overwrite_file() {
     let upper = dir.join("upper");
     write(&root.join("rdir/real.txt"), "real");
     write(&layer.join("rdir/mod.txt"), "mod");
-    write(&upper.join("rdir/over.txt"), "over");
+    write(&upper.join("GameRoot/rdir/over.txt"), "over");
     shim(&dir);
     let before_root = tree(&root);
     let before_layer = tree(&layer);
@@ -3324,7 +3370,7 @@ int main(int argc, char **argv) {
         .unwrap();
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(upper.join("rdir/new.txt")).unwrap(),
+        fs::read_to_string(upper.join("GameRoot/rdir/new.txt")).unwrap(),
         "new"
     );
     assert_eq!(
@@ -3351,7 +3397,7 @@ fn wine_style_enumeration_works_with_symlinked_layer_and_upper() {
     std::os::unix::fs::symlink(&upper, &upper_link).unwrap();
     write(&layer.join("sdir/mod.txt"), "mod");
     write(&layer.join("sdir/gone.txt"), "gone-layer");
-    write(&upper.join("sdir/over.txt"), "over");
+    write(&upper.join("GameRoot/sdir/over.txt"), "over");
     write(&upper.join(".s2mm-whiteout/sdir/gone.txt"), "wo");
     shim(&dir);
     let before_root = tree(&root);
@@ -3432,7 +3478,7 @@ fn readdir64_reports_high_inodes_for_layer_and_base_entries_on_32_bit_shim() {
     let upper = dir.join("upper");
     write(&root.join("highdir/real.txt"), "real");
     write(&layer.join("highdir/mod.txt"), "mod");
-    write(&upper.join("highdir/over.txt"), "over");
+    write(&upper.join("GameRoot/highdir/over.txt"), "over");
     let shim32 = dir.join("s2mm-vfs32.so");
     fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
 
@@ -3561,8 +3607,8 @@ fn thirty_two_bit_wine_style_enumeration_and_fstatat64_merge_overwrite() {
     write(&layer.join("l32/mod.txt"), "mod");
     write(&layer.join("l32/shadow.txt"), "layer-shadow");
     write(&layer.join("l32/gone.txt"), "gone-layer");
-    write(&upper.join("l32/over.txt"), "over");
-    write(&upper.join("l32/shadow.txt"), "upper-shadow");
+    write(&upper.join("GameRoot/l32/over.txt"), "over");
+    write(&upper.join("GameRoot/l32/shadow.txt"), "upper-shadow");
     write(&upper.join(".s2mm-whiteout/l32/gone.txt"), "wo");
     let shim32 = dir.join("s2mm-vfs32.so");
     fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
@@ -3724,8 +3770,8 @@ fn backing_paths_use_virtual_semantics() {
     write(&layer.join("laydir/gone.txt"), "layer-gone");
     symlink("shadow.txt", layer.join("laydir/link-shadow")).unwrap();
     write(&layer.join("only-layer.txt"), "layer-only");
-    write(&upper.join("laydir/shadow.txt"), "upper-shadow");
-    write(&upper.join("updir/up.txt"), "up");
+    write(&upper.join("GameRoot/laydir/shadow.txt"), "upper-shadow");
+    write(&upper.join("GameRoot/updir/up.txt"), "up");
     write(&upper.join(".s2mm-whiteout/laydir/gone.txt"), "wo");
     write(&upper.join(".s2mm-whiteout/laydir/link-shadow"), "wo");
     shim(&dir);
@@ -3790,10 +3836,15 @@ int main(int argc, char **argv) {
     const char *upper_link = argv[5];
     char p[4096];
 
-    const char *bases[] = {layer, layer_link, upper, upper_link};
-    for (int i = 0; i < 4; i++) {
-        snprintf(p, sizeof p, "%s/laydir/shadow.txt", bases[i]);
+    const char *layer_bases[] = {layer, layer_link};
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof p, "%s/laydir/shadow.txt", layer_bases[i]);
         if (check_content(p, "upper-shadow")) return 10 + i;
+    }
+    const char *upper_bases[] = {upper, upper_link};
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof p, "%s/GameRoot/laydir/shadow.txt", upper_bases[i]);
+        if (check_content(p, "upper-shadow")) return 12 + i;
     }
     snprintf(p, sizeof p, "%s/laydir/gone.txt", layer);
     if (check_enoent(p)) return 20;
@@ -3807,9 +3858,9 @@ int main(int argc, char **argv) {
     if (check_content(p, "layer-only")) return 24;
     snprintf(p, sizeof p, "%s/only-layer.txt", layer_link);
     if (check_content(p, "layer-only")) return 25;
-    snprintf(p, sizeof p, "%s/updir/up.txt", upper);
+    snprintf(p, sizeof p, "%s/GameRoot/updir/up.txt", upper);
     if (check_content(p, "up")) return 26;
-    snprintf(p, sizeof p, "%s/updir/up.txt", upper_link);
+    snprintf(p, sizeof p, "%s/GameRoot/updir/up.txt", upper_link);
     if (check_content(p, "up")) return 27;
 
     snprintf(p, sizeof p, "%s/laydir/shadow.txt", root);
@@ -3876,10 +3927,10 @@ fn relative_parent_from_backing_dirfd_stays_in_merged_root() {
     write(&layer.join("layer_root.txt"), "l-root");
     write(&layer.join("gone.txt"), "gone");
     write(&layer.join("lydir/.s2mm-inner"), "secret");
-    write(&upper.join("updir/inside.txt"), "u-inside");
-    write(&upper.join("upper_root.txt"), "u-root");
+    write(&upper.join("GameRoot/updir/inside.txt"), "u-inside");
+    write(&upper.join("GameRoot/upper_root.txt"), "u-root");
     write(&upper.join(".s2mm-whiteout/gone.txt"), "wo");
-    write(&upper.join("updir/.s2mm-upper-inner"), "secret");
+    write(&upper.join("GameRoot/updir/.s2mm-upper-inner"), "secret");
     shim(&dir);
     let before_root = tree(&root);
     let before_layer = tree(&layer);
@@ -4033,7 +4084,10 @@ fn internal_paths_are_rejected_even_when_physical_files_exist() {
     write(&root.join(".s2mm-root-dir/secret"), "root-dir-secret");
     write(&layer.join(".s2mm-layer-sentinel"), "layer-secret");
     write(&layer.join("ldir/.s2mm-inner"), "inner-secret");
-    write(&upper.join("udir/.s2mm-upper-sentinel"), "upper-secret");
+    write(
+        &upper.join("GameRoot/udir/.s2mm-upper-sentinel"),
+        "upper-secret",
+    );
     write(&upper.join(".s2mm-whiteout/target.txt"), "wo");
     shim(&dir);
     let before_root = tree(&root);
@@ -4160,8 +4214,8 @@ fn non_directory_and_empty_dirfd_operations_keep_kernel_semantics() {
     let upper = dir.join("upper");
     write(&layer.join("regdir/layer.txt"), "layer-data");
     write(&layer.join("regdir/shadow.txt"), "layer-shadow");
-    write(&upper.join("regdir/upper.txt"), "upper-data");
-    write(&upper.join("regdir/shadow.txt"), "upper-shadow");
+    write(&upper.join("GameRoot/regdir/upper.txt"), "upper-data");
+    write(&upper.join("GameRoot/regdir/shadow.txt"), "upper-shadow");
     shim(&dir);
     let before_root = tree(&root);
     let before_layer = tree(&layer);
@@ -4326,8 +4380,8 @@ fn concurrent_readdir_and_rewinddir_are_safe() {
     write(&root.join("rdir/r1"), "r1");
     write(&layer.join("rdir/m0"), "m0");
     write(&layer.join("rdir/m1"), "m1");
-    write(&upper.join("rdir/o0"), "o0");
-    write(&upper.join("rdir/o1"), "o1");
+    write(&upper.join("GameRoot/rdir/o0"), "o0");
+    write(&upper.join("GameRoot/rdir/o1"), "o1");
     shim(&dir);
 
     let probe = compile_c_probe_arch(
@@ -4430,4 +4484,631 @@ int main(int argc, char **argv) {
         .output()
         .unwrap();
     assert_success(&output);
+}
+
+#[test]
+fn root_layout_maps_read_write_copyup_whiteout_rename_and_listing_across_all_roots() {
+    let dir = temp("root-layout");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+
+    // Real-shaped base game tree.
+    write(&root.join("Stalker2/Content/Paks/base.pak"), "base-pak");
+    write(
+        &root.join("Stalker2/Content/Paks/~mods/BaseDel.pak"),
+        "base-del-pak",
+    );
+    write(&root.join("Stalker2/Binaries/Win64/base.dll"), "base-dll");
+    write(
+        &root.join("Stalker2/Binaries/Win64/base-del.dll"),
+        "base-del-dll",
+    );
+    write(&root.join("Stalker2/Config/engine.ini"), "base-cfg");
+    write(
+        &root.join("Stalker2/Content/Paks/base-link.pak"),
+        "base-link",
+    );
+    fs::create_dir_all(root.join("Stalker2/Content/Paks/~mods")).unwrap();
+    fs::create_dir_all(root.join("Stalker2/Binaries/Win64")).unwrap();
+
+    // Multi-root upper files and a layer file, plus hidden layout metadata.
+    write(&upper.join("~mods/Pre.pak"), "upper-pak");
+    write(
+        &upper.join("Win64/ue4ss/Mods/Pre/Scripts/main.lua"),
+        "upper-lua",
+    );
+    write(&upper.join("GameRoot/Stalker2/Config/pre.ini"), "upper-cfg");
+    write(&upper.join(".s2mm-layout"), "v2\n");
+    write(
+        &layer.join("Stalker2/Content/Paks/~mods/Layer.pak"),
+        "layer-pak",
+    );
+    write(
+        &layer.join("Stalker2/Binaries/Win64/ue4ss/Mods/Layer/Scripts/main.lua"),
+        "layer-lua",
+    );
+    write(&layer.join("Stalker2/Config/layer.ini"), "layer-cfg");
+    shim(&dir);
+
+    let script = r#"
+set -eu
+R="$1"
+# Reads from all three mapped roots and hidden marker.
+[ "$(cat "$R/Stalker2/Content/Paks/~mods/Pre.pak")" = upper-pak ]
+[ "$(cat "$R/Stalker2/Binaries/Win64/ue4ss/Mods/Pre/Scripts/main.lua")" = upper-lua ]
+[ "$(cat "$R/Stalker2/Config/pre.ini")" = upper-cfg ]
+[ ! -e "$R/.s2mm-layout" ]
+! ls -A "$R" | grep -q '^\.s2mm-'
+! ls -A "$R" | grep -q '^GameRoot$'
+! ls -A "$R" | grep -q '^Win64$'
+! ls -A "$R" | grep -q '^~mods$'
+
+# New writes land in each root.
+echo new-pak > "$R/Stalker2/Content/Paks/~mods/New.pak"
+echo new-lua > "$R/Stalker2/Binaries/Win64/ue4ss/Mods/New/Scripts/main.lua"
+echo new-cfg > "$R/Stalker2/Config/new.ini"
+[ "$(cat "$R/Stalker2/Content/Paks/~mods/New.pak")" = new-pak ]
+[ "$(cat "$R/Stalker2/Binaries/Win64/ue4ss/Mods/New/Scripts/main.lua")" = new-lua ]
+[ "$(cat "$R/Stalker2/Config/new.ini")" = new-cfg ]
+# Direct backing paths under the upper root map back to virtual semantics.
+U="$2"
+[ "$(cat "$U/~mods/New.pak")" = new-pak ]
+[ "$(cat "$U/Win64/ue4ss/Mods/New/Scripts/main.lua")" = new-lua ]
+[ "$(cat "$U/GameRoot/Stalker2/Config/new.ini")" = new-cfg ]
+printf 'direct-cfg\n' > "$U/GameRoot/Stalker2/Config/direct.ini"
+[ "$(cat "$R/Stalker2/Config/direct.ini")" = direct-cfg ]
+
+# Copy-up from base game stays out of the real game folder.
+echo changed-pak > "$R/Stalker2/Content/Paks/base.pak"
+echo changed-dll > "$R/Stalker2/Binaries/Win64/base.dll"
+echo changed-cfg > "$R/Stalker2/Config/engine.ini"
+[ "$(cat "$R/Stalker2/Content/Paks/base.pak")" = changed-pak ]
+[ "$(cat "$R/Stalker2/Binaries/Win64/base.dll")" = changed-dll ]
+[ "$(cat "$R/Stalker2/Config/engine.ini")" = changed-cfg ]
+
+# Delete a base file in Win64: whiteout key stays full virtual.
+rm "$R/Stalker2/Binaries/Win64/base-del.dll"
+[ ! -e "$R/Stalker2/Binaries/Win64/base-del.dll" ]
+
+# Delete and recreate under ~mods and GameRoot clears whiteouts.
+rm "$R/Stalker2/Content/Paks/~mods/BaseDel.pak"
+[ ! -e "$R/Stalker2/Content/Paks/~mods/BaseDel.pak" ]
+echo back-pak > "$R/Stalker2/Content/Paks/~mods/BaseDel.pak"
+[ "$(cat "$R/Stalker2/Content/Paks/~mods/BaseDel.pak")" = back-pak ]
+
+# Rename inside ~mods, and across roots from Win64 to GameRoot.
+mv "$R/Stalker2/Content/Paks/~mods/Pre.pak" "$R/Stalker2/Content/Paks/~mods/Renamed.pak"
+[ ! -e "$R/Stalker2/Content/Paks/~mods/Pre.pak" ]
+[ "$(cat "$R/Stalker2/Content/Paks/~mods/Renamed.pak")" = upper-pak ]
+mv "$R/Stalker2/Binaries/Win64/ue4ss/Mods/Pre/Scripts/main.lua" "$R/Stalker2/Config/moved.lua"
+[ ! -e "$R/Stalker2/Binaries/Win64/ue4ss/Mods/Pre/Scripts/main.lua" ]
+[ "$(cat "$R/Stalker2/Config/moved.lua")" = upper-lua ]
+
+# Copy between roots through the virtual view.
+cp "$R/Stalker2/Config/engine.ini" "$R/Stalker2/Config/copy.ini"
+[ "$(cat "$R/Stalker2/Config/copy.ini")" = changed-cfg ]
+
+# Symlink and mkdir resolve through the mapped upper root.
+ln -s "$R/Stalker2/Content/Paks/base-link.pak" "$R/Stalker2/Config/link.ini"
+[ "$(readlink "$R/Stalker2/Config/link.ini")" = "$R/Stalker2/Content/Paks/base-link.pak" ]
+[ "$(cat "$R/Stalker2/Config/link.ini")" = base-link ]
+mkdir "$R/Stalker2/Config/EmptyDir"
+
+# Read-only listing merges all roots without exposing physical root folders.
+[ "$(ls "$R/Stalker2/Content/Paks/~mods" | LC_ALL=C sort | tr '\n' ' ')" = "BaseDel.pak Layer.pak New.pak Renamed.pak " ]
+[ "$(ls "$R/Stalker2/Binaries/Win64/ue4ss/Mods" | LC_ALL=C sort | tr '\n' ' ')" = "Layer New Pre " ]
+[ "$(ls "$R/Stalker2/Config" | LC_ALL=C sort | tr '\n' ' ')" = "EmptyDir copy.ini direct.ini engine.ini layer.ini link.ini moved.lua new.ini pre.ini " ]
+"#;
+    let output = run_sh(script, &dir, &root, &upper, &layer, &[]);
+    assert_success(&output);
+
+    // Physical upper root layout.
+    assert_eq!(
+        fs::read_to_string(upper.join("~mods/New.pak")).unwrap(),
+        "new-pak\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("~mods/Renamed.pak")).unwrap(),
+        "upper-pak"
+    );
+    assert!(!upper.join("~mods/Pre.pak").exists());
+    assert_eq!(
+        fs::read_to_string(upper.join("~mods/BaseDel.pak")).unwrap(),
+        "back-pak\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("Win64/ue4ss/Mods/New/Scripts/main.lua")).unwrap(),
+        "new-lua\n"
+    );
+    assert!(!upper.join("Win64/ue4ss/Mods/Pre/Scripts/main.lua").exists());
+    assert_eq!(
+        fs::read_to_string(upper.join("Win64/base.dll")).unwrap(),
+        "changed-dll\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Content/Paks/base.pak")).unwrap(),
+        "changed-pak\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Config/engine.ini")).unwrap(),
+        "changed-cfg\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Config/moved.lua")).unwrap(),
+        "upper-lua"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Config/copy.ini")).unwrap(),
+        "changed-cfg\n"
+    );
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Config/direct.ini")).unwrap(),
+        "direct-cfg\n"
+    );
+    assert!(upper.join("GameRoot/Stalker2/Config/EmptyDir").is_dir());
+    assert_eq!(
+        fs::read_link(upper.join("GameRoot/Stalker2/Config/link.ini")).unwrap(),
+        root.join("Stalker2/Content/Paks/base-link.pak")
+    );
+
+    // Whiteout keys remain full virtual game-relative paths.
+    assert!(upper
+        .join(".s2mm-whiteout/Stalker2/Binaries/Win64/base-del.dll")
+        .is_file());
+    assert!(!upper
+        .join(".s2mm-whiteout/Stalker2/Content/Paks/~mods/BaseDel.pak")
+        .exists());
+    assert!(upper.join(".s2mm-layout").is_file());
+
+    // No flat legacy layout and the real game folder is untouched.
+    assert!(!upper.join("Stalker2").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("Stalker2/Content/Paks/base.pak")).unwrap(),
+        "base-pak"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Stalker2/Binaries/Win64/base.dll")).unwrap(),
+        "base-dll"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Stalker2/Config/engine.ini")).unwrap(),
+        "base-cfg"
+    );
+    assert!(root.join("Stalker2/Binaries/Win64/base-del.dll").is_file());
+    assert!(!root.join("Stalker2/Config/new.ini").exists());
+}
+
+#[test]
+fn root_layout_upper_mapping_works_in_both_64_and_32_bit_shims() {
+    let dir = temp("root-layout-bitness");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    write(&root.join("Stalker2/Binaries/Win64/del.dll"), "base-del");
+    write(
+        &root.join("Stalker2/Content/Paks/~mods/Base.pak"),
+        "base-pak",
+    );
+
+    let source = r#"#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int write_all(const char *path, const char *data) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t len = strlen(data);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) { close(fd); return -1; }
+        off += (size_t)n;
+    }
+    return close(fd);
+}
+
+static int read_is(const char *path, const char *expected) {
+    char buf[128];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 0) return -1;
+    buf[n] = 0;
+    return strcmp(buf, expected) ? -1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *root = argv[1];
+    char p[4096], q[4096];
+    snprintf(p, sizeof p, "%s/Stalker2/Content/Paks/~mods/Read.pak", root);
+    if (read_is(p, "read-pak") != 0) return 10;
+    snprintf(p, sizeof p, "%s/Stalker2/Binaries/Win64/Read.dll", root);
+    if (read_is(p, "read-dll") != 0) return 11;
+    snprintf(p, sizeof p, "%s/Stalker2/Config/read.ini", root);
+    if (read_is(p, "read-cfg") != 0) return 12;
+
+    snprintf(p, sizeof p, "%s/Stalker2/Content/Paks/~mods/Written.pak", root);
+    if (write_all(p, "written-pak") != 0) return 20;
+    snprintf(p, sizeof p, "%s/Stalker2/Binaries/Win64/Written.dll", root);
+    if (write_all(p, "written-dll") != 0) return 21;
+    snprintf(p, sizeof p, "%s/Stalker2/Config/written.ini", root);
+    if (write_all(p, "written-cfg") != 0) return 22;
+
+    snprintf(p, sizeof p, "%s/Stalker2/Binaries/Win64/del.dll", root);
+    if (unlink(p) != 0) return 30;
+    if (access(p, F_OK) == 0) return 31;
+
+    snprintf(p, sizeof p, "%s/Stalker2/Content/Paks/~mods/Base.pak", root);
+    if (read_is(p, "base-pak") != 0) return 32;
+    snprintf(q, sizeof q, "%s/Stalker2/Content/Paks/~mods/Moved.pak", root);
+    if (rename(p, q) != 0) return 33;
+    if (read_is(q, "base-pak") != 0) return 34;
+    if (access(p, F_OK) == 0) return 35;
+    return 0;
+}
+"#;
+    let compiler = ["cc", "gcc", "clang"]
+        .into_iter()
+        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .expect("C compiler for root layout bitness probe");
+    let source_path = dir.join("root_layout_probe.c");
+    fs::write(&source_path, source).unwrap();
+
+    for (label, arch_flags, shim_bytes) in [
+        (
+            "64",
+            Vec::<&str>::new(),
+            stalker2mm_lib::vfs::shim::shim_bytes(),
+        ),
+        (
+            "32",
+            vec!["-m32"],
+            stalker2mm_lib::vfs::shim::shim32_bytes(),
+        ),
+    ] {
+        let upper = dir.join(format!("upper-{label}"));
+        fs::create_dir_all(&upper).unwrap();
+        write(&upper.join("~mods/Read.pak"), "read-pak");
+        write(&upper.join("Win64/Read.dll"), "read-dll");
+        write(&upper.join("GameRoot/Stalker2/Config/read.ini"), "read-cfg");
+        write(&upper.join(".s2mm-layout"), "v2\n");
+        let shim = dir.join(format!("vfs-{label}.so"));
+        fs::write(&shim, shim_bytes).unwrap();
+        let probe = dir.join(format!("probe-{label}"));
+        let build = Command::new(compiler)
+            .args(&arch_flags)
+            .arg("-o")
+            .arg(&probe)
+            .arg(&source_path)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "compile {label}-bit root layout probe: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&probe)
+            .arg(&root)
+            .env("LD_PRELOAD", &shim)
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .env("S2MM_VFS_UPPER_ROOTS", UPPER_ROOTS)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        assert_eq!(
+            fs::read_to_string(upper.join("~mods/Written.pak")).unwrap(),
+            "written-pak",
+            "{label}-bit ~mods write"
+        );
+        assert_eq!(
+            fs::read_to_string(upper.join("Win64/Written.dll")).unwrap(),
+            "written-dll",
+            "{label}-bit Win64 write"
+        );
+        assert_eq!(
+            fs::read_to_string(upper.join("GameRoot/Stalker2/Config/written.ini")).unwrap(),
+            "written-cfg",
+            "{label}-bit GameRoot write"
+        );
+        assert_eq!(
+            fs::read_to_string(upper.join("~mods/Moved.pak")).unwrap(),
+            "base-pak",
+            "{label}-bit copy-up and rename"
+        );
+        assert!(upper
+            .join(".s2mm-whiteout/Stalker2/Binaries/Win64/del.dll")
+            .is_file());
+        assert!(root.join("Stalker2/Binaries/Win64/del.dll").is_file());
+        assert!(!upper.join("Stalker2").exists(), "{label}-bit flat layout");
+    }
+}
+
+#[test]
+fn migrated_old_overwrite_fixture_is_visible_through_the_vfs_shim() {
+    let dir = temp("migrated-old-overwrite");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+
+    write(&root.join("Stalker2/Config/old-base.ini"), "base-old");
+    write(&root.join("Stalker2/Content/Paks/base.pak"), "base-pak");
+    for (old_rel, content) in [
+        ("Stalker2/Content/Paks/~mods/Old.pak", "old-pak"),
+        (
+            "Stalker2/Binaries/Win64/ue4ss/Mods/Old/Scripts/main.lua",
+            "old-lua",
+        ),
+        ("Stalker2/Config/old.ini", "old-cfg"),
+        (".s2mm-whiteout/Stalker2/Config/old-base.ini", ""),
+    ] {
+        write(&upper.join(old_rel), content);
+    }
+
+    assert_eq!(
+        stalker2mm_lib::roots::migrate_overwrite(&upper).unwrap(),
+        stalker2mm_lib::roots::OverwriteMigration::Migrated { files: 3 }
+    );
+    assert!(upper
+        .join(stalker2mm_lib::roots::OVERWRITE_LAYOUT_MARKER)
+        .is_file());
+    assert_eq!(
+        fs::read_to_string(upper.join("~mods/Old.pak")).unwrap(),
+        "old-pak"
+    );
+    shim(&dir);
+
+    let script = r#"
+set -eu
+R="$1"
+[ "$(cat "$R/Stalker2/Content/Paks/~mods/Old.pak")" = old-pak ]
+[ "$(cat "$R/Stalker2/Binaries/Win64/ue4ss/Mods/Old/Scripts/main.lua")" = old-lua ]
+[ "$(cat "$R/Stalker2/Config/old.ini")" = old-cfg ]
+[ ! -e "$R/Stalker2/Config/old-base.ini" ]
+! ls -A "$R" | grep -q '^GameRoot$'
+! ls -A "$R" | grep -q '^Win64$'
+! ls -A "$R" | grep -q '^~mods$'
+echo new-cfg > "$R/Stalker2/Config/new.ini"
+[ "$(cat "$R/Stalker2/Config/new.ini")" = new-cfg ]
+"#;
+    let output = run_sh(script, &dir, &root, &upper, &layer, &[]);
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/Stalker2/Config/new.ini")).unwrap(),
+        "new-cfg\n"
+    );
+    assert!(upper
+        .join(".s2mm-whiteout/Stalker2/Config/old-base.ini")
+        .is_file());
+    assert!(!upper.join("Stalker2").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("Stalker2/Config/old-base.ini")).unwrap(),
+        "base-old"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Stalker2/Content/Paks/base.pak")).unwrap(),
+        "base-pak"
+    );
+}
+
+#[test]
+fn case_variant_internal_names_are_hidden_from_merged_listing() {
+    let dir = temp("case-internal");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "real");
+    write(&upper.join("GameRoot/dir/visible.txt"), "visible");
+    write(&upper.join("GameRoot/dir/.S2MM-internal"), "secret");
+    shim(&dir);
+
+    let script = r#"
+set -eu
+R="$1"
+U="$2"
+[ "$(ls -A "$R/dir" | LC_ALL=C sort | tr '\n' ' ')" = "real.txt visible.txt " ]
+[ ! -e "$R/dir/.S2MM-internal" ]
+! cat "$R/dir/.S2MM-internal" >/dev/null 2>&1
+! cat "$U/GameRoot/dir/.S2MM-internal" >/dev/null 2>&1
+"#;
+    let output = run_sh(script, &dir, &root, &upper, &layer, &[]);
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(upper.join("GameRoot/dir/.S2MM-internal")).unwrap(),
+        "secret"
+    );
+}
+
+fn assert_malformed_upper_roots_disables_shim(label: &str, roots: &str) {
+    let dir = temp(&format!("bad-roots-{label}"));
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    write(&root.join("dir/real.txt"), "base");
+    write(&upper.join("GameRoot/dir/real.txt"), "upper");
+    shim(&dir);
+    let script = r#"
+set -eu
+R="$1"
+[ "$(cat "$R/dir/real.txt")" = base ]
+"#;
+    let output = run_sh(
+        script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_UPPER_ROOTS", roots)],
+    );
+    assert_success(&output);
+}
+
+#[test]
+fn malformed_or_reserved_upper_roots_env_disables_shim() {
+    let too_long_phys = format!(
+        "Stalker2/Content/Paks/~mods={}|=GameRoot",
+        "a".repeat(200)
+    );
+    let too_long_value = format!("Stalker2/Content/Paks/~mods={}", "a".repeat(18000));
+    let too_many = format!(
+        "{}|=GameRoot",
+        (0..8)
+            .map(|i| format!("Stalker2/A{i}=R{i}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    for (label, roots) in [
+        ("missing-equals", "Stalker2/Content/Paks/~mods"),
+        (
+            "reserved-physical",
+            "Stalker2/Content/Paks/~mods=.s2mm-root|=GameRoot",
+        ),
+        (
+            "reserved-physical-case",
+            "Stalker2/Content/Paks/~mods=.S2MM-root|=GameRoot",
+        ),
+        (
+            "reserved-virtual",
+            "Stalker2/.s2mm-root=~mods|=GameRoot",
+        ),
+        (
+            "nested-physical",
+            "Stalker2/Content/Paks/~mods=a/b|=GameRoot",
+        ),
+        ("duplicate-fallback", "|=GameRoot|=Other"),
+        (
+            "trailing-virtual-slash",
+            "Stalker2/Content/Paks/~mods/=~mods|=GameRoot",
+        ),
+        (
+            "duplicate-physical",
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=~mods|=GameRoot",
+        ),
+        (
+            "duplicate-physical-case",
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=~MODS|=GameRoot",
+        ),
+        (
+            "duplicate-virtual",
+            "Stalker2/Content/Paks/~mods=~mods|stalker2/content/paks/~mods=Win64|=GameRoot",
+        ),
+        (
+            "duplicate-auto-fallback-physical",
+            "Stalker2/Content/Paks/~mods=GameRoot",
+        ),
+        ("too-long-physical", too_long_phys.as_str()),
+        ("too-long-value", too_long_value.as_str()),
+        ("too-many-rules", too_many.as_str()),
+    ] {
+        assert_malformed_upper_roots_disables_shim(label, roots);
+    }
+}
+
+#[test]
+fn readdir_inodes_match_stat_for_root_ancestor_directories() {
+    let dir = temp("root-ancestor-inodes");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    fs::create_dir_all(root.join("Stalker2/Content/Paks/~mods")).unwrap();
+    fs::create_dir_all(root.join("Stalker2/Binaries/Win64")).unwrap();
+    write(&upper.join("~mods/Foo.pak"), "pak");
+    write(&upper.join("Win64/Bar.dll"), "dll");
+    let shim64 = dir.join("s2mm-vfs64.so");
+    let shim32 = dir.join("s2mm-vfs32.so");
+    fs::write(&shim64, stalker2mm_lib::vfs::shim::shim_bytes()).unwrap();
+    fs::write(&shim32, stalker2mm_lib::vfs::shim::shim32_bytes()).unwrap();
+
+    let source = r#"#define _GNU_SOURCE
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static int find_ino(const char *dir, const char *name, ino64_t *ino) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    struct dirent64 *entry;
+    while ((entry = readdir64(d))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!strcmp(entry->d_name, name)) {
+            *ino = entry->d_ino;
+            closedir(d);
+            return 0;
+        }
+    }
+    closedir(d);
+    return -1;
+}
+
+static int check(const char *root, const char *parent, const char *name) {
+    char dir_path[4096], full[4096];
+    if (*parent) {
+        snprintf(dir_path, sizeof dir_path, "%s/%s", root, parent);
+        snprintf(full, sizeof full, "%s/%s/%s", root, parent, name);
+    } else {
+        snprintf(dir_path, sizeof dir_path, "%s", root);
+        snprintf(full, sizeof full, "%s/%s", root, name);
+    }
+    ino64_t dirent_ino = 0;
+    if (find_ino(dir_path, name, &dirent_ino) != 0) {
+        fprintf(stderr, "missing %s in %s\n", name, dir_path);
+        return 1;
+    }
+    struct stat64 st;
+    if (stat64(full, &st) != 0) {
+        perror(full);
+        return 2;
+    }
+    if ((ino64_t)st.st_ino != dirent_ino) {
+        fprintf(stderr, "inode mismatch %s: d_ino=%llu stat=%llu\n", full,
+                (unsigned long long)dirent_ino,
+                (unsigned long long)st.st_ino);
+        return 3;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 10;
+    const char *root = argv[1];
+    int rc;
+    if ((rc = check(root, "", "Stalker2")) != 0) return 11;
+    if ((rc = check(root, "Stalker2", "Content")) != 0) return 12;
+    if ((rc = check(root, "Stalker2/Content", "Paks")) != 0) return 13;
+    if ((rc = check(root, "Stalker2/Content/Paks", "~mods")) != 0) return 14;
+    if ((rc = check(root, "Stalker2", "Binaries")) != 0) return 15;
+    if ((rc = check(root, "Stalker2/Binaries", "Win64")) != 0) return 16;
+    return 0;
+}
+"#;
+
+    for (label, arch_flags, shim_path) in [
+        ("64", Vec::<&str>::new(), &shim64),
+        ("32", vec!["-m32"], &shim32),
+    ] {
+        let probe = compile_c_probe_arch(
+            &dir,
+            &format!("ancestor_ino_probe{label}"),
+            source,
+            &arch_flags,
+        );
+        let output = Command::new(&probe)
+            .arg(&root)
+            .env("LD_PRELOAD", shim_path)
+            .env("S2MM_VFS_ROOT", &root)
+            .env("S2MM_VFS_UPPER", &upper)
+            .env("S2MM_VFS_LAYER", &layer)
+            .env("S2MM_VFS_UPPER_ROOTS", UPPER_ROOTS)
+            .output()
+            .unwrap();
+        assert_success(&output);
+    }
 }

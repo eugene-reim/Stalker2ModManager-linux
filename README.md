@@ -57,18 +57,16 @@ By default S2MM no longer renames pak files or flattens their folders: mods keep
 
 ### Load order and conflicts
 
-Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is active, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another, or preview an auto-sort suggestion before applying it.
+Reorder mods by drag and drop. Mods further down the list take priority. S2MM resolves file conflicts like MO2: when two mods provide the same target path, only the higher-priority file is active, and a mod whose every file loses is marked "fully overwritten". Inspect overlapping files to see which mod overrides another.
 
 Conflict detection reads pak and IoStore indexes. It helps identify overlapping content; it does not establish whether an entire mod collection is compatible.
 
 ![Conflict details and file overrides](docs/media/03-conflicts.png)
 
 <details>
-<summary>Reordering and auto-sort preview</summary>
+<summary>Reordering mods</summary>
 
 ![Reordering mods](docs/media/reorder.gif)
-
-![Auto-sort preview](docs/media/08-autosort.png)
 
 </details>
 
@@ -80,7 +78,7 @@ S2MM keeps a recovery copy of its state and metadata. If library entries need to
 
 ### Overwrite
 
-Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite participates in every Run and wins over mods. Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite; logs, crash dumps and shader cache are captured there. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
+Files written by the game or by tools outside the mod library are collected in the Overwrite layer. Overwrite participates in every Run and wins over mods. Internally, Overwrite and mods created from it store files under shared root folders (`~mods`, `Win64`, `GameRoot`); plan targets and Overwrite CLI paths stay game-relative, while mod config and keybinding labels remain relative to the mod's `files/` directory (root-prefixed for root-layout mods, such as `Win64/UE4SS-settings.ini`). Runtime changes to mod-owned configs (for example `S2AE.cfg`, `SOTZ.ini`, `UE4SS-settings.ini`, `VTableLayout.ini` or `mods.txt`) are written back into the owning mod's library, like MO2; updating or reinstalling the mod resets them. New files and changes to vanilla game files stay in Overwrite; logs, crash dumps and shader cache are captured there. Use **Create mod** or **Sync** to turn Overwrite files into a regular mod.
 
 ### Mod settings and key bindings
 

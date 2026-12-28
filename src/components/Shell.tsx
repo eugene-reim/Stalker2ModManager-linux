@@ -27,7 +27,6 @@ import { useStore, type Page } from "../store";
 import {
   Button,
   Checkbox,
-  confirmDialog,
   IconButton,
   Input,
   Modal,
@@ -37,6 +36,7 @@ import {
   profileName,
   TextButton,
 } from "./ui";
+import { confirmDialog } from "./ConfirmDialog";
 import { Menu, type MenuItem } from "./Menu";
 import { t } from "../i18n";
 

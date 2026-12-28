@@ -3,7 +3,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Info, Pencil, Play, Plus, Trash2, Wrench } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Empty, Field, IconButton, Input, Modal, PageHeader, Panel, confirmDialog } from "../components/ui";
+import { Button, Empty, Field, IconButton, Input, Modal, PageHeader, Panel } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import type { Tool } from "../types";
 import { t } from "../i18n";
 

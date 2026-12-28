@@ -227,6 +227,31 @@ fn find_existing_rel(base: &Path, rel: &str) -> Option<String> {
     (!actual.is_empty()).then(|| actual.join("/"))
 }
 
+fn overwrite_virtual_match(overwrite: &Path, rel: &str, is_dir: bool) -> Option<String> {
+    let storage = if is_dir {
+        crate::roots::virtual_dir_root_path(rel).ok()?
+    } else {
+        crate::roots::overwrite_rel(rel).ok()?
+    };
+    let actual_storage = find_existing_rel(overwrite, &storage)?;
+    let path = overwrite.join(&actual_storage);
+    if is_dir {
+        if !path.is_dir() {
+            return None;
+        }
+    } else if !path.is_file() {
+        return None;
+    }
+    match crate::roots::root_path_to_virtual(&actual_storage) {
+        Ok(virtual_rel) => Some(virtual_rel),
+        Err(_) if !actual_storage.contains('/') => crate::roots::ROOT_TABLE
+            .iter()
+            .find(|(root, _)| root.eq_ignore_ascii_case(&actual_storage))
+            .and_then(|(_, prefix)| (!prefix.is_empty()).then(|| (*prefix).to_string())),
+        Err(_) => None,
+    }
+}
+
 fn matching_prefix(target: &str, rel: &str, allow_equal: bool) -> Option<String> {
     let target_parts: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
     let rel_parts: Vec<&str> = rel.split('/').filter(|part| !part.is_empty()).collect();
@@ -277,8 +302,8 @@ fn resolve_virtual_file(
             }
         }
     }
-    if let Some(actual) = find_existing_rel(overwrite, rel) {
-        if !whiteouted_under(&markers, &actual) && overwrite.join(&actual).is_file() {
+    if let Some(actual) = overwrite_virtual_match(overwrite, rel, false) {
+        if !whiteouted_under(&markers, &actual) {
             return Some(actual);
         }
     }
@@ -319,8 +344,8 @@ fn resolve_virtual_dir(
             }
         }
     }
-    if let Some(actual) = find_existing_rel(overwrite, rel) {
-        if !whiteouted_under(&markers, &actual) && overwrite.join(&actual).is_dir() {
+    if let Some(actual) = overwrite_virtual_match(overwrite, rel, true) {
+        if !whiteouted_under(&markers, &actual) {
             return Some(actual);
         }
     }
@@ -778,6 +803,10 @@ mod tests {
         assert_eq!(env["S2MM_VFS_ROOT"], f.game_root.to_string_lossy());
         assert_eq!(env["S2MM_VFS_UPPER"], f.overwrite.to_string_lossy());
         assert_eq!(
+            env["S2MM_VFS_UPPER_ROOTS"],
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+        );
+        assert_eq!(
             env["S2MM_VFS_LAYER"],
             f.data.join("vfs/layers/merged").to_string_lossy()
         );
@@ -1121,7 +1150,7 @@ mod tests {
         let plan = plan_file(plan_target, &plan_source);
 
         let overlay_target = "Stalker2/Tools/overlay.sh";
-        let overlay_path = f.overwrite.join(overlay_target);
+        let overlay_path = crate::roots::overwrite_path(&f.overwrite, overlay_target).unwrap();
         std::fs::create_dir_all(overlay_path.parent().unwrap()).unwrap();
         std::fs::write(&overlay_path, "#!/bin/sh\nexit 0\n").unwrap();
         mark(overlay_target);
@@ -1214,6 +1243,84 @@ mod tests {
     }
 
     #[test]
+    fn resolve_paths_finds_overwrite_work_dirs_at_root_mappings() {
+        let f = fixture("overwrite-root-workdir");
+        let program_rel = "Stalker2/Tools/run.sh";
+        let program = f.game_root.join(program_rel);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        for (storage, virtual_dir) in [
+            ("~mods", "Stalker2/Content/Paks/~mods"),
+            ("Win64/Tools", "Stalker2/Binaries/Win64/Tools"),
+            ("GameRoot/Stalker2/Tools/Work", "Stalker2/Tools/Work"),
+        ] {
+            std::fs::create_dir_all(f.overwrite.join(storage)).unwrap();
+            let tool = Tool {
+                id: storage.into(),
+                name: storage.into(),
+                path: program_rel.into(),
+                args: String::new(),
+                work_dir: Some(virtual_dir.into()),
+            };
+            let resolved =
+                resolve_paths(&tool, &f.game, &Plan::default(), &f.overwrite, &f.mods_root)
+                    .unwrap();
+            assert_eq!(
+                resolved.work_dir,
+                Some(f.game_root.join(virtual_dir)),
+                "{storage}"
+            );
+        }
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn command_resolves_overwrite_programs_from_all_three_roots() {
+        let f = fixture("overwrite-roots");
+        for (storage, virtual_rel) in [
+            (
+                "~mods/Tools/rootmod.sh",
+                "Stalker2/Content/Paks/~mods/Tools/rootmod.sh",
+            ),
+            (
+                "Win64/Tools/win64.sh",
+                "Stalker2/Binaries/Win64/Tools/win64.sh",
+            ),
+            ("GameRoot/Stalker2/Tools/game.sh", "Stalker2/Tools/game.sh"),
+        ] {
+            let path = f.overwrite.join(storage);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            let launched = command(
+                &Tool {
+                    id: storage.into(),
+                    name: storage.into(),
+                    path: virtual_rel.into(),
+                    args: String::new(),
+                    work_dir: None,
+                },
+                &f.game,
+                &f.settings,
+                &f.data,
+                &f.overwrite,
+                &Plan::default(),
+                &f.mods_root,
+            )
+            .unwrap();
+            let args = launched
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                args,
+                [f.game_root.join(virtual_rel).to_string_lossy().into_owned()],
+                "{storage}"
+            );
+        }
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
     fn command_resolves_virtual_paths_from_plan_overwrite_and_game_folder() {
         let f = fixture("virtual-paths");
         let fake_umu = f.base.join("bin/umu-run");
@@ -1284,7 +1391,7 @@ mod tests {
         );
 
         let overlay_relative = "Stalker2/Tools/Overwrite Tool/run.sh";
-        let overlay_path = f.overwrite.join(overlay_relative);
+        let overlay_path = crate::roots::overwrite_path(&f.overwrite, overlay_relative).unwrap();
         std::fs::create_dir_all(overlay_path.parent().unwrap()).unwrap();
         std::fs::write(&overlay_path, "#!/bin/sh\nexit 0\n").unwrap();
         let overlay_program = f.game_root.join(overlay_relative);
@@ -1547,6 +1654,10 @@ mod tests {
             let env = command_env(&launched);
             assert_eq!(env["S2MM_VFS_ROOT"], f.game_root.to_string_lossy());
             assert_eq!(env["S2MM_VFS_UPPER"], f.overwrite.to_string_lossy());
+            assert_eq!(
+                env["S2MM_VFS_UPPER_ROOTS"],
+                "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+            );
             assert_eq!(
                 env["S2MM_VFS_LAYER"],
                 f.data.join("vfs/layers/merged").to_string_lossy()

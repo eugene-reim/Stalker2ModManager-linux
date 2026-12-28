@@ -14,8 +14,8 @@ import {
   Panel,
   SectionTitle,
   Toggle,
-  confirmDialog,
 } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import type { TweakState } from "../types";
 import { t, tp, type MessageKey } from "../i18n";
 

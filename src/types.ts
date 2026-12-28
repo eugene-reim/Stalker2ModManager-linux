@@ -1,5 +1,4 @@
 export type Platform = "steam" | "gamePass" | "gog" | "epic" | "unknown";
-export type LaunchMethod = "auto" | "proton";
 export type TargetKind = "pak" | "zoneKit" | "ue4ss" | "binary" | "asi" | "gameFile";
 export type GroupKind = "exactlyOne" | "atMostOne" | "atLeastOne" | "any" | "all";
 
@@ -18,7 +17,6 @@ export interface Settings {
   gamePath: string | null;
   platform: Platform;
   configDir: string | null;
-  launchMethod: LaunchMethod;
   launchArgs: string;
   gameProfile: SavedLaunchProfile | null;
   addPSuffix: boolean;
@@ -75,13 +73,6 @@ export interface MangoHudSettings {
   textOutline: boolean;
   fpsLimit: number;
   extra: string;
-}
-
-export interface SortEntry {
-  id: string;
-  from: number;
-  to: number;
-  reason: string;
 }
 
 export interface ToolMod {

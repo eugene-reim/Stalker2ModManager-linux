@@ -292,6 +292,7 @@ fn apply_vfs_env(
     env.insert("S2MM_VFS_ROOT".into(), profile.root.clone());
     env.insert("S2MM_VFS_UPPER".into(), paths.upper.to_string_lossy().into_owned());
     env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
+    env.insert("S2MM_VFS_UPPER_ROOTS".into(), crate::roots::env_mapping());
     env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(prefix, game).join("|"));
     Ok(())
 }
@@ -421,7 +422,7 @@ fn tool_launch_spec_with_client_root(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Db, LaunchMethod};
+    use crate::model::Db;
 
     fn game(platform: Platform) -> GameInfo {
         GameInfo {
@@ -439,13 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn steam_installations_require_a_saved_profile_for_auto_and_proton() {
-        for method in [LaunchMethod::Auto, LaunchMethod::Proton] {
-            let settings = Settings { launch_method: method, ..Settings::default() };
-            let error = target(&game(Platform::Steam), &settings).err()
-                .expect("Steam launch must require a saved profile");
-            assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "{method:?} missing-profile error: {error:#}");
-        }
+    fn steam_installations_require_a_saved_profile() {
+        let error = target(&game(Platform::Steam), &Settings::default()).err()
+            .expect("Steam launch must require a saved profile");
+        assert!(error.to_string().contains("Set up a Proton profile in Launch settings."), "missing-profile error: {error:#}");
         assert!(target(&game(Platform::Gog), &Settings::default()).is_err());
         assert!(target(&game(Platform::Unknown), &Settings::default()).is_err());
     }
@@ -561,6 +559,10 @@ mod tests {
         assert_eq!(vfs.env["S2MM_VFS_ROOT"], profile.root);
         assert_eq!(vfs.env["S2MM_VFS_UPPER"], "/data/overwrite");
         assert_eq!(vfs.env["S2MM_VFS_LAYER"], "/data/merged");
+        assert_eq!(
+            vfs.env["S2MM_VFS_UPPER_ROOTS"],
+            "Stalker2/Content/Paks/~mods=~mods|Stalker2/Binaries/Win64=Win64|=GameRoot"
+        );
         assert!(vfs.env.contains_key("S2MM_VFS_ALIAS"));
         assert!(!vfs.env.contains_key("S2MM_VFS_PASSTHROUGH"));
     }

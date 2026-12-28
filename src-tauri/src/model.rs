@@ -14,18 +14,6 @@ pub enum Platform {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum LaunchMethod {
-    /// S2MM-owned Proton/umu launch. Legacy stored `steam` maps here.
-    #[default]
-    #[serde(alias = "steam")]
-    Auto,
-    // Historical non-Steam selections still require an explicit game profile.
-    #[serde(alias = "direct", alias = "lutris")]
-    Proton,
-}
-
 fn yes() -> bool {
     true
 }
@@ -157,7 +145,6 @@ pub struct Settings {
     pub platform: Platform,
     /// Overrides the auto-detected `%LOCALAPPDATA%\Stalker2\Saved\Config\<Platform>` folder.
     pub config_dir: Option<String>,
-    pub launch_method: LaunchMethod,
     pub launch_args: String,
     /// Saved launch configuration; the game launcher never reads Lutris.
     pub game_profile: Option<GameProfile>,
@@ -199,7 +186,6 @@ impl Default for Settings {
             game_path: None,
             platform: Platform::Unknown,
             config_dir: None,
-            launch_method: LaunchMethod::Auto,
             launch_args: String::new(),
             game_profile: None,
             add_p_suffix: true,
@@ -322,6 +308,10 @@ pub struct ModEntry {
     pub nexus: Option<NexusRef>,
     pub picture_url: Option<String>,
     pub layout: ModLayout,
+    /// Files are stored under `files/<root>/<rel>` and mapped with the shared
+    /// root table instead of the logical-layout classifier.
+    #[serde(default)]
+    pub root_layout: bool,
     /// group id -> selected option ids
     #[serde(default)]
     pub selection: BTreeMap<String, Vec<String>>,
@@ -471,9 +461,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saves_proton_as_a_launch_method() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "proton"})).unwrap();
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "proton");
+    fn legacy_launch_method_setting_loads_safely_and_is_not_saved() {
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            default.get("launchMethod").is_none(),
+            "default settings must not contain launchMethod: {default}"
+        );
+        for value in ["auto", "proton", "steam", "direct", "lutris"] {
+            let legacy: Settings = serde_json::from_value(serde_json::json!({"launchMethod": value}))
+                .unwrap_or_else(|e| panic!("legacy launchMethod={value} must load without error: {e}"));
+            let saved = serde_json::to_value(legacy).unwrap();
+            assert!(
+                saved.get("launchMethod").is_none(),
+                "legacy launchMethod={value} must be dropped when saved: {saved}"
+            );
+            assert_eq!(saved, default, "legacy launchMethod={value} must not change settings");
+        }
     }
 
     #[test]
@@ -516,13 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_steam_launch_method_migrates_to_auto() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({"launchMethod": "steam"})).unwrap();
-        assert_eq!(settings.launch_method, LaunchMethod::Auto);
-        assert_eq!(serde_json::to_value(settings).unwrap()["launchMethod"], "auto");
-    }
-
-    #[test]
     fn default_db_has_only_the_default_profile() {
         let db = Db::default();
         assert_eq!(db.profiles.len(), 1);
@@ -530,6 +526,34 @@ mod tests {
         assert_eq!(db.profiles[0].name, "Default");
         assert!(db.profiles[0].mods.is_empty());
         assert_eq!(db.active_profile, "default");
+    }
+
+    #[test]
+    fn root_layout_flag_defaults_false_and_roundtrips() {
+        let base = serde_json::json!({
+            "id": "m",
+            "name": "M",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        });
+        let legacy: ModEntry = serde_json::from_value(base).unwrap();
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap().get("rootLayout"),
+            Some(&serde_json::json!(false)),
+            "existing logical-layout entries must default rootLayout to false"
+        );
+
+        let rooted: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "r",
+            "name": "R",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "rootLayout": true,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&rooted).unwrap()["rootLayout"], true);
     }
 
     #[test]

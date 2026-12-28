@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { Archive, Eraser, FileArchive, Merge } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Empty, Input, PageHeader, Panel, confirmDialog } from "../components/ui";
+import { Button, Empty, Input, PageHeader, Panel } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { Select } from "../components/Select";
 import { t } from "../i18n";
 

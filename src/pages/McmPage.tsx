@@ -14,9 +14,9 @@ import {
   SectionTitle,
   TextButton,
   Toggle,
-  confirmDialog,
   formatDate,
 } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { Select } from "../components/Select";
 import type { SaveFileInfo, SaveLeaf, SaveView } from "../types";
 import { t, tp } from "../i18n";
