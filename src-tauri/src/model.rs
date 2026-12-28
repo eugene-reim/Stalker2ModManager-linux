@@ -281,7 +281,7 @@ pub struct Conditional {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModLayout {
-    /// Content root relative to the mod's `files` folder ("" = the folder itself).
+    /// Content root relative to the mod folder ("" = the folder itself).
     pub root: String,
     pub fomod: bool,
     pub base: Vec<FileMap>,
@@ -308,8 +308,8 @@ pub struct ModEntry {
     pub nexus: Option<NexusRef>,
     pub picture_url: Option<String>,
     pub layout: ModLayout,
-    /// Files are stored under `files/<root>/<rel>` and mapped with the shared
-    /// root table instead of the logical-layout classifier.
+    /// Files are stored under `<mod folder>/<root>/<rel>` and mapped with the
+    /// shared root table instead of the logical-layout classifier.
     #[serde(default)]
     pub root_layout: bool,
     /// group id -> selected option ids
@@ -343,22 +343,6 @@ pub struct ModEntry {
     pub update: Option<UpdateInfo>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileMod {
-    pub id: String,
-    pub enabled: bool,
-}
-
-/// A profile is an ordered list of mods; later entries win conflicts.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub mods: Vec<ProfileMod>,
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Tool {
@@ -375,7 +359,7 @@ pub struct Db {
     pub version: u32,
     pub settings: Settings,
     pub mods: Vec<ModEntry>,
-    pub profiles: Vec<Profile>,
+    /// Folder name of the active profile under `<data>/profiles/`.
     pub active_profile: String,
     pub tools: Vec<Tool>,
 }
@@ -383,33 +367,16 @@ pub struct Db {
 impl Default for Db {
     fn default() -> Self {
         Db {
-            version: 1,
+            version: 2,
             settings: Settings::default(),
             mods: Vec::new(),
-            profiles: vec![Profile { id: "default".into(), name: "Default".into(), mods: Vec::new() }],
-            active_profile: "default".into(),
+            active_profile: "Default".into(),
             tools: Vec::new(),
         }
     }
 }
 
 impl Db {
-    pub fn profile(&self) -> &Profile {
-        self.profiles
-            .iter()
-            .find(|p| p.id == self.active_profile)
-            .unwrap_or(&self.profiles[0])
-    }
-
-    pub fn profile_mut(&mut self) -> &mut Profile {
-        let idx = self
-            .profiles
-            .iter()
-            .position(|p| p.id == self.active_profile)
-            .unwrap_or(0);
-        &mut self.profiles[idx]
-    }
-
     pub fn find_mod(&self, id: &str) -> Option<&ModEntry> {
         self.mods.iter().find(|m| m.id == id)
     }
@@ -418,34 +385,20 @@ impl Db {
         self.mods.iter_mut().find(|m| m.id == id)
     }
 
-    /// Makes sure every profile references every mod exactly once, at least one
-    /// profile exists and the active profile is valid.
+    /// Cleans up stale update notices and keeps the v2 version marker. Profiles
+    /// live in `profiles/` and are normalized by the persistence layer.
     pub fn normalize(&mut self) {
-        if self.profiles.is_empty() {
-            *self = Db {
-                mods: std::mem::take(&mut self.mods),
-                settings: self.settings.clone(),
-                ..Db::default()
-            };
-        }
-        if !self.profiles.iter().any(|p| p.id == self.active_profile) {
-            self.active_profile = self.profiles[0].id.clone();
-        }
-        let ids: Vec<String> = self.mods.iter().map(|m| m.id.clone()).collect();
-        for p in &mut self.profiles {
-            let mut seen = std::collections::HashSet::new();
-            p.mods.retain(|e| ids.contains(&e.id) && seen.insert(e.id.clone()));
-            for id in &ids {
-                if !p.mods.iter().any(|e| &e.id == id) {
-                    p.mods.push(ProfileMod { id: id.clone(), enabled: false });
-                }
-            }
+        self.version = 2;
+        if self.active_profile.trim().is_empty() {
+            self.active_profile = "Default".into();
         }
         for m in &mut self.mods {
             let stale = m.update.as_ref().is_some_and(|update| {
                 update.available
                     && match (&update.latest_version, &m.version) {
-                        (Some(latest), Some(current)) => !crate::util::version_is_newer(latest, current),
+                        (Some(latest), Some(current)) => {
+                            !crate::util::version_is_newer(latest, current)
+                        }
                         _ => false,
                     }
             });
@@ -519,13 +472,37 @@ mod tests {
     }
 
     #[test]
-    fn default_db_has_only_the_default_profile() {
+    fn default_db_is_v2_with_default_profile_folder() {
         let db = Db::default();
-        assert_eq!(db.profiles.len(), 1);
-        assert_eq!(db.profiles[0].id, "default");
-        assert_eq!(db.profiles[0].name, "Default");
-        assert!(db.profiles[0].mods.is_empty());
-        assert_eq!(db.active_profile, "default");
+        assert_eq!(db.version, 2);
+        assert_eq!(db.active_profile, "Default");
+        assert!(db.mods.is_empty());
+        assert!(db.tools.is_empty());
+        let saved = serde_json::to_value(&db).unwrap();
+        assert!(saved.get("profiles").is_none(), "v2 state must not store profiles: {saved}");
+    }
+
+    #[test]
+    fn normalize_keeps_v2_and_clears_stale_update_notice() {
+        let mut db = Db::default();
+        let mut entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "a", "version": "1.0", "installedAt": 0, "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap();
+        entry.update = Some(UpdateInfo {
+            available: true,
+            latest_version: Some("0.9".into()),
+            latest_file_id: None,
+            checked_at: 0,
+        });
+        db.mods.push(entry);
+        db.version = 1;
+        db.active_profile = String::new();
+        db.normalize();
+        assert_eq!(db.version, 2);
+        assert_eq!(db.active_profile, "Default");
+        assert!(db.mods[0].update.is_none());
     }
 
     #[test]
@@ -569,86 +546,5 @@ mod tests {
             serde_json::to_value(legacy).unwrap(),
             serde_json::to_value(Settings::default()).unwrap()
         );
-    }
-
-    #[test]
-    fn normalize_keeps_vanilla_as_an_ordinary_profile() {
-        let mut db: Db = serde_json::from_str(
-            r#"{"profiles":[{"id":"vanilla","name":"Vanilla","mods":[{"id":"a","enabled":true}]},{"id":"default","name":"Custom","mods":[{"id":"a","enabled":true}]}],"activeProfile":"default","mods":[]}"#,
-        )
-        .unwrap();
-        db.mods.push(serde_json::from_value(serde_json::json!({
-            "id":"a","name":"A","version":null,"author":null,"summary":null,"installedAt":0,"updatedAt":0,
-            "archiveName":null,"nexus":null,"pictureUrl":null,"layout":{"root":"","fomod":false,"base":[],"groups":[]}
-        })).unwrap());
-        db.normalize();
-        assert_eq!(
-            db.profiles.len(),
-            2,
-            "normalize must not insert a built-in profile"
-        );
-        assert_eq!(db.profiles[0].id, "vanilla");
-        assert_eq!(
-            db.profiles[0].name, "Vanilla",
-            "an old vanilla profile keeps its name"
-        );
-        assert!(
-            db.profiles[0].mods[0].enabled,
-            "existing profile choices are preserved"
-        );
-        assert_eq!(
-            db.profiles[1].name, "Custom",
-            "existing profile names are not rewritten"
-        );
-        assert_eq!(db.active_profile, "default");
-    }
-
-    #[test]
-    fn normalize_does_not_insert_vanilla_and_repairs_active_profile() {
-        let mut db: Db = serde_json::from_str(
-            r#"{"profiles":[{"id":"default","name":"Default","mods":[]}],"activeProfile":"missing","mods":[]}"#,
-        )
-        .unwrap();
-        db.normalize();
-        assert_eq!(db.profiles.len(), 1);
-        assert_eq!(db.profiles[0].id, "default");
-        assert_eq!(db.profiles[0].name, "Default");
-        assert_eq!(db.active_profile, "default");
-    }
-
-    #[test]
-    fn normalize_fills_and_dedupes_profile_mods_and_creates_default_when_empty() {
-        let mut db: Db = serde_json::from_str(
-            r#"{"profiles":[{"id":"default","name":"Default","mods":[{"id":"a","enabled":true},{"id":"a","enabled":false},{"id":"gone","enabled":true}]}],"activeProfile":"default","mods":[]}"#,
-        )
-        .unwrap();
-        for id in ["a", "b"] {
-            db.mods.push(serde_json::from_value(serde_json::json!({
-                "id":id,"name":id,"version":null,"author":null,"summary":null,"installedAt":0,"updatedAt":0,
-                "archiveName":null,"nexus":null,"pictureUrl":null,"layout":{"root":"","fomod":false,"base":[],"groups":[]}
-            })).unwrap());
-        }
-        db.normalize();
-        assert_eq!(db.profiles.len(), 1);
-        let mods = &db.profiles[0].mods;
-        assert_eq!(mods.len(), 2);
-        assert_eq!(mods.iter().filter(|m| m.id == "a").count(), 1);
-        assert!(mods.iter().any(|m| m.id == "a" && m.enabled));
-        assert!(mods.iter().any(|m| m.id == "b" && !m.enabled));
-        assert!(mods.iter().all(|m| m.id != "gone"));
-
-        let mut empty: Db =
-            serde_json::from_str(r#"{"profiles":[],"activeProfile":"default","mods":[]}"#).unwrap();
-        empty.mods.push(serde_json::from_value(serde_json::json!({
-            "id":"a","name":"A","version":null,"author":null,"summary":null,"installedAt":0,"updatedAt":0,
-            "archiveName":null,"nexus":null,"pictureUrl":null,"layout":{"root":"","fomod":false,"base":[],"groups":[]}
-        })).unwrap());
-        empty.normalize();
-        assert_eq!(empty.profiles.len(), 1);
-        assert_eq!(empty.profiles[0].id, "default");
-        assert_eq!(empty.profiles[0].name, "Default");
-        assert_eq!(empty.active_profile, "default");
-        assert_eq!(empty.profiles[0].mods.len(), 1);
-        assert!(!empty.profiles[0].mods[0].enabled);
     }
 }

@@ -47,6 +47,13 @@ pub struct Analysis {
 fn is_junk(name: &str) -> bool {
     JUNK.contains(&name.to_lowercase().as_str())
 }
+fn is_s2mm_temp(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with(".s2mm-")
+}
+fn is_reserved_content_path(mod_root: &Path, path: &Path) -> bool {
+    let rel = rel_path(mod_root, path);
+    rel.eq_ignore_ascii_case("meta.ini") || rel.split('/').any(|part| is_s2mm_temp(part))
+}
 
 fn is_ue4ss_mod(dir: &Path) -> bool {
     resolve_ci(dir, "Scripts/main.lua").map(|p| p.is_file()).unwrap_or(false)
@@ -78,7 +85,7 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf, bool)> {
         .map(|rd| {
             rd.flatten()
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path(), e.path().is_dir()))
-                .filter(|(n, _, _)| !is_junk(n))
+                .filter(|(n, _, _)| !is_junk(n) && !is_s2mm_temp(n))
                 .collect()
         })
         .unwrap_or_default();
@@ -137,7 +144,10 @@ pub fn analyze(files: &Path) -> Analysis {
     // Unwrap single wrapper folders ("ModName/ModName v1.2/...").
     let mut root = files.to_path_buf();
     loop {
-        let list = entries(&root);
+        let list: Vec<_> = entries(&root)
+            .into_iter()
+            .filter(|(n, _, _)| !(root == files && n.eq_ignore_ascii_case("meta.ini")))
+            .collect();
         let non_doc: Vec<_> = list
             .iter()
             .filter(|(n, _, dir)| *dir || !DOC_EXTS.contains(&ext_lower(n).as_str()))
@@ -153,6 +163,9 @@ pub fn analyze(files: &Path) -> Analysis {
     let mut base = Vec::new();
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     for (name, path, is_dir) in entries(&root) {
+        if root == files && name.eq_ignore_ascii_case("meta.ini") {
+            continue;
+        }
         let lower = name.to_lowercase();
         if !is_dir {
             if is_payload_file(&name) {
@@ -272,6 +285,9 @@ pub fn resolve_selected(files_dir: &Path, entry: &ModEntry) -> Vec<ResolvedFile>
     for m in maps {
         let Some(p) = resolve_ci(&root, &m.src) else { continue };
         if p.is_file() {
+            if is_reserved_content_path(files_dir, &p) {
+                continue;
+            }
             let dest = if m.dest.is_empty() {
                 p.file_name().unwrap().to_string_lossy().into_owned()
             } else {
@@ -283,9 +299,12 @@ pub fn resolve_selected(files_dir: &Path, entry: &ModEntry) -> Vec<ResolvedFile>
                 if !e.file_type().is_file() {
                     continue;
                 }
+                if is_reserved_content_path(files_dir, e.path()) {
+                    continue;
+                }
                 let rel = rel_path(&p, e.path());
                 let lower = rel.to_lowercase();
-                if lower.split('/').any(|s| s == "fomod" || is_junk(s)) {
+                if lower.split('/').any(|s| s == "fomod" || is_junk(s) || is_s2mm_temp(s)) {
                     continue;
                 }
                 push(e.path().to_path_buf(), join_logical(&m.dest, &rel));

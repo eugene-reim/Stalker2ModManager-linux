@@ -5,6 +5,7 @@
 //! folder stays untouched.
 
 use crate::plan::{Plan, OVERWRITE_MOD_ID};
+use crate::profiles::{ProfileData, ProfileEntry};
 use crate::util::slugify;
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -43,7 +44,7 @@ pub fn work_root(data: &Path) -> PathBuf {
 }
 
 /// Groups the resolved plan by mod, following the profile's load order.
-pub fn specs_from_plan(plan: &Plan, db: &crate::model::Db) -> Vec<LayerSpec> {
+pub fn specs_from_plan(plan: &Plan, profile: &ProfileData) -> Vec<LayerSpec> {
     let mut files: HashMap<&str, Vec<LayerFile>> = HashMap::new();
     for file in &plan.files {
         if file.mod_id == OVERWRITE_MOD_ID {
@@ -58,22 +59,25 @@ pub fn specs_from_plan(plan: &Plan, db: &crate::model::Db) -> Vec<LayerSpec> {
             });
     }
     let mut specs = Vec::new();
-    for pm in &db.profile().mods {
-        if !pm.enabled {
+    for entry in &profile.entries {
+        let ProfileEntry::Mod { id, enabled } = entry else {
+            continue;
+        };
+        if !enabled {
             continue;
         }
-        let mod_files = files.remove(pm.id.as_str()).unwrap_or_default();
+        let mod_files = files.remove(id.as_str()).unwrap_or_default();
         let dirs: Vec<String> = plan
             .dirs
             .iter()
-            .filter(|d| d.mod_id == pm.id)
+            .filter(|d| &d.mod_id == id)
             .map(|d| d.target.clone())
             .collect();
         if mod_files.is_empty() && dirs.is_empty() {
             continue;
         }
         specs.push(LayerSpec {
-            mod_id: pm.id.clone(),
+            mod_id: id.clone(),
             files: mod_files,
             dirs,
         });

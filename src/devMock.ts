@@ -319,10 +319,10 @@ const state = (): AppState => {
     detected: waiting ? [{ path: mockSteamPath, platform: "steam" }] : [],
     mods,
     profiles: [
-      { id: "default", name: "Default" },
-      { id: "p2", name: "Hardcore run" },
+      { id: "Default", name: "Default" },
+      { id: "Hardcore run", name: "Hardcore run" },
     ],
-    activeProfile: "default",
+    activeProfile: "Default",
     unmanaged: [],
     overwrite: [],
     dllConflicts: [],

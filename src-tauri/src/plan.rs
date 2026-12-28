@@ -3,6 +3,8 @@
 
 use crate::game::GameInfo;
 use crate::layout::{resolve, resolve_selected, Classifier, ResolvedFile, TargetKind};
+use crate::library;
+use crate::profiles::{ProfileData, ProfileEntry};
 use crate::model::{Db, ModEntry};
 use crate::pak;
 use crate::util::{file_meta, slugify};
@@ -58,10 +60,6 @@ pub struct Plan {
     pub overrides: Vec<(String, String, String)>,
     pub per_mod: HashMap<String, ModPlanInfo>,
     pub fingerprint: String,
-}
-
-pub fn mod_files_dir(mods_root: &Path, id: &str) -> PathBuf {
-    mods_root.join(id).join("files")
 }
 
 /// Injection DLL names that proxy/loader DLLs commonly use next to the game
@@ -263,6 +261,13 @@ fn resolve_root_layout_files(
         if root_rel.is_empty() {
             continue;
         }
+        if root_rel.eq_ignore_ascii_case("meta.ini")
+            || root_rel
+                .split('/')
+                .any(|part| part.to_ascii_lowercase().starts_with(".s2mm-"))
+        {
+            continue;
+        }
         let (logical, mapped) = match crate::roots::root_path_to_virtual(&root_rel) {
             Ok(logical) => (logical, true),
             Err(_) => (root_rel, false),
@@ -336,7 +341,7 @@ pub fn plan_mod_full(
     let mut out = Vec::new();
     let mut out_dirs = Vec::new();
     let Some(entry) = db.find_mod(mod_id) else { return (out, out_dirs, info) };
-    let files_dir = mod_files_dir(mods_root, mod_id);
+    let files_dir = library::mod_content_dir(mods_root, mod_id);
     let root_resolved = entry.root_layout.then(|| resolve_root_layout_files(&files_dir, entry, include_excluded));
     let files: Vec<ResolvedFile> = match &root_resolved {
         Some(root_files) => root_files
@@ -448,8 +453,8 @@ pub fn find_asi_loader(game: &GameInfo, plan: &Plan) -> Option<String> {
 /// Plan without the Overwrite layer. Used by tests and callers that do not have
 /// a writable Overwrite context.
 #[allow(dead_code)]
-pub fn build(db: &Db, game: &GameInfo, mods_root: &Path) -> Plan {
-    build_with_overwrite(db, game, mods_root, None)
+pub fn build(db: &Db, profile: &ProfileData, game: &GameInfo, mods_root: &Path) -> Plan {
+    build_with_overwrite(db, profile, game, mods_root, None)
 }
 
 fn overwrite_kind(target: &str) -> TargetKind {
@@ -478,14 +483,25 @@ fn overwrite_ignored(path: &Path) -> bool {
 
 /// Builds a plan from the profile and appends the Overwrite layer as the
 /// highest-priority pseudo mod. `overwrite` is the absolute `<data>/overwrite`.
-pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrite: Option<&Path>) -> Plan {
+pub fn build_with_overwrite(
+    db: &Db,
+    profile: &ProfileData,
+    game: &GameInfo,
+    mods_root: &Path,
+    overwrite: Option<&Path>,
+) -> Plan {
     let mut plan = Plan::default();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut dir_index: BTreeSet<String> = BTreeSet::new();
-    for (i, pm) in db.profile().mods.iter().enumerate() {
-        let (files, dirs, info) = plan_mod_full(db, game, mods_root, &pm.id, i + 1, false);
-        plan.per_mod.insert(pm.id.clone(), info);
-        if !pm.enabled {
+    let mut prio = 0usize;
+    for entry in &profile.entries {
+        let ProfileEntry::Mod { id, enabled } = entry else {
+            continue;
+        };
+        prio += 1;
+        let (files, dirs, info) = plan_mod_full(db, game, mods_root, id, prio, false);
+        plan.per_mod.insert(id.clone(), info);
+        if !enabled {
             continue;
         }
         for f in files {
@@ -573,9 +589,12 @@ pub fn build_with_overwrite(db: &Db, game: &GameInfo, mods_root: &Path, overwrit
     // MO2-style "obsolete": an enabled mod whose every deployable file loses to a
     // higher-priority mod. Asset conflicts inside different paks are reported
     // separately and do not make a mod obsolete.
-    for pm in &db.profile().mods {
-        if let Some(info) = plan.per_mod.get_mut(&pm.id) {
-            info.fully_overwritten = pm.enabled && info.files > 0 && info.covered >= info.files;
+    for entry in &profile.entries {
+        let ProfileEntry::Mod { id, enabled } = entry else {
+            continue;
+        };
+        if let Some(info) = plan.per_mod.get_mut(id) {
+            info.fully_overwritten = *enabled && info.files > 0 && info.covered >= info.files;
         }
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -704,7 +723,7 @@ pub fn conflicts(plan: &Plan, cache: &mut PakCache) -> ConflictReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Platform, ProfileMod};
+    use crate::model::Platform;
 
     fn game() -> GameInfo {
         GameInfo {
@@ -753,7 +772,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("s2mm-overwrite-plan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mods = root.join("mods");
-        let files = mods.join("m").join("files");
+        let files = mods.join("m");
         std::fs::create_dir_all(&files).unwrap();
         std::fs::write(files.join("a.pak"), b"mod").unwrap();
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
@@ -763,7 +782,10 @@ mod tests {
         .unwrap();
         let mut db = Db::default();
         db.mods.push(entry);
-        db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
+        let profile = ProfileData {
+            entries: vec![ProfileEntry::Mod { id: "m".into(), enabled: true }],
+            ..Default::default()
+        };
 
         let overwrite = root.join("overwrite");
         let overwrite_file = overwrite.join("~mods/a.pak");
@@ -772,8 +794,8 @@ mod tests {
         let game = GameInfo { path: root.join("game").to_string_lossy().into_owned(), ..game() };
         std::fs::create_dir_all(game.abs("Stalker2/Content/Paks")).unwrap();
 
-        let plain = build(&db, &game, &mods);
-        let plan = build_with_overwrite(&db, &game, &mods, Some(&overwrite));
+        let plain = build(&db, &profile, &game, &mods);
+        let plan = build_with_overwrite(&db, &profile, &game, &mods, Some(&overwrite));
         assert_ne!(plain.fingerprint, plan.fingerprint);
         let winner = plan.files.iter().find(|f| f.target == "Stalker2/Content/Paks/~mods/a.pak").unwrap();
         assert_eq!(winner.mod_id, OVERWRITE_MOD_ID);
@@ -812,7 +834,7 @@ mod tests {
         }
         let game = game();
         let plan =
-            build_with_overwrite(&Db::default(), &game, &root.join("mods"), Some(&overwrite));
+            build_with_overwrite(&Db::default(), &ProfileData::default(), &game, &root.join("mods"), Some(&overwrite));
         let targets: BTreeMap<&str, &PlannedFile> =
             plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
         assert_eq!(
@@ -871,7 +893,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes).unwrap();
         }
-        let plan = build_with_overwrite(&Db::default(), &game(), &root.join("mods"), Some(&overwrite));
+        let plan = build_with_overwrite(&Db::default(), &ProfileData::default(), &game(), &root.join("mods"), Some(&overwrite));
         let targets: BTreeMap<&str, &PlannedFile> =
             plan.files.iter().map(|f| (f.target.as_str(), f)).collect();
         assert_eq!(
@@ -912,7 +934,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let mods = root.join("mods");
-        let files = mods.join("m").join("files");
+        let files = mods.join("m");
         for rel in [
             "~mods/Wrapper/Mod_P.pak",
             "Win64/dwmapi.dll",
@@ -939,10 +961,6 @@ mod tests {
         .unwrap();
         let mut db = Db::default();
         db.mods.push(entry);
-        db.profile_mut().mods.push(ProfileMod {
-            id: "m".into(),
-            enabled: true,
-        });
 
         let (planned, info) = plan_mod(&db, &game(), &mods, "m", 1);
         let by_target: BTreeMap<&str, &PlannedFile> =
@@ -1103,7 +1121,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("s2mm-forced-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mods = root.join("mods");
-        let files = mods.join("m").join("files");
+        let files = mods.join("m");
         std::fs::create_dir_all(files.join("Organized Stalker Data")).unwrap();
         std::fs::write(files.join("Organized Stalker Data/README.txt"), b"readme").unwrap();
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
@@ -1128,7 +1146,6 @@ mod tests {
         .unwrap();
         let mut db = Db::default();
         db.mods.push(entry);
-        db.profile_mut().mods.push(ProfileMod { id: "m".into(), enabled: true });
 
         let (files, info) = plan_mod(&db, &game(), &mods, "m", 1);
         assert_eq!(files.len(), 1);
@@ -1167,4 +1184,102 @@ mod tests {
         assert_eq!(info.unmapped, vec!["Organized Stalker Data/README.txt".to_string()]);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn root_meta_ini_never_enters_plan_but_nested_meta_ini_does() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-root-meta-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mods = root.join("mods");
+        let mod_dir = mods.join("m");
+        std::fs::create_dir_all(mod_dir.join("Sub")).unwrap();
+        std::fs::write(mod_dir.join("meta.ini"), "[General]\r\nnotes=x\r\n").unwrap();
+        std::fs::write(mod_dir.join("Sub/meta.ini"), "nested=1\r\n").unwrap();
+        std::fs::write(mod_dir.join("Loose.txt"), "text").unwrap();
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "name": "m",
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": {
+                "root": "",
+                "fomod": false,
+                "base": [{ "src": "", "dest": "", "priority": 0 }],
+                "groups": []
+            }
+        }))
+        .unwrap();
+        let mut db = Db::default();
+        db.mods.push(entry);
+        let (planned, info) = plan_mod_with(&db, &game(), &mods, "m", 1, true);
+        assert!(
+            !planned.iter().any(|f| f.logical.eq_ignore_ascii_case("meta.ini")),
+            "{:?}",
+            planned.iter().map(|f| &f.logical).collect::<Vec<_>>()
+        );
+        assert!(
+            info.unmapped.iter().any(|u| u == "Sub/meta.ini"),
+            "nested meta.ini must remain ordinary content: {:?}",
+            info.unmapped
+        );
+        assert!(!info.unmapped.iter().any(|u| u.eq_ignore_ascii_case("meta.ini")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separators_are_skipped_and_priority_is_dense_over_mods_only() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-plan-separator-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mods = root.join("mods");
+        for id in ["a", "b", "c", "d"] {
+            let dir = mods.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = format!("{}_P.pak", id.to_uppercase());
+            std::fs::write(dir.join(&file), b"pak").unwrap();
+        }
+        let mut db = Db::default();
+        db.settings.preserve_structure = false;
+        db.settings.add_p_suffix = false;
+        for id in ["a", "b", "c", "d"] {
+            let entry: ModEntry = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": id,
+                "installedAt": 0,
+                "updatedAt": 0,
+                "layout": {
+                    "root": "",
+                    "fomod": false,
+                    "base": [{ "src": format!("{}_P.pak", id.to_uppercase()), "dest": format!("{}_P.pak", id.to_uppercase()), "priority": 0 }],
+                    "groups": []
+                }
+            }))
+            .unwrap();
+            db.mods.push(entry);
+        }
+        let profile = ProfileData {
+            entries: vec![
+                ProfileEntry::Mod { id: "a".into(), enabled: true },
+                ProfileEntry::Separator { id: "Group_separator".into() },
+                ProfileEntry::Mod { id: "b".into(), enabled: true },
+                ProfileEntry::Mod { id: "c".into(), enabled: false },
+                ProfileEntry::Mod { id: "d".into(), enabled: true },
+            ],
+            ..Default::default()
+        };
+        let plan = build(&db, &profile, &game(), &mods);
+        assert!(!plan.per_mod.contains_key("Group_separator"));
+        let targets: BTreeMap<&str, &str> = plan
+            .files
+            .iter()
+            .map(|f| (f.mod_id.as_str(), f.target.as_str()))
+            .collect();
+        assert!(targets["a"].contains("001_a_A_P.pak"), "{}", targets["a"]);
+        assert!(targets["b"].contains("002_b_B_P.pak"), "{}", targets["b"]);
+        assert!(targets["d"].contains("004_d_D_P.pak"), "{}", targets["d"]);
+        assert!(!targets.contains_key("c"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }

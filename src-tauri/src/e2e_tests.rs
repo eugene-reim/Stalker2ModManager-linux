@@ -3,7 +3,8 @@
 
 use crate::game;
 use crate::install::{stage, InstallMeta};
-use crate::model::{Db, GroupKind, Platform, ProfileMod, Settings};
+use crate::model::{Db, GroupKind, Platform, Settings};
+use crate::profiles::{ProfileData, ProfileEntry};
 use crate::plan::{self, PakCache};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -128,9 +129,10 @@ fn full_cycle() {
     ]);
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
+    let mut profile = ProfileData::default();
     for p in [&a, &b, &c, &d] {
         let e = stage(&mods_root, p, InstallMeta::default(), None).unwrap();
-        db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
+        profile.entries.push(ProfileEntry::Mod { id: e.id.clone(), enabled: true });
         db.mods.push(e);
     }
     let (ma, mb, mc) = (db.mods[0].clone(), db.mods[1].clone(), db.mods[2].clone());
@@ -149,7 +151,7 @@ fn full_cycle() {
 
     let g = game::inspect(&game_root, &db.settings);
     assert!(g.valid);
-    let p = plan::build(&db, &g, &mods_root);
+    let p = plan::build(&db, &profile, &g, &mods_root);
     let targets: Vec<&str> = p.files.iter().map(|f| f.target.as_str()).collect();
     assert!(targets.contains(&"Stalker2/Content/Paks/~mods/BetterStamina_P.pak"), "{targets:?}");
     assert!(targets.contains(&"Stalker2/Content/Paks/~mods/Weight Mod/WeightMod.pak"), "{targets:?}");
@@ -163,14 +165,14 @@ fn full_cycle() {
     // A user-chosen injection name moves only root DLLs; unknown names are ignored.
     let d_id = db.mods[3].id.clone();
     db.find_mod_mut(&d_id).unwrap().dll_targets.insert("dwmapi.dll".into(), "version.dll".into());
-    let renamed = plan::build(&db, &g, &mods_root);
+    let renamed = plan::build(&db, &profile, &g, &mods_root);
     assert!(renamed.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/version.dll"), "{:?}", renamed.files.iter().map(|f| &f.target).collect::<Vec<_>>());
     assert!(!renamed.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
     let desired = crate::desired_dll_overrides(&g, &renamed);
     assert_eq!(desired.get("version").map(String::as_str), Some("n,b"));
     assert!(!desired.contains_key("dwmapi"));
     db.find_mod_mut(&d_id).unwrap().dll_targets.insert("dwmapi.dll".into(), "../evil.dll".into());
-    let ignored = plan::build(&db, &g, &mods_root);
+    let ignored = plan::build(&db, &profile, &g, &mods_root);
     assert!(ignored.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
     db.find_mod_mut(&d_id).unwrap().dll_targets.clear();
 
@@ -185,8 +187,10 @@ fn full_cycle() {
     let gid = mc.layout.groups[0].id.clone();
     let min = mc.layout.groups[0].options[0].id.clone();
     db.find_mod_mut(&mc.id).unwrap().selection.insert(gid, vec![min]);
-    db.profile_mut().mods[3].enabled = false;
-    let p2 = plan::build(&db, &g, &mods_root);
+    if let ProfileEntry::Mod { enabled, .. } = &mut profile.entries[3] {
+        *enabled = false;
+    }
+    let p2 = plan::build(&db, &profile, &g, &mods_root);
     assert!(p2.files.iter().any(|f| f.target.contains("Extra_P")));
     assert!(!p2.files.iter().any(|f| f.target == "Stalker2/Binaries/Win64/dwmapi.dll"));
     assert!(!p2.files.iter().any(|f| f.target.contains("LuaTweaks")));
@@ -211,13 +215,21 @@ fn dump_real_plan() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let Some(game_path) = db.settings.game_path.clone() else { return };
     let g = game::inspect(Path::new(&game_path), &db.settings);
-    let p = plan::build(&db, &g, &data.join("mods"));
+    let known: std::collections::BTreeSet<String> = db.mods.iter().map(|m| m.id.clone()).collect();
+    let profile = crate::profiles::load_profile(
+        &crate::profiles::profiles_root(&data),
+        &db.active_profile,
+        &known,
+    )
+    .unwrap_or_default();
+    let p = plan::build(&db, &profile, &g, &data.join("mods"));
     for f in &p.files {
         println!("TARGET {} <- {}", f.target, f.mod_id);
     }
-    for pm in &db.profile().mods {
-        let name = db.find_mod(&pm.id).map(|e| e.name.clone()).unwrap_or_default();
-        if let Some(info) = p.per_mod.get(&pm.id) {
+    for entry in &profile.entries {
+        let ProfileEntry::Mod { id, .. } = entry else { continue };
+        let name = db.find_mod(id).map(|e| e.name.clone()).unwrap_or_default();
+        if let Some(info) = p.per_mod.get(id) {
             println!("MOD {name}: files={} covered={} obsolete={}", info.files, info.covered, info.fully_overwritten);
         }
     }
@@ -248,6 +260,7 @@ fn core_for(data: &Path, game_root: &Path) -> crate::Core {
     let mut core = crate::Core {
         paths: std::sync::Arc::new(crate::Paths::new(data.to_path_buf())),
         db: Db::default(),
+        profile: ProfileData::default(),
         cache: PakCache::default(),
         nexus_user: None,
         recovery_warnings: Vec::new(),
@@ -294,14 +307,11 @@ fn overwrite_create_mod_preserves_root_layout_files() {
     assert_eq!(entry.name, "From Overwrite");
     assert!(entry.root_layout);
     assert!(entry.layout.base.is_empty());
-    assert!(core
-        .db
-        .profile()
-        .mods
-        .iter()
-        .any(|m| m.id == id && m.enabled));
+    assert!(core.profile.entries.iter().any(|entry| {
+        matches!(entry, ProfileEntry::Mod { id: enabled_id, enabled: true } if enabled_id == &id)
+    }));
 
-    let files = data.join("mods").join(&id).join("files");
+    let files = data.join("mods").join(&id);
     for (rel, bytes) in [
         ("~mods/Wrapper Folder/Weird Name_P.pak", b"pak".as_slice()),
         (
@@ -323,8 +333,12 @@ fn overwrite_create_mod_preserves_root_layout_files() {
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "content of {rel}");
     }
     assert!(
+        !files.join("files").exists(),
+        "MO2 content root must not use a files/ container"
+    );
+    assert!(
         !files.join("Stalker2").exists(),
-        "old logical layout must not be stored under files/Stalker2"
+        "root-mapped files must not be stored as Stalker2/..."
     );
     assert!(
         core.overwrite_files().is_empty(),
@@ -342,7 +356,7 @@ fn overwrite_create_mod_preserves_root_layout_files() {
     );
 
     let g = game::inspect(&game_root, &core.db.settings);
-    let plan = plan::build_with_overwrite(&core.db, &g, &data.join("mods"), Some(&overwrite));
+    let plan = plan::build_with_overwrite(&core.db, &core.profile, &g, &data.join("mods"), Some(&overwrite));
     let targets: std::collections::BTreeSet<&str> =
         plan.files.iter().map(|f| f.target.as_str()).collect();
     for expected in [
@@ -407,12 +421,12 @@ fn collect_keybinds_scans_root_layout_mod_files() {
     std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
     std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
     let data = tmp.join("data");
-    let files = data.join("mods/rooted/files/GameRoot/Stalker2/Keybinds");
+    let files = data.join("mods/rooted/GameRoot/Stalker2/Keybinds");
     std::fs::create_dir_all(&files).unwrap();
     std::fs::write(files.join("config.ini"), "ToggleKey=F5\n").unwrap();
     let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
         "id": "rooted",
-        "name": "Rooted",
+        "name": "rooted",
         "installedAt": 0,
         "updatedAt": 0,
         "rootLayout": true,
@@ -421,10 +435,9 @@ fn collect_keybinds_scans_root_layout_mod_files() {
     .unwrap();
     let mut core = core_for(&data, &game_root);
     core.db.mods.push(entry);
-    core.db
-        .profile_mut()
-        .mods
-        .push(ProfileMod { id: "rooted".into(), enabled: true });
+    core.profile
+        .entries
+        .push(ProfileEntry::Mod { id: "rooted".into(), enabled: true });
 
     let bindings = crate::collect_keybinds(&core).unwrap();
     let found: Vec<_> = bindings
@@ -453,7 +466,7 @@ fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
     std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
     let data = tmp.join("data");
     let mods = data.join("mods");
-    let files = mods.join("rooted/files");
+    let files = mods.join("rooted");
     for (rel, bytes) in [
         ("~mods/Foo.pak", b"old".as_slice()),
         ("Win64/ue4ss/Mods/Lua/Scripts/main.lua", b"oldlua"),
@@ -465,7 +478,7 @@ fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
     }
     let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
         "id": "rooted",
-        "name": "Rooted",
+        "name": "rooted",
         "installedAt": 0,
         "updatedAt": 0,
         "rootLayout": true,
@@ -474,7 +487,7 @@ fn overwrite_sync_into_root_layout_mod_uses_root_mapping() {
     .unwrap();
     let mut core = core_for(&data, &game_root);
     core.db.mods.push(entry);
-    core.db.profile_mut().mods.push(ProfileMod {
+    core.profile.entries.push(ProfileEntry::Mod {
         id: "rooted".into(),
         enabled: true,
     });
@@ -546,12 +559,12 @@ fn overwrite_sync_into_logical_layout_mod_keeps_classifier_path() {
     std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
     std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
     let data = tmp.join("data");
-    let files = data.join("mods/logical/files");
+    let files = data.join("mods/logical");
     std::fs::create_dir_all(&files).unwrap();
     std::fs::write(files.join("a.pak"), b"old").unwrap();
     let entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
         "id": "logical",
-        "name": "Logical",
+        "name": "logical",
         "installedAt": 0,
         "updatedAt": 0,
         "layout": {
@@ -564,7 +577,7 @@ fn overwrite_sync_into_logical_layout_mod_keeps_classifier_path() {
     .unwrap();
     let mut core = core_for(&data, &game_root);
     core.db.mods.push(entry);
-    core.db.profile_mut().mods.push(ProfileMod {
+    core.profile.entries.push(ProfileEntry::Mod {
         id: "logical".into(),
         enabled: true,
     });
@@ -724,12 +737,13 @@ fn generated_patch_uses_base_target() {
     let eb = stage(&mods_root, &b, InstallMeta::default(), None).unwrap();
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
+    let mut profile = ProfileData::default();
     for e in [ea.clone(), eb.clone()] {
-        db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
+        profile.entries.push(ProfileEntry::Mod { id: e.id.clone(), enabled: true });
         db.mods.push(e);
     }
     let g = game::inspect(&game_root, &db.settings);
-    let before = plan::build(&db, &g, &mods_root);
+    let before = plan::build(&db, &profile, &g, &mods_root);
     assert_eq!(before.files.len(), 2, "different folders must not collide yet");
     let base_target = before.files.iter().find(|f| f.mod_id == ea.id).unwrap().target.clone();
 
@@ -738,7 +752,7 @@ fn generated_patch_uses_base_target() {
         generated.generated_from = Some(ea.id.clone());
         generated.fixed_targets.insert("Same_P.pak".into(), base_target.clone());
     }
-    let after = plan::build(&db, &g, &mods_root);
+    let after = plan::build(&db, &profile, &g, &mods_root);
     assert_eq!(after.files.len(), 1, "{:?}", after.files.iter().map(|f| &f.target).collect::<Vec<_>>());
     assert_eq!(after.files[0].mod_id, eb.id);
     assert_eq!(after.files[0].target, base_target);
@@ -753,8 +767,16 @@ fn dump_generated_targets() {
     let (db, _) = crate::persistence::load(&data, &data.join("mods")).unwrap();
     let Some(game_path) = db.settings.game_path.clone() else { return };
     let g = game::inspect(Path::new(&game_path), &db.settings);
+    let known: std::collections::BTreeSet<String> = db.mods.iter().map(|m| m.id.clone()).collect();
+    let profile = crate::profiles::load_profile(
+        &crate::profiles::profiles_root(&data),
+        &db.active_profile,
+        &known,
+    )
+    .unwrap_or_default();
     let fixed = crate::fixed_targets_for_generated(
         &db,
+        &profile,
         &g,
         &data.join("mods"),
         "f3d26dc57ff84d5a99651f21b9af1b13",
@@ -784,12 +806,13 @@ fn fully_overwritten_mod_is_obsolete() {
     let eb = stage(&mods_root, &b, InstallMeta::default(), None).unwrap();
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
+    let mut profile = ProfileData::default();
     for e in [ea.clone(), eb.clone()] {
-        db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
+        profile.entries.push(ProfileEntry::Mod { id: e.id.clone(), enabled: true });
         db.mods.push(e);
     }
     let g = game::inspect(&game_root, &db.settings);
-    let p = plan::build(&db, &g, &mods_root);
+    let p = plan::build(&db, &profile, &g, &mods_root);
     assert_eq!(p.files.len(), 1);
     assert_eq!(p.files[0].mod_id, eb.id, "last mod must win the same target path");
     assert!(p.per_mod[&ea.id].fully_overwritten);
@@ -813,10 +836,11 @@ fn stages_real_mcm_archive() {
     let e = stage(&mods_root, archive, InstallMeta::default(), None).unwrap();
     assert!(e.layout.groups.is_empty(), "{:?}", e.layout.groups);
     let mut db = Db::default();
-    db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
+    let mut profile = ProfileData::default();
+    profile.entries.push(ProfileEntry::Mod { id: e.id.clone(), enabled: true });
     db.mods.push(e);
     let g = game::inspect(&tmp.join("game"), &Settings::default());
-    let p = plan::build(&db, &g, &mods_root);
+    let p = plan::build(&db, &profile, &g, &mods_root);
     let targets: Vec<&str> = p.files.iter().map(|f| f.target.as_str()).collect();
     assert_eq!(p.files.len(), 6, "{targets:?}");
     assert!(
@@ -839,9 +863,8 @@ fn db_with_staged_mods_serializes() {
     make_zip(&a, &[("x/A_P.pak", fake_pak(&["a/b.cfg"])), ("y/A_P.pak", fake_pak(&["a/b.cfg"]))]);
     let mut db = Db::default();
     let e = stage(&tmp.join("mods"), &a, InstallMeta::default(), None).unwrap();
-    let metadata = tmp.join("mods").join(&e.id).join("mod.json");
+    let metadata = tmp.join("mods").join(&e.id).join("meta.ini");
     assert!(metadata.is_file(), "staged mods need metadata even if state saving fails");
-    db.profile_mut().mods.push(ProfileMod { id: e.id.clone(), enabled: true });
     db.mods.push(e);
     db.normalize();
     let path = tmp.join("state.json");
@@ -861,11 +884,11 @@ fn real_library_serializes() {
     let _ = std::fs::remove_dir_all(&tmp);
     let mut db = Db::default();
     for e in std::fs::read_dir(&lib).unwrap().flatten() {
-        let files = e.path().join("files");
-        if !files.is_dir() {
+        let content = e.path();
+        if !content.is_dir() {
             continue;
         }
-        for top in std::fs::read_dir(&files).unwrap().flatten() {
+        for top in std::fs::read_dir(&content).unwrap().flatten() {
             match stage(&tmp.join("mods"), &top.path(), InstallMeta::default(), None) {
                 Ok(m) => {
                     println!("staged {} ({} groups)", m.name, m.layout.groups.len());
@@ -882,4 +905,119 @@ fn real_library_serializes() {
     crate::util::write_json(&tmp.join("state.json"), &db).expect("save failed");
     println!("saved {} mods", db.mods.len());
     let _ = std::fs::remove_dir_all(&tmp);
+
+#[test]
+fn rename_and_remove_mod_update_profiles_links_and_guard_active_run() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-rename-remove-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    let data = tmp.join("data");
+    let mods = data.join("mods");
+    std::fs::create_dir_all(mods.join("Old")).unwrap();
+    std::fs::write(mods.join("Old/Old_P.pak"), b"old").unwrap();
+    std::fs::create_dir_all(mods.join("Base")).unwrap();
+    std::fs::write(mods.join("Base/Base_P.pak"), b"base").unwrap();
+    let mut core = core_for(&data, &game_root);
+    let old_entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "Old",
+        "name": "Old",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "layout": {
+            "root": "",
+            "fomod": false,
+            "base": [{ "src": "Old_P.pak", "dest": "Old_P.pak", "priority": 0 }],
+            "groups": []
+        }
+    }))
+    .unwrap();
+    let mut base_entry: crate::model::ModEntry = serde_json::from_value(serde_json::json!({
+        "id": "Base",
+        "name": "Base",
+        "installedAt": 0,
+        "updatedAt": 0,
+        "layout": {
+            "root": "",
+            "fomod": false,
+            "base": [{ "src": "Base_P.pak", "dest": "Base_P.pak", "priority": 0 }],
+            "groups": []
+        }
+    }))
+    .unwrap();
+    base_entry.generated_from = Some("Old".into());
+    core.db.mods.push(old_entry);
+    core.db.mods.push(base_entry);
+    let profiles_root = crate::profiles::profiles_root(&data);
+    crate::profiles::create_profile(&profiles_root, "Default", Vec::new(), None).unwrap();
+    crate::profiles::save_profile(
+        &profiles_root,
+        "Default",
+        &ProfileData {
+            entries: vec![
+                ProfileEntry::Mod { id: "Old".into(), enabled: true },
+                ProfileEntry::Mod { id: "Base".into(), enabled: true },
+            ],
+            collapsed: Default::default(),
+        },
+    )
+    .unwrap();
+    let known = core.known_folders();
+    core.profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    crate::write_json(
+        &data.join("downloads.json"),
+        &serde_json::json!([
+            { "id": "d", "fileName": "x.zip", "modId": 0, "fileId": 0,
+              "modName": null, "version": null, "received": 0, "total": null,
+              "state": "done", "error": null, "path": "x", "startedAt": 0,
+              "meta": null, "replace": "Old" }
+        ]),
+    )
+    .unwrap();
+    // An S2MM-owned run blocks path-changing operations.
+    let staging = crate::staging::state::Staging::new(&data, &data.join("overwrite"));
+    staging.begin_vfs(&game_root).unwrap();
+    assert!(crate::rename_mod_core(&mut core, "Old", "New Name").is_err());
+    assert!(crate::remove_mods_impl(&mut core, &["Old".into()]).is_err());
+    let _ = std::fs::remove_file(&staging.paths.run);
+    let _ = std::fs::remove_file(&staging.paths.lock);
+
+    let new_id = crate::rename_mod_core(&mut core, "Old", "New Name").unwrap();
+    assert_eq!(new_id, "New Name");
+    assert!(mods.join("New Name/Old_P.pak").is_file());
+    assert!(!mods.join("Old").exists());
+    let renamed = core.db.find_mod("New Name").unwrap();
+    assert_eq!(renamed.name, "New Name");
+    assert_eq!(
+        core.db.find_mod("Base").unwrap().generated_from.as_deref(),
+        Some("New Name")
+    );
+    let known = core.known_folders();
+    let profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    assert_eq!(
+        profile.entries,
+        vec![
+            ProfileEntry::Mod { id: "New Name".into(), enabled: true },
+            ProfileEntry::Mod { id: "Base".into(), enabled: true },
+        ]
+    );
+    let downloads: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("downloads.json")).unwrap()).unwrap();
+    assert_eq!(downloads[0]["replace"], "New Name");
+
+    crate::remove_mods_impl(&mut core, &["New Name".into()]).unwrap();
+    assert!(!mods.join("New Name").exists());
+    assert!(core.db.find_mod("New Name").is_none());
+    assert_eq!(core.db.find_mod("Base").unwrap().generated_from, None);
+    let known = core.known_folders();
+    let profile = crate::profiles::load_profile(&profiles_root, "Default", &known).unwrap();
+    assert_eq!(
+        profile.entries,
+        vec![ProfileEntry::Mod { id: "Base".into(), enabled: true }]
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
 }

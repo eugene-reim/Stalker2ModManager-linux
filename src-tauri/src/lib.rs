@@ -20,6 +20,8 @@ pub mod vfs;
 mod pak;
 mod persistence;
 mod plan;
+mod profiles;
+mod library;
 pub mod roots;
 // Per-run staging state for VFS launches.
 pub mod staging;
@@ -32,7 +34,8 @@ mod util;
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
+use model::{Db, ModEntry, NexusRef, Platform, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
+use profiles::{ProfileData, ProfileEntry};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
@@ -70,6 +73,7 @@ impl Paths {
 pub struct Core {
     paths: Arc<Paths>,
     db: Db,
+    profile: ProfileData,
     cache: PakCache,
     nexus_user: Option<NexusUser>,
     recovery_warnings: Vec<String>,
@@ -148,7 +152,36 @@ impl Core {
     fn save(&self) -> Result<()> {
         persistence::save(&self.paths.data, &self.db)
     }
-
+    fn profiles_root(&self) -> PathBuf {
+        profiles::profiles_root(&self.paths.data)
+    }
+    fn known_folders(&self) -> BTreeSet<String> {
+        let mut names = library::existing_folder_names(&self.mods_dir());
+        names.retain(|name| {
+            mo2::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
+        });
+        for entry in &self.db.mods {
+            names.insert(entry.id.clone());
+        }
+        names
+    }
+    fn load_active_profile(&mut self) -> Result<()> {
+        let root = self.profiles_root();
+        let name = self.db.active_profile.clone();
+        let known = self.known_folders();
+        self.profile = profiles::load_profile(&root, &name, &known)?;
+        Ok(())
+    }
+    fn save_active_profile(&self) -> Result<()> {
+        profiles::save_profile(&self.profiles_root(), &self.db.active_profile, &self.profile)
+    }
+    fn reload_active_profile_data(&mut self) -> Result<()> {
+        let root = self.profiles_root();
+        let name = self.db.active_profile.clone();
+        let known = self.known_folders();
+        self.profile = profiles::load_profile(&root, &name, &known)?;
+        Ok(())
+    }
     /// Configured mod library, or the default `<data>/mods`.
     fn mods_dir(&self) -> PathBuf {
         self.db
@@ -253,7 +286,13 @@ impl Core {
         let mut asi_loader = None;
         let mut asi_plugins = 0;
         if let Some(g) = game.as_ref().filter(|g| g.valid) {
-            let plan = plan::build_with_overwrite(&self.db, g, &library, Some(&self.paths.overwrite));
+            let plan = plan::build_with_overwrite(
+                &self.db,
+                &self.profile,
+                g,
+                &library,
+                Some(&self.paths.overwrite),
+            );
             asi_loader = plan::find_asi_loader(g, &plan);
             asi_plugins = plan.files.iter().filter(|file| crate::util::ext_lower(&file.target) == "asi").count();
             conflicts = plan::conflicts(&plan, &mut self.cache);
@@ -272,19 +311,23 @@ impl Core {
                 })
                 .collect();
         }
-        let profile = self.db.profile().clone();
-        let mods = profile
-            .mods
+        let mut priority = 0usize;
+        let mods = self
+            .profile
+            .entries
             .iter()
-            .enumerate()
-            .filter_map(|(i, pm)| {
-                let entry = self.db.find_mod(&pm.id)?.clone();
+            .filter_map(|entry| {
+                let ProfileEntry::Mod { id, enabled } = entry else {
+                    return None;
+                };
+                priority += 1;
+                let mod_entry = self.db.find_mod(id)?.clone();
                 Some(ModView {
-                    plan: per_mod.get(&pm.id).cloned().unwrap_or_default(),
-                    conflicts: conflicts.per_mod.get(&pm.id).cloned().unwrap_or_default(),
-                    enabled: pm.enabled,
-                    priority: i + 1,
-                    entry,
+                    plan: per_mod.get(id).cloned().unwrap_or_default(),
+                    conflicts: conflicts.per_mod.get(id).cloned().unwrap_or_default(),
+                    enabled: *enabled,
+                    priority,
+                    entry: mod_entry,
                 })
             })
             .collect();
@@ -300,7 +343,13 @@ impl Core {
             settings: self.db.settings.clone(),
             game,
             mods,
-            profiles: self.db.profiles.iter().map(|p| ProfileInfo { id: p.id.clone(), name: p.name.clone() }).collect(),
+            profiles: profiles::scan_profiles(&self.profiles_root())
+                .into_iter()
+                .map(|name| ProfileInfo {
+                    id: name.clone(),
+                    name,
+                })
+                .collect(),
             active_profile: self.db.active_profile.clone(),
             unmanaged,
             overwrite: self.overwrite_files(),
@@ -342,7 +391,9 @@ impl Core {
         match entry {
             Some(e) => ToolMod {
                 mod_id: Some(e.id.clone()),
-                enabled: self.db.profile().mods.iter().any(|p| p.id == e.id && p.enabled),
+                enabled: self.profile.entries.iter().any(|entry| {
+                    matches!(entry, ProfileEntry::Mod { id, enabled } if id == &e.id && *enabled)
+                }),
                 version: e.version.clone(),
             },
             None => ToolMod { mod_id: None, enabled: false, version: None },
@@ -353,18 +404,39 @@ impl Core {
         ToolsView { mcm: self.tool_mod(None, "mod configuration menu") }
     }
 
-    fn insert_mod(&mut self, entry: ModEntry, enable: bool) {
+    fn insert_mod(&mut self, entry: ModEntry, enable: bool) -> Result<()> {
         let id = entry.id.clone();
-        match self.db.find_mod_mut(&id) {
-            Some(existing) => *existing = entry,
-            None => {
-                self.db.mods.push(entry);
-                let active = self.db.active_profile.clone();
-                for p in &mut self.db.profiles {
-                    p.mods.push(ProfileMod { id: id.clone(), enabled: enable && p.id == active });
+        if let Some(existing) = self.db.find_mod_mut(&id) {
+            *existing = entry;
+            return Ok(());
+        }
+        self.db.mods.push(entry);
+        let root = self.profiles_root();
+        let mut names = profiles::scan_profiles(&root);
+        if names.is_empty() {
+            std::fs::create_dir_all(&root)?;
+            profiles::save_profile(&root, &self.db.active_profile, &self.profile)?;
+            names = profiles::scan_profiles(&root);
+        }
+        let known = self.known_folders();
+        let active = self.db.active_profile.clone();
+        for name in &names {
+            let mut data = profiles::load_profile(&root, name, &known)?;
+            if name == &active {
+                if enable {
+                    for profile_entry in &mut data.entries {
+                        if let ProfileEntry::Mod { id: entry_id, enabled } = profile_entry {
+                            if entry_id == &id {
+                                *enabled = true;
+                            }
+                        }
+                    }
+                    profiles::save_profile(&root, name, &data)?;
                 }
+                self.profile = data;
             }
         }
+        Ok(())
     }
 }
 
@@ -787,7 +859,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     let app_core = core.inner().clone();
     with_core(&core, move |c| {
         let g = c.require_game()?;
-        let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let spec = game_launch_spec(c, &g, &plan)?;
         mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
@@ -886,9 +958,9 @@ fn begin_vfs_run(
     staging.begin_vfs(Path::new(&game.path))?;
     let attempt = (|| -> Result<()> {
         std::fs::create_dir_all(&c.paths.overwrite)?;
-        let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, game, &c.mods_dir(), Some(&c.paths.overwrite));
         let layers = staging::farm::build_layers(
-            &staging::farm::specs_from_plan(&plan, &c.db),
+            &staging::farm::specs_from_plan(&plan, &c.profile),
             &staging::farm::layers_root(&c.paths.data),
         )?;
         staging::farm::reap_work(&c.paths.data, None);
@@ -1003,7 +1075,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
         let mods_root = c.mods_dir();
-        let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &game, &mods_root, Some(&c.paths.overwrite));
         let command = tools::command(
             &tool,
             &game,
@@ -1286,7 +1358,7 @@ fn save_tool_paths(c: &Core, tool: &Tool) -> Result<(PathBuf, Option<PathBuf>)> 
         return Ok((path, work_dir));
     };
     let mods_root = c.mods_dir();
-    let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
+    let plan = plan::build_with_overwrite(&c.db, &c.profile, &game, &mods_root, Some(&c.paths.overwrite));
     let resolved = tools::resolve_paths(tool, &game, &plan, &c.paths.overwrite, &mods_root)?;
     Ok((resolved.program, resolved.work_dir))
 }
@@ -1468,7 +1540,7 @@ async fn open_location(_app: AppHandle, core: State<'_, AppCore>, what: String) 
             other => match other.strip_prefix("mod:") {
                 Some(id) => {
                     let e = c.db.find_mod(id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-                    util::join_rel(&plan::mod_files_dir(&c.mods_dir(), id), &e.layout.root)
+                    util::join_rel(&library::mod_content_dir(&c.mods_dir(), id), &e.layout.root)
                 }
                 None => bail!(tr!("Unknown location", "Неизвестное расположение")),
             },
@@ -1498,13 +1570,103 @@ struct AddResult {
     errors: Vec<String>,
 }
 
+fn ensure_no_active_run(c: &Core) -> Result<()> {
+    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    if staging.status()?.running {
+        bail!(tr!(
+            "Stop the running game or tool before changing the mod library.",
+            "Остановите запущенную игру или инструмент перед изменением библиотеки модов."
+        ));
+    }
+    Ok(())
+}
+
+fn rewrite_downloads_replace(c: &Core, old_id: &str, new_id: &str) -> Result<()> {
+    let path = c.paths.data.join("downloads.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let Some(list) = value.as_array_mut() else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for item in list {
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
+            object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
+            changed = true;
+        }
+    }
+    if changed {
+        write_json(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String> {
+    let current = c
+        .db
+        .find_mod(id)
+        .cloned()
+        .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+    let base = library::safe_mod_folder_name(display_name);
+    let mut taken = library::existing_folder_names(&c.mods_dir());
+    taken.remove(id);
+    let new_name = mo2::unique_folder_name(&base, &taken);
+    if new_name == id {
+        return Ok(id.to_string());
+    }
+    if current.id != id {
+        bail!(tr!("Mod not found", "Мод не найден"));
+    }
+    ensure_no_active_run(c)?;
+    library::rename_mod_folder(&c.mods_dir(), id, &new_name)?;
+    let old = id.to_string();
+    let new = new_name.clone();
+    profiles::update_all_modlists(&c.profiles_root(), |entries| {
+        let mut changed = false;
+        for entry in entries.iter_mut() {
+            if let ProfileEntry::Mod { id, .. } = entry {
+                if id == &old {
+                    *id = new.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    })?;
+    for entry in &mut c.db.mods {
+        if entry.id == old {
+            entry.id = new.clone();
+            entry.name = new.clone();
+        }
+        if entry.generated_from.as_deref() == Some(old.as_str()) {
+            entry.generated_from = Some(new.clone());
+        }
+    }
+    rewrite_downloads_replace(c, &old, &new)?;
+    c.reload_active_profile_data()?;
+    Ok(new_name)
+}
+
 fn install_one(core: &AppCore, src: &Path, meta: InstallMeta, replace: Option<String>, enable: bool) -> Result<ModEntry> {
     let existing = replace.and_then(|id| core.lock().db.find_mod(&id).cloned());
     let library = core.lock().mods_dir();
     std::fs::create_dir_all(&library)?;
-    let entry = install::stage(&library, src, meta, existing.as_ref())?;
+    let backup_dir = core.paths.data.join("meta-ini-backups");
+    let (entry, warnings) = install::stage_with_report(
+        &library,
+        src,
+        meta,
+        existing.as_ref(),
+        Some(&backup_dir),
+    )?;
     let mut c = core.lock();
-    c.insert_mod(entry.clone(), enable);
+    c.recovery_warnings.extend(warnings);
+    c.insert_mod(entry.clone(), enable)?;
     c.save()?;
     Ok(entry)
 }
@@ -1603,11 +1765,30 @@ fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
     if removed.is_empty() {
         return Ok(());
     }
+    ensure_no_active_run(c)?;
+    let removed_ids: BTreeSet<String> = removed.iter().map(|(id, _)| id.clone()).collect();
     for (id, _) in &removed {
         c.db.mods.retain(|entry| &entry.id != id);
     }
-    c.db.normalize();
-    c.save()?;
+    for entry in &mut c.db.mods {
+        if entry
+            .generated_from
+            .as_ref()
+            .is_some_and(|generated| removed_ids.contains(generated))
+        {
+            entry.generated_from = None;
+        }
+    }
+    let ids_for_profiles = removed_ids.clone();
+    profiles::update_all_modlists(&c.profiles_root(), |entries| {
+        let before = entries.len();
+        entries.retain(|entry| match entry {
+            ProfileEntry::Mod { id, .. } | ProfileEntry::Separator { id } => {
+                !ids_for_profiles.contains(id)
+            }
+        });
+        before != entries.len()
+    })?;
     for (id, name) in removed {
         let dir = library.join(&id);
         if dir.exists() {
@@ -1621,9 +1802,10 @@ fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
             }
         }
     }
+    c.reload_active_profile_data()?;
+    c.save()?;
     Ok(())
 }
-
 #[tauri::command]
 async fn remove_mod(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
@@ -1645,35 +1827,54 @@ async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVie
 #[tauri::command]
 async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        for pm in c.db.profile_mut().mods.iter_mut().filter(|pm| ids.contains(&pm.id)) {
-            pm.enabled = enabled;
+        for entry in &mut c.profile.entries {
+            if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
+                if ids.contains(id) {
+                    *entry_enabled = enabled;
+                }
+            }
         }
+        c.save_active_profile()?;
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn reorder_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateView> {
     with_core(&core, move |c| {
-        let profile = c.db.profile_mut();
-        let mut next: Vec<ProfileMod> = ids
+        let mut ordered: Vec<ProfileEntry> = ids
             .iter()
-            .filter_map(|id| profile.mods.iter().find(|m| &m.id == id).cloned())
+            .filter_map(|id| {
+                c.profile.entries.iter().find(
+                    |entry| matches!(entry, ProfileEntry::Mod { id: entry_id, .. } if entry_id == id),
+                )
+            })
+            .cloned()
             .collect();
-        for m in &profile.mods {
-            if !next.iter().any(|n| n.id == m.id) {
-                next.push(m.clone());
+        for entry in &c.profile.entries {
+            if let ProfileEntry::Mod { id, .. } = entry {
+                if !ordered.iter().any(
+                    |existing| matches!(existing, ProfileEntry::Mod { id: existing_id, .. } if existing_id == id),
+                ) {
+                    ordered.push(entry.clone());
+                }
             }
         }
-        profile.mods = next;
+        let mut next = ordered.into_iter();
+        for entry in &mut c.profile.entries {
+            if matches!(entry, ProfileEntry::Mod { .. }) {
+                if let Some(replacement) = next.next() {
+                    *entry = replacement;
+                }
+            }
+        }
+        c.save_active_profile()?;
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn set_selection(core: State<'_, AppCore>, id: String, selection: BTreeMap<String, Vec<String>>) -> Res<StateView> {
     with_core(&core, move |c| {
@@ -1702,7 +1903,9 @@ struct ModPatch {
 
 #[tauri::command]
 async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
-    with_core(&core, move |c| {
+    let downloads = core.inner().downloads.clone();
+    let original_id = id.clone();
+    let (state, target_id) = with_core(&core, move |c| {
         let forced_clean: Option<BTreeMap<String, String>> = patch
             .forced_files
             .map(|files| {
@@ -1750,10 +1953,20 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                 Ok(clean)
             })
             .transpose()?;
-        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-        if let Some(n) = patch.name.filter(|n| !n.trim().is_empty()) {
-            m.name = n.trim().to_string();
-        }
+        let target_id = if let Some(name) = patch
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            rename_mod_core(c, &id, name)?
+        } else {
+            id.clone()
+        };
+        let m = c
+            .db
+            .find_mod_mut(&target_id)
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
         if let Some(v) = patch.version {
             m.version = Some(v).filter(|v| !v.trim().is_empty());
         }
@@ -1811,10 +2024,31 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
             }
             m.dll_targets = clean;
         }
+        let entry = c
+            .db
+            .find_mod(&target_id)
+            .cloned()
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+        let meta_path = library::mod_content_dir(&c.mods_dir(), &target_id).join("meta.ini");
+        let backup_dir = c.paths.data.join("meta-ini-backups");
+        if let Some(warning) =
+            library::write_meta_with_backup(&meta_path, &entry, Some(&backup_dir))?
+        {
+            c.recovery_warnings.push(warning);
+        }
         c.save()?;
-        Ok(c.state_view())
+        Ok((c.state_view(), target_id))
     })
-    .await
+    .await?;
+    if target_id != original_id {
+        let mut list = downloads.lock().unwrap_or_else(|p| p.into_inner());
+        for download in list.iter_mut() {
+            if download.replace.as_deref() == Some(original_id.as_str()) {
+                download.replace = Some(target_id.clone());
+            }
+        }
+    }
+    Ok(state)
 }
 
 fn target_basename(path: &str) -> String {
@@ -1823,8 +2057,26 @@ fn target_basename(path: &str) -> String {
 
 /// Targets of a mod keyed by file name. Used to give a generated patch the same
 /// game path as the mod it patches.
-fn targets_by_name(db: &Db, g: &GameInfo, library: &Path, id: &str) -> BTreeMap<String, String> {
-    let prio = db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+fn dense_priority(profile: &ProfileData, id: &str) -> usize {
+    let mut prio = 0usize;
+    for entry in &profile.entries {
+        if let ProfileEntry::Mod { id: entry_id, .. } = entry {
+            prio += 1;
+            if entry_id == id {
+                return prio;
+            }
+        }
+    }
+    1
+}
+fn targets_by_name(
+    db: &Db,
+    profile: &ProfileData,
+    g: &GameInfo,
+    library: &Path,
+    id: &str,
+) -> BTreeMap<String, String> {
+    let prio = dense_priority(profile, id);
     let (files, _) = plan::plan_mod(db, g, library, id, prio);
     let mut map = BTreeMap::new();
     for f in files {
@@ -1833,8 +2085,15 @@ fn targets_by_name(db: &Db, g: &GameInfo, library: &Path, id: &str) -> BTreeMap<
     map
 }
 
-fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_id: &str, base_id: &str) -> Result<BTreeMap<String, String>> {
-    let base = targets_by_name(db, g, library, base_id);
+fn fixed_targets_for_generated(
+    db: &Db,
+    profile: &ProfileData,
+    g: &GameInfo,
+    library: &Path,
+    generated_id: &str,
+    base_id: &str,
+) -> Result<BTreeMap<String, String>> {
+    let base = targets_by_name(db, profile, g, library, base_id);
     let (files, _) = plan::plan_mod(db, g, library, generated_id, 1);
     let mut fixed = BTreeMap::new();
     for f in files {
@@ -1852,20 +2111,27 @@ fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_
     Ok(fixed)
 }
 
-fn move_after_base(db: &mut Db, generated_id: &str, base_id: &str) {
-    for profile in &mut db.profiles {
-        let Some(pos) = profile.mods.iter().position(|m| m.id == generated_id) else { continue };
-        let enabled = profile.mods[pos].enabled;
-        profile.mods.remove(pos);
-        let item = ProfileMod { id: generated_id.to_string(), enabled };
-        if let Some(base) = profile.mods.iter().position(|m| m.id == base_id) {
-            profile.mods.insert(base + 1, item);
-        } else {
-            profile.mods.push(item);
-        }
-    }
+fn move_after_base(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
+    let generated = generated_id.to_string();
+    let base = base_id.to_string();
+    profiles::update_all_modlists(&c.profiles_root(), |entries| {
+        let Some(pos) = entries.iter().position(
+            |entry| matches!(entry, ProfileEntry::Mod { id, .. } if id == &generated),
+        ) else {
+            return false;
+        };
+        let item = entries.remove(pos);
+        let insert = entries
+            .iter()
+            .position(|entry| matches!(entry, ProfileEntry::Mod { id, .. } if id == &base))
+            .map(|index| index + 1)
+            .unwrap_or(entries.len());
+        entries.insert(insert, item);
+        true
+    })?;
+    c.reload_active_profile_data()?;
+    Ok(())
 }
-
 fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
     if generated_id == base_id {
         bail!(tr!("A mod cannot be its own patch.", "Мод не может быть патчем самого себя."));
@@ -1875,20 +2141,22 @@ fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Res
     if c.db.find_mod(base_id).is_none() || c.db.find_mod(generated_id).is_none() {
         bail!(tr!("Mod not found", "Мод не найден"));
     }
-    let fixed = fixed_targets_for_generated(&c.db, &g, &library, generated_id, base_id)?;
+    let fixed = fixed_targets_for_generated(&c.db, &c.profile, &g, &library, generated_id, base_id)?;
     let base_name = c.db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default();
-    if let Some(entry) = c.db.find_mod_mut(generated_id) {
+    let current_name = c.db.find_mod(generated_id).map(|m| m.name.clone()).unwrap_or_default();
+    let generated_id = if !current_name.to_lowercase().contains("patch") {
+        rename_mod_core(c, generated_id, &format!("{base_name} — patch"))?
+    } else {
+        generated_id.to_string()
+    };
+    if let Some(entry) = c.db.find_mod_mut(&generated_id) {
         entry.generated_from = Some(base_id.to_string());
         entry.fixed_targets = fixed;
         entry.updated_at = now();
-        if !entry.name.to_lowercase().contains("patch") {
-            entry.name = format!("{base_name} — patch");
-        }
     }
-    move_after_base(&mut c.db, generated_id, base_id);
+    move_after_base(c, &generated_id, base_id)?;
     c.save()
 }
-
 fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<String> {
     let g = c.require_game()?;
     let library = c.mods_dir();
@@ -1905,31 +2173,39 @@ fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<Strin
         .find_mod(base_id)
         .map(|m| m.name.clone())
         .ok_or_else(|| anyhow!(tr!("Base mod not found", "Базовый мод не найден")))?;
-    let entry = install::stage(
+    let backup_dir = c.paths.data.join("meta-ini-backups");
+    let (entry, warnings) = install::stage_with_report(
         &library,
         &abs,
-        InstallMeta { name: Some(format!("{base_name} — patch")), ..Default::default() },
+        InstallMeta {
+            name: Some(format!("{base_name} — patch")),
+            ..Default::default()
+        },
         None,
+        Some(&backup_dir),
     )?;
-    let fixed = match fixed_targets_for_generated(&c.db, &g, &library, &entry.id, base_id) {
+    c.recovery_warnings.extend(warnings);
+    let id = entry.id.clone();
+    c.db.mods.push(entry.clone());
+    let fixed = match fixed_targets_for_generated(&c.db, &c.profile, &g, &library, &id, base_id) {
         Ok(v) => v,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(library.join(&entry.id));
+            c.db.mods.pop();
+            let _ = std::fs::remove_dir_all(library.join(&id));
             return Err(e);
         }
     };
-    let id = entry.id.clone();
+    c.db.mods.pop();
     let mut entry = entry;
     entry.generated_from = Some(base_id.to_string());
     entry.fixed_targets = fixed;
     entry.updated_at = now();
-    c.insert_mod(entry, true);
-    move_after_base(&mut c.db, &id, base_id);
+    c.insert_mod(entry, true)?;
+    move_after_base(c, &id, base_id)?;
     let _ = std::fs::remove_file(&abs);
     c.save()?;
     Ok(id)
 }
-
 fn overwrite_relative(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches('/').to_string()
 }
@@ -1983,7 +2259,7 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
     let g = c.require_game()?;
     let library = c.mods_dir();
     let root_layout = c.db.find_mod(mod_id).is_some_and(|entry| entry.root_layout);
-    let prio = c.db.profile().mods.iter().position(|m| m.id == mod_id).map(|i| i + 1).unwrap_or(1);
+    let prio = dense_priority(&c.profile, mod_id);
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     if !root_layout {
         let (planned, _) = plan::plan_mod(&c.db, &g, &library, mod_id, prio);
@@ -2016,7 +2292,7 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
                 .cloned()
                 .unwrap_or_else(|| overwrite_mod_logical(&logical))
         };
-        let dst = plan::mod_files_dir(&library, mod_id).join(&target_rel);
+        let dst = library::mod_content_dir(&library, mod_id).join(&target_rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -2084,20 +2360,21 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     std::fs::create_dir_all(&library).with_context(|| {
         tr!("Creating the mod library folder {}", "Создание папки библиотеки модов {}", library.display())
     })?;
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let tmp = library.join(format!("{id}.new"));
-    let final_dir = library.join(&id);
+    let taken = library::existing_folder_names(&library);
+    let base = library::safe_mod_folder_name(name);
+    let folder_name = mo2::unique_folder_name(&base, &taken);
+    let tmp = library.join(format!(".s2mm-tmp-{}", uuid::Uuid::new_v4().simple()));
+    let final_dir = library.join(&folder_name);
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
-    let tmp_files = tmp.join("files");
-    std::fs::create_dir_all(&tmp_files).with_context(|| {
+    std::fs::create_dir_all(&tmp).with_context(|| {
         tr!("Creating the new mod folder", "Создание папки нового мода")
     })?;
     let t = now();
     let entry = ModEntry {
-        id: id.clone(),
-        name: name.to_string(),
+        id: folder_name.clone(),
+        name: folder_name.clone(),
         version: None,
         author: None,
         summary: None,
@@ -2121,10 +2398,11 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
         update: None,
     };
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let backup_dir = c.paths.data.join("meta-ini-backups");
     let result = (|| -> Result<()> {
         for (rel, root_rel) in &transfers {
             let src = overwrite_root.join(rel);
-            let dst = tmp_files.join(root_rel);
+            let dst = tmp.join(root_rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).with_context(|| {
                     tr!("Creating the new mod folder", "Создание папки нового мода")
@@ -2135,9 +2413,11 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
             })?;
             moved.push((src, dst));
         }
-        crate::util::write_json(&tmp.join("mod.json"), &entry).with_context(|| {
-            tr!("Writing mod metadata", "Запись метаданных мода")
-        })?;
+        if let Some(warning) =
+            library::write_meta_with_backup(&tmp.join("meta.ini"), &entry, Some(&backup_dir))?
+        {
+            c.recovery_warnings.push(warning);
+        }
         crate::util::move_path(&tmp, &final_dir).with_context(|| {
             tr!("Moving the new mod into the library", "Перемещение нового мода в библиотеку")
         })?;
@@ -2156,11 +2436,10 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
         return Err(e);
     }
     c.clear_overwrite()?;
-    c.insert_mod(entry, true);
+    c.insert_mod(entry, true)?;
     c.save()?;
-    Ok(id)
+    Ok(folder_name)
 }
-
 fn desired_dll_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
     let prefix = format!("{}/", game.binaries_dir);
     let mut desired = BTreeMap::new();
@@ -2271,7 +2550,7 @@ async fn get_conflicts(core: State<'_, AppCore>) -> Res<ConflictReport> {
     with_core(&core, |c| {
         let g = c.require_game()?;
         let library = c.mods_dir();
-        let plan = plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &library, Some(&c.paths.overwrite));
         Ok(plan::conflicts(&plan, &mut c.cache))
     })
     .await
@@ -2326,7 +2605,7 @@ struct ModDetails {
 async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
-        let prio = c.db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+        let prio = dense_priority(&c.profile, &id);
         let library = c.mods_dir();
         let entry = c.db.find_mod(&id).cloned();
         let excluded = entry.as_ref().map(|entry| entry.excluded_files.clone()).unwrap_or_default();
@@ -2405,14 +2684,14 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
                     .collect()
             })
             .unwrap_or_default();
-        for f in plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite)).files {
+        for f in plan::build_with_overwrite(&c.db, &c.profile, &g, &library, Some(&c.paths.overwrite)).files {
             if let Some(rest) = f.target.strip_prefix(&prefix) {
                 if !rest.contains('/') && rest.to_lowercase().ends_with(".dll") {
                     occupied.insert(rest.to_lowercase());
                 }
             }
         }
-        let files_dir = plan::mod_files_dir(&library, &id);
+        let files_dir = library::mod_content_dir(&library, &id);
         let mut paks = Vec::new();
         let mut config_files = Vec::new();
         for f in &files {
@@ -2475,7 +2754,7 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
 
 fn safe_mod_path(c: &Core, id: &str, rel: &str) -> Result<PathBuf> {
     let library = c.mods_dir();
-    let base = plan::mod_files_dir(&library, id).canonicalize()?;
+    let base = library::mod_content_dir(&library, id).canonicalize()?;
     let p = util::join_rel(&base, rel).canonicalize().context(tr!("File not found", "Файл не найден"))?;
     if !p.starts_with(&base) {
         bail!(tr!("Invalid path", "Недопустимый путь"));
@@ -2552,58 +2831,86 @@ async fn import_unmanaged(core: State<'_, AppCore>, files: Vec<String>) -> Res<A
 #[tauri::command]
 async fn create_profile(core: State<'_, AppCore>, name: String, copy_current: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        let mods = if copy_current {
-            c.db.profile().mods.clone()
+        let name = name.trim().to_string();
+        let root = c.profiles_root();
+        if copy_current {
+            profiles::create_profile(&root, &name, Vec::new(), Some(&c.db.active_profile))?;
+            c.db.active_profile = name;
+            c.load_active_profile()?;
         } else {
-            c.db.profile().mods.iter().map(|m| ProfileMod { id: m.id.clone(), enabled: false }).collect()
-        };
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        c.db.profiles.push(Profile { id: id.clone(), name: name.trim().to_string(), mods });
-        c.db.active_profile = id;
+            let entries = c
+                .profile
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    ProfileEntry::Mod { id, .. } => ProfileEntry::Mod {
+                        id: id.clone(),
+                        enabled: false,
+                    },
+                    ProfileEntry::Separator { id } => ProfileEntry::Separator { id: id.clone() },
+                })
+                .collect();
+            profiles::create_profile(&root, &name, entries, None)?;
+            c.db.active_profile = name;
+            c.load_active_profile()?;
+        }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if let Some(p) = c.db.profiles.iter_mut().find(|p| p.id == id) {
-            p.name = name.trim().to_string();
+        let name = name.trim().to_string();
+        let root = c.profiles_root();
+        profiles::rename_profile(&root, &id, &name)?;
+        if c.db.active_profile == id {
+            c.db.active_profile = name;
         }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn delete_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if c.db.profiles.len() <= 1 {
+        let root = c.profiles_root();
+        let names = profiles::scan_profiles(&root);
+        if names.len() <= 1 {
             bail!(tr!("The last remaining profile cannot be deleted", "Нельзя удалить последний оставшийся профиль"));
         }
-        c.db.profiles.retain(|p| p.id != id);
-        c.db.normalize();
+        if !names.iter().any(|name| name == &id) {
+            bail!(tr!("Profile not found", "Профиль не найден"));
+        }
+        let was_active = c.db.active_profile == id;
+        profiles::remove_profile(&root, &id)?;
+        if was_active {
+            let remaining = profiles::scan_profiles(&root);
+            if let Some(next) = remaining.first() {
+                c.db.active_profile = next.clone();
+                c.load_active_profile()?;
+            }
+        }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn switch_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if c.db.profiles.iter().any(|p| p.id == id) {
+        let root = c.profiles_root();
+        if profiles::scan_profiles(&root).iter().any(|name| name == &id) {
             c.db.active_profile = id;
+            c.load_active_profile()?;
             c.save()?;
         }
         Ok(c.state_view())
     })
     .await
 }
-
 // ---------------------------------------------------------------- tweaks
 
 fn config_dir(c: &Core) -> Option<PathBuf> {
@@ -3012,9 +3319,14 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
             _ => None,
         }
         .ok_or_else(|| anyhow!(tr!("Not installed", "Не установлено")))?;
-        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == id) {
-            pm.enabled = enabled;
+        for entry in &mut c.profile.entries {
+            if let ProfileEntry::Mod { id: entry_id, enabled: entry_enabled } = entry {
+                if entry_id == &id {
+                    *entry_enabled = enabled;
+                }
+            }
         }
+        c.save_active_profile()?;
         c.save()?;
         Ok(c.state_view())
     })
@@ -3083,11 +3395,13 @@ async fn restore_save(path: String) -> Res<gvas::SaveView> {
 
 fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
     let mut out = keybinds::game_defaults();
-    let profile = c.db.profile().clone();
     let library = c.mods_dir();
-    for pm in &profile.mods {
-        let Some(entry) = c.db.find_mod(&pm.id) else { continue };
-        let files_dir = plan::mod_files_dir(&library, &pm.id);
+    for profile_entry in &c.profile.entries {
+        let ProfileEntry::Mod { id, enabled } = profile_entry else {
+            continue;
+        };
+        let Some(entry) = c.db.find_mod(id) else { continue };
+        let files_dir = library::mod_content_dir(&library, id);
         for f in plan::resolve_mod_files(&files_dir, entry, false) {
             let ext = util::ext_lower(&f.logical);
             if !matches!(ext.as_str(), "lua" | "ini" | "cfg" | "txt" | "json" | "toml") || util::file_meta(&f.src).0 > 1_000_000 {
@@ -3099,7 +3413,7 @@ fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
             }
             if let Ok(text) = std::fs::read_to_string(&f.src) {
                 let rel = util::rel_path(&files_dir, &f.src);
-                keybinds::scan_file(&text, &rel, &pm.id, &entry.name, pm.enabled, &mut out);
+                keybinds::scan_file(&text, &rel, id, &entry.name, *enabled, &mut out);
             }
         }
     }
@@ -3208,15 +3522,30 @@ pub(crate) fn portable_data_dir() -> PathBuf {
 
 fn load_headless_core(read_only: bool) -> Result<Core> {
     let paths = Arc::new(Paths::new(portable_data_dir()));
-    if !read_only {
+    let (mut db, warnings, profile) = if read_only {
+        let (db, profile, warnings) = persistence::load_read_only(&paths.data, &paths.mods)?;
+        (db, warnings, Some(profile))
+    } else {
         std::fs::create_dir_all(&paths.data)?;
-    }
-    let (mut db, warnings) = persistence::load(&paths.data, &paths.mods)?;
+        let (db, warnings) = persistence::load(&paths.data, &paths.mods)?;
+        (db, warnings, None)
+    };
     db.normalize();
     if db.settings.language != "auto" {
         i18n::set(&db.settings.language);
     }
-    Ok(Core { paths, db, cache: PakCache::default(), nexus_user: None, recovery_warnings: warnings })
+    let mut core = Core {
+        paths,
+        db,
+        profile: profile.unwrap_or_default(),
+        cache: PakCache::default(),
+        nexus_user: None,
+        recovery_warnings: warnings,
+    };
+    if !read_only {
+        core.load_active_profile()?;
+    }
+    Ok(core)
 }
 
 pub fn is_cli_invocation() -> bool {
@@ -3696,15 +4025,20 @@ pub fn run_cli() -> Result<()> {
     }
     match command {
         "state" => {
-            let profile = core.db.profile().clone();
-            let enabled = profile.mods.iter().filter(|m| m.enabled).count();
+            let profile_name = core.db.active_profile.clone();
+            let enabled = core
+                .profile
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry, ProfileEntry::Mod { enabled: true, .. }))
+                .count();
             let unmanaged = core.game().map(|g| unmanaged_files(&g).len()).unwrap_or(0);
             let value = serde_json::json!({
                 "dataDir": core.paths.data,
                 "game": core.db.settings.game_path,
                 "platform": core.db.settings.platform,
-                "profile": profile.id,
-                "profileName": profile.name,
+                "profile": profile_name,
+                "profileName": profile_name,
                 "mods": core.db.mods.len(),
                 "enabled": enabled,
                 "unmanaged": unmanaged,
@@ -3713,7 +4047,7 @@ pub fn run_cli() -> Result<()> {
                 println!("data:      {}", core.paths.data.display());
                 println!("game:      {}", core.db.settings.game_path.as_deref().unwrap_or("-"));
                 println!("platform:  {:?}", core.db.settings.platform);
-                println!("profile:   {} ({})", profile.name, profile.id);
+                println!("profile:   {profile_name}");
                 println!("mods:      {} total, {} enabled", core.db.mods.len(), enabled);
                 println!("unmanaged: {unmanaged}");
             });
@@ -3721,7 +4055,7 @@ pub fn run_cli() -> Result<()> {
         "plan" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &g, &library, Some(&core.paths.overwrite));
             let mod_filter = args.iter().position(|a| a == "--mod").and_then(|i| args.get(i + 1)).cloned();
             let limit = args
                 .iter()
@@ -3775,7 +4109,7 @@ pub fn run_cli() -> Result<()> {
         "doctor" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &g, &library, Some(&core.paths.overwrite));
             let conflicts = plan::conflicts(&plan, &mut core.cache);
             let unmanaged = unmanaged_files(&g);
             let obsolete: Vec<_> = plan
@@ -3784,8 +4118,13 @@ pub fn run_cli() -> Result<()> {
                 .filter(|(_, info)| info.fully_overwritten)
                 .map(|(id, _)| core.db.find_mod(id).map(|m| m.name.clone()).unwrap_or_else(|| id.clone()))
                 .collect();
-            let s2mm = core.db.mods.iter().any(|m| m.name.starts_with("S2MM (Stalker 2 Mod Menu)") && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
-            let mcm = core.db.mods.iter().any(|m| m.name == "Mod Configuration Menu" && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
+            let is_enabled = |id: &str| {
+                core.profile.entries.iter().any(|entry| {
+                    matches!(entry, ProfileEntry::Mod { id: enabled_id, enabled: true } if enabled_id == id)
+                })
+            };
+            let s2mm = core.db.mods.iter().any(|m| m.name.starts_with("S2MM (Stalker 2 Mod Menu)") && is_enabled(&m.id));
+            let mcm = core.db.mods.iter().any(|m| m.name == "Mod Configuration Menu" && is_enabled(&m.id));
             let mr_log = g.abs(&format!("{}/ue4ss/Mods/MagazinesRechamberedNative/MagazinesRechambered.log", g.binaries_dir));
             let mr_problems: Vec<String> = std::fs::read_to_string(&mr_log)
                 .unwrap_or_default()
@@ -3875,19 +4214,29 @@ pub fn run_cli() -> Result<()> {
             match sub {
                 "list" => {
                     let mut rows = Vec::new();
-                    for pm in &core.db.profile().mods {
-                        if let Some(entry) = core.db.find_mod(&pm.id) {
+                    for entry in &core.profile.entries {
+                        let ProfileEntry::Mod { id, enabled } = entry else {
+                            continue;
+                        };
+                        if let Some(mod_entry) = core.db.find_mod(id) {
                             rows.push(serde_json::json!({
-                                "id": entry.id,
-                                "name": entry.name,
-                                "enabled": pm.enabled,
+                                "id": mod_entry.id,
+                                "name": mod_entry.name,
+                                "enabled": enabled,
                             }));
                         }
                     }
                     json_or(json, serde_json::json!({ "mods": rows }), || {
-                        for pm in &core.db.profile().mods {
-                            if let Some(entry) = core.db.find_mod(&pm.id) {
-                                println!("{} {:5} {}", if pm.enabled { "+" } else { "-" }, &entry.id[..entry.id.len().min(8)], entry.name);
+                        for entry in &core.profile.entries {
+                            let ProfileEntry::Mod { id, enabled } = entry else {
+                                continue;
+                            };
+                            if let Some(mod_entry) = core.db.find_mod(id) {
+                                println!(
+                                    "{} {}",
+                                    if *enabled { "+" } else { "-" },
+                                    mod_entry.id
+                                );
                             }
                         }
                     });
@@ -3897,10 +4246,19 @@ pub fn run_cli() -> Result<()> {
                         bail!("usage: mod enable|disable <mod-id>");
                     };
                     let enabled = sub == "enable";
-                    let Some(pm) = core.db.profile_mut().mods.iter_mut().find(|m| &m.id == id) else {
+                    let mut found = false;
+                    for entry in &mut core.profile.entries {
+                        if let ProfileEntry::Mod { id: entry_id, enabled: entry_enabled } = entry {
+                            if entry_id == id {
+                                *entry_enabled = enabled;
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
                         bail!("mod not in active profile: {id}");
-                    };
-                    pm.enabled = enabled;
+                    }
+                    core.save_active_profile()?;
                     core.save()?;
                     println!("{} {}", if enabled { "enabled" } else { "disabled" }, id);
                 }
@@ -3980,7 +4338,7 @@ pub fn run_cli() -> Result<()> {
                 bail!("usage: s2mm launch --dry-run");
             }
             let game = core.require_game()?;
-            let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &game, &core.mods_dir(), Some(&core.paths.overwrite));
             let spec = game_launch_spec(&core, &game, &plan)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
@@ -3997,7 +4355,7 @@ pub fn run_cli() -> Result<()> {
                 return Ok(());
             }
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &game, &library, Some(&core.paths.overwrite));
             if sub == "launch" {
                 let spec = game_launch_spec(&core, &game, &plan)?;
                 if launch_dry_run {
@@ -4028,7 +4386,7 @@ pub fn run_cli() -> Result<()> {
                 "farm" => {
                     let _operation = staging.lock_operation()?;
                     staging.ensure_run_stopped()?;
-                    let specs = staging::farm::specs_from_plan(&plan, &core.db);
+                    let specs = staging::farm::specs_from_plan(&plan, &core.profile);
                     let layers = staging::farm::build_layers(&specs, &staging::farm::layers_root(&core.paths.data))?;
                     let value = serde_json::json!({
                         "game": game.path,
@@ -4253,7 +4611,15 @@ pub fn run() {
                 }
             }
             let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
-            let core = Core { paths: paths.clone(), db, cache: PakCache::default(), nexus_user: None, recovery_warnings };
+            let mut core = Core {
+                paths: paths.clone(),
+                db,
+                profile: ProfileData::default(),
+                cache: PakCache::default(),
+                nexus_user: None,
+                recovery_warnings,
+            };
+            core.load_active_profile()?;
             let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
             core.save()?;
             let app_core = AppCore {
@@ -4377,6 +4743,7 @@ mod library_tests {
         Core {
             paths: Arc::new(Paths::new(data.to_path_buf())),
             db: Db::default(),
+            profile: ProfileData::default(),
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
@@ -4518,7 +4885,7 @@ mod library_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let tmp = root.join("mod.new");
-        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        let tmp_file = tmp.join("GameRoot/file.txt");
         std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
         std::fs::write(&tmp_file, b"content").unwrap();
         let src = root.join("overwrite/GameRoot/Stalker2/file.txt");
@@ -4535,7 +4902,7 @@ mod library_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let tmp = root.join("mod.new");
-        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        let tmp_file = tmp.join("GameRoot/file.txt");
         std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
         std::fs::write(&tmp_file, b"content").unwrap();
         let blocked = root.join("overwrite-blocker");
@@ -4891,12 +5258,12 @@ esac
     #[test]
     fn moves_library_to_new_folder() {
         let data = std::env::temp_dir().join(format!("s2mm-library-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
-        std::fs::write(data.join("mods/mod1/files/Mod_P.pak"), b"content").unwrap();
+        std::fs::create_dir_all(data.join("mods/mod1")).unwrap();
+        std::fs::write(data.join("mods/mod1/Mod_P.pak"), b"content").unwrap();
         let core = core_with_library(&data);
         let target = data.join("new-library");
         migrate_library(&core, &target).unwrap();
-        assert_eq!(std::fs::read(target.join("mod1/files/Mod_P.pak")).unwrap(), b"content");
+        assert_eq!(std::fs::read(target.join("mod1/Mod_P.pak")).unwrap(), b"content");
         assert!(!data.join("mods/mod1").exists());
         std::fs::remove_dir_all(data).unwrap();
     }
@@ -4904,7 +5271,7 @@ esac
     #[test]
     fn rejects_non_empty_target() {
         let data = std::env::temp_dir().join(format!("s2mm-library-full-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
+        std::fs::create_dir_all(data.join("mods/mod1")).unwrap();
         std::fs::create_dir_all(data.join("target")).unwrap();
         std::fs::write(data.join("target/existing.txt"), b"x").unwrap();
         let core = core_with_library(&data);
@@ -5566,14 +5933,14 @@ exit 0
         let game_root = root.join("game");
         std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
         let library = data.join("mods");
-        let source = library.join("isl/files/sub/tool.exe");
+        let source = library.join("isl/sub/tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let mut core = core_with_library(&data);
         core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
             "id": "isl",
-            "name": "ISL",
+            "name": "isl",
             "installedAt": 0,
             "updatedAt": 0,
             "layout": {
@@ -5588,7 +5955,9 @@ exit 0
         }))
         .unwrap();
         core.db.mods.push(entry);
-        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        core.profile
+            .entries
+            .push(ProfileEntry::Mod { id: "isl".into(), enabled: true });
         let tool = Tool {
             id: "isl".into(),
             name: "ISL".into(),
@@ -5608,13 +5977,13 @@ exit 0
             program.display()
         );
 
-        core.db
-            .profile_mut()
-            .mods
-            .iter_mut()
-            .find(|mod_entry| mod_entry.id == "isl")
-            .unwrap()
-            .enabled = false;
+        for entry in &mut core.profile.entries {
+            if let ProfileEntry::Mod { id, enabled } = entry {
+                if id == "isl" {
+                    *enabled = false;
+                }
+            }
+        }
         let error = save_tool_paths(&core, &tool)
             .err()
             .expect("disabled mod must not save a physical library tool path");
@@ -5638,7 +6007,7 @@ exit 0
         let game_root = root.join("game");
         std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
         let custom_library = root.join("custom-library");
-        let source = custom_library.join("isl/files/sub/tool.exe");
+        let source = custom_library.join("isl/sub/tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let mut core = core_with_library(&data);
@@ -5646,7 +6015,7 @@ exit 0
         core.db.settings.library_dir = Some(custom_library.to_string_lossy().into_owned());
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
             "id": "isl",
-            "name": "ISL",
+            "name": "isl",
             "installedAt": 0,
             "updatedAt": 0,
             "layout": {
@@ -5661,7 +6030,9 @@ exit 0
         }))
         .unwrap();
         core.db.mods.push(entry);
-        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        core.profile
+            .entries
+            .push(ProfileEntry::Mod { id: "isl".into(), enabled: true });
         let tool = Tool {
             id: "isl".into(),
             name: "ISL".into(),
@@ -5680,13 +6051,13 @@ exit 0
             program.display()
         );
 
-        core.db
-            .profile_mut()
-            .mods
-            .iter_mut()
-            .find(|mod_entry| mod_entry.id == "isl")
-            .unwrap()
-            .enabled = false;
+        for entry in &mut core.profile.entries {
+            if let ProfileEntry::Mod { id, enabled } = entry {
+                if id == "isl" {
+                    *enabled = false;
+                }
+            }
+        }
         let error = save_tool_paths(&core, &tool)
             .err()
             .expect("disabled mod in a custom library must not save a physical path");

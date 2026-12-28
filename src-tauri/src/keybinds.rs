@@ -16,7 +16,7 @@ pub struct Binding {
     pub mod_id: Option<String>,
     pub mod_name: String,
     pub enabled: bool,
-    /// File relative to the mod's files folder.
+    /// File relative to the mod's content root.
     pub file: Option<String>,
     pub line: usize,
     pub action: String,
