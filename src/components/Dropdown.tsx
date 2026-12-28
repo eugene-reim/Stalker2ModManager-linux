@@ -62,6 +62,7 @@ export interface OpenAtOptions {
   align?: DropdownAlign;
   minWidth?: number;
   trigger?: HTMLElement | null;
+  contextTrigger?: HTMLElement | null;
   returnFocus?: HTMLElement | null;
   keyboard?: boolean;
   /** Context menus keep secondary pointerdowns on their trigger for right-click toggling. */
@@ -80,12 +81,15 @@ export interface UseDropdownOptions {
   align?: DropdownAlign;
   disabled?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Resolves the container whose secondary pointerdowns keep this menu open for context toggling. */
+  getContextTrigger?: (trigger: HTMLElement) => HTMLElement | null;
 }
 
 interface OpenState {
   seq: number;
   anchor: DropdownAnchor & { pointer?: boolean };
   trigger: HTMLElement | null;
+  contextTrigger: HTMLElement | null;
   returnFocus: HTMLElement | null;
   align: DropdownAlign;
   minWidth?: number;
@@ -110,8 +114,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
   const rawId = useId();
   const baseId = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
   const menuId = `${baseId}-menu`;
-  const triggerRefs = useRef(new Map<string, HTMLButtonElement>());
-  const triggerRefCallbacks = useRef(new Map<string, (element: HTMLButtonElement | null) => void>());
+  const triggerRef = useCallback((_element: HTMLButtonElement | null) => {}, []);
   const openSeq = useRef(0);
   const [openState, setOpenState] = useState<OpenState | null>(null);
   const openStateRef = useRef<OpenState | null>(null);
@@ -151,6 +154,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
     (element: HTMLElement, opts: { keyboard: boolean; key: string | null }) => {
       if (optionsRef.current.disabled || !element.isConnected) return;
       const rect = element.getBoundingClientRect();
+      const contextTrigger = optionsRef.current.getContextTrigger?.(element) ?? null;
       openWith({
         anchor: {
           left: rect.left,
@@ -161,6 +165,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
           height: rect.height,
         },
         trigger: element,
+        contextTrigger,
         returnFocus: element,
         align: optionsRef.current.align ?? "start",
         minWidth: rect.width,
@@ -181,6 +186,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
       openWith({
         anchor: { left: x, top: y, right: x, bottom: y, width: 0, height: 0, pointer: true },
         trigger: opts.trigger ?? null,
+        contextTrigger: opts.contextTrigger ?? null,
         returnFocus: opts.returnFocus ?? active,
         align: opts.align ?? optionsRef.current.align ?? "start",
         minWidth: opts.minWidth,
@@ -192,25 +198,12 @@ export function useDropdown(options: UseDropdownOptions = {}) {
     [openWith],
   );
 
-  const triggerRefFor = useCallback((triggerKey: string | null) => {
-    const mapKey = triggerKey ?? "";
-    let callback = triggerRefCallbacks.current.get(mapKey);
-    if (!callback) {
-      callback = (element) => {
-        if (element) triggerRefs.current.set(mapKey, element);
-        else triggerRefs.current.delete(mapKey);
-      };
-      triggerRefCallbacks.current.set(mapKey, callback);
-    }
-    return callback;
-  }, []);
-
   const triggerProps = useCallback(
     (key?: string): DropdownTriggerProps => {
       const triggerKey = key ?? null;
       const matchesOpen = openState !== null && (openState.key ?? null) === triggerKey;
       return {
-        ref: triggerRefFor(triggerKey),
+        ref: triggerRef,
         id:
           triggerKey === null
             ? `${baseId}-trigger`
@@ -259,7 +252,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
         },
       };
     },
-    [baseId, close, menuId, openFromElement, openState, role, triggerRefFor],
+    [baseId, close, menuId, openFromElement, openState, role, triggerRef],
   );
 
   const renderMenu = (menu: DropdownMenuOptions): ReactNode => {
@@ -276,6 +269,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
         label={menu.label}
         anchor={openState.anchor}
         trigger={openState.trigger}
+        contextTrigger={openState.contextTrigger}
         returnFocus={openState.returnFocus}
         minWidth={openState.minWidth}
         initialKeyboard={openState.keyboard}
@@ -342,6 +336,7 @@ interface DropdownSurfaceProps {
   label?: string;
   anchor: DropdownAnchor & { pointer?: boolean };
   trigger: HTMLElement | null;
+  contextTrigger: HTMLElement | null;
   returnFocus: HTMLElement | null;
   minWidth?: number;
   initialKeyboard: boolean;
@@ -366,6 +361,7 @@ function DropdownSurface({
   label,
   anchor,
   trigger,
+  contextTrigger,
   returnFocus,
   minWidth,
   initialKeyboard,
@@ -418,6 +414,7 @@ function DropdownSurface({
       if (!(target instanceof Node)) return;
       if (menuEl?.contains(target)) return;
       if (trigger?.contains(target) && (!contextMenu || event.button === 2)) return;
+      if (contextTrigger?.contains(target) && event.button === 2) return;
       onClose("outside");
     };
     const onScroll = (event: Event) => {
@@ -445,7 +442,7 @@ function DropdownSurface({
       window.removeEventListener("resize", onResize);
       window.removeEventListener("blur", onBlur);
     };
-  }, [contextMenu, onClose, trigger]);
+  }, [contextMenu, contextTrigger, onClose, trigger]);
 
   useEffect(
     () => () => {

@@ -140,6 +140,34 @@ try {
     );
   const menuLabels = () => page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim()));
   const menuClosed = () => page.waitForFunction(() => !document.querySelector('[role="menu"]'));
+  const rowPoint = async (id, avoidMenu) =>
+    page.evaluate(
+      ({ id, avoidMenu }) => {
+        const row = document.querySelector(`[data-mod-id="${id}"]`);
+        const rowBox = row.getBoundingClientRect();
+        const menu = avoidMenu ? document.querySelector('[role="menu"]') : null;
+        const menuBox = menu?.getBoundingClientRect();
+        const y = rowBox.top + rowBox.height / 2;
+        for (const ratio of [0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.15, 0.85]) {
+          const x = rowBox.left + rowBox.width * ratio;
+          if (menuBox && x >= menuBox.left - 8 && x <= menuBox.right + 8) continue;
+          const target = document.elementFromPoint(x, y);
+          if (!target || !row.contains(target)) continue;
+          if (target.closest("button, input, textarea, select, a, [role='switch'], [role='checkbox']")) continue;
+          return { x, y };
+        }
+        return { x: rowBox.left + 12, y };
+      },
+      { id, avoidMenu: !!avoidMenu },
+    );
+  const realRightClickRow = async (id, avoidMenu = false) => {
+    const point = await rowPoint(id, avoidMenu);
+    await page.mouse.click(point.x, point.y, { button: "right" });
+  };
+  const realLeftClickRow = async (id, avoidMenu = false) => {
+    const point = await rowPoint(id, avoidMenu);
+    await page.mouse.click(point.x, point.y);
+  };
 
   await rowMenu("overhaul");
   await page.waitForSelector('[role="menu"]');
@@ -262,6 +290,75 @@ try {
     "Open should show the details panel for the clicked mod",
   );
   console.log("PASS right-click keeps the details panel closed; Open opens it");
+
+  // Shared row trigger/context behavior with real pointerdown + contextmenu events.
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  const moreButton = '[aria-label="Actions for Zone Survival Overhaul"]';
+  const readTriggerAria = (selector) =>
+    page.$eval(selector, (el) => ({
+      haspopup: el.getAttribute("aria-haspopup"),
+      expanded: el.getAttribute("aria-expanded"),
+      controls: el.getAttribute("aria-controls"),
+    }));
+
+  await page.click(moreButton);
+  await page.waitForSelector('[role="menu"]');
+  let triggerAria = await readTriggerAria(moreButton);
+  const openMenuId = await page.$eval('[role="menu"]', (el) => el.id);
+  assert.ok(openMenuId, "open menu must expose an id for aria-controls");
+  assert.equal(triggerAria.haspopup, "menu");
+  assert.equal(triggerAria.expanded, "true");
+  assert.equal(triggerAria.controls, openMenuId);
+  await page.click(moreButton);
+  await menuClosed();
+  triggerAria = await readTriggerAria(moreButton);
+  assert.equal(triggerAria.expanded, "false");
+  assert.equal(triggerAria.controls, null);
+  console.log("PASS row actions trigger toggles on re-click and wires ARIA state");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.click(moreButton);
+  await page.waitForSelector('[role="menu"]');
+  await realRightClickRow("overhaul", true);
+  await menuClosed();
+  await delay(100);
+  assert.equal(await page.$('[role="menu"]'), null, "same-row right-click must not reopen a button-opened menu");
+  assert.equal((await readTriggerAria(moreButton)).expanded, "false");
+  console.log("PASS same-row right-click closes a menu opened from the row button");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.focus(moreButton);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("F10");
+  await page.keyboard.up("Shift");
+  await page.waitForSelector('[role="menu"]');
+  assert.equal((await readTriggerAria(moreButton)).expanded, "true");
+  await realRightClickRow("overhaul", true);
+  await menuClosed();
+  await delay(100);
+  assert.equal(await page.$('[role="menu"]'), null, "same-row right-click must not reopen a keyboard-opened menu");
+  console.log("PASS same-row right-click closes a menu opened with Shift+F10");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await realRightClickRow("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await realRightClickRow("overhaul", true);
+  await menuClosed();
+  await delay(100);
+  assert.equal(await page.$('[role="menu"]'), null, "same-row right-click must toggle a pointer-opened menu closed");
+  console.log("PASS same-row right-click toggles a pointer-opened context menu closed");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.click(moreButton);
+  await page.waitForSelector('[role="menu"]');
+  await realLeftClickRow("overhaul", true);
+  await menuClosed();
+  console.log("PASS left click outside closes the row menu");
 
   await open("lang=en");
   await clickNav("Settings");

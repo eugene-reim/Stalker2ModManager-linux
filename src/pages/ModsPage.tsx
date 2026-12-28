@@ -271,7 +271,12 @@ export function ModsPage() {
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastChecked, setLastChecked] = useState<string | null>(null);
-  const modMenu = useDropdown({ role: "menu", size: "sm", align: "start" });
+  const modMenu = useDropdown({
+    role: "menu",
+    size: "sm",
+    align: "start",
+    getContextTrigger: (trigger) => trigger.closest<HTMLElement>("[data-mod-id]"),
+  });
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -439,8 +444,9 @@ export function ModsPage() {
       return;
     }
     // Right-click only targets the mod; the details panel opens on left click
-    // or from the "Open" entry. The row stays the pointer trigger so a
-    // same-row right-click can toggle the menu closed before reopening.
+    // or from the "Open" entry. Right-click opens at the pointer while the
+    // shared controller tracks the row for context toggling, including menus
+    // opened from the row button or keyboard.
     modMenu.openAt(x, y, {
       key: mod.id,
       trigger: trigger ?? undefined,

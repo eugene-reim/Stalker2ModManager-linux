@@ -340,6 +340,11 @@ test("Dropdown trigger props expose ARIA state and keyboard context-menu opening
   assert.match(source, /openFromElement\(event\.currentTarget, \{ keyboard: true/);
   assert.match(source, /contextMenu: opts\.contextMenu \?\? false/);
   assert.match(source, /trigger\?\.contains\(target\) && \(!contextMenu \|\| event\.button === 2\)/);
+  assert.match(source, /contextTrigger\?\.contains\(target\) && event\.button === 2/);
+  assert.match(source, /getContextTrigger\?: \(trigger: HTMLElement\) => HTMLElement \| null/);
+  assert.match(source, /optionsRef\.current\.getContextTrigger\?\.\(element\) \?\? null/);
+  assert.match(source, /contextTrigger=\{openState\.contextTrigger\}/);
+  assert.doesNotMatch(source, /triggerRefs|triggerRefCallbacks/, "trigger ref storage must not retain per-key elements");
 });
 
 test("ModsPage row and context menus use shared Dropdown controller", () => {
@@ -353,6 +358,7 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
   assert.match(source, /contextMenu:\s*true/);
   assert.match(source, /\brenderMenu\(/);
   assert.match(source, /\btriggerProps\(/);
+  assert.match(source, /getContextTrigger:\s*\(trigger\) => trigger\.closest<HTMLElement>\("\[data-mod-id\]"\)/);
   assert.match(source, /menuTriggerProps=\{modMenu\.triggerProps\(m\.id\)\}/);
   assert.match(source, /focus-visible:opacity-100/);
   assert.doesNotMatch(source, /(?<!-)\bfocus:/);
