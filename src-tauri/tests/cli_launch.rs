@@ -55,7 +55,6 @@ fn launch_fixture(platform: &str) -> LaunchFixture {
         "settings": {
             "gamePath": game.to_string_lossy(),
             "platform": platform,
-            "launchMethod": "proton",
             "launchArgs": "--selftest",
             "gameProfile": {
                 "root": game.to_string_lossy(),
@@ -226,8 +225,8 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
 }
 
 #[test]
-fn steam_auto_and_legacy_steam_dry_runs_require_vfs_and_never_open_steam() {
-    for method in ["auto", "steam"] {
+fn stale_launch_methods_do_not_affect_vfs_dry_run() {
+    for method in ["auto", "proton", "steam", "direct", "lutris"] {
         let fixture = launch_fixture("steam");
         rewrite_state(&fixture, |state| {
             state["settings"]["launchMethod"] = serde_json::json!(method);
@@ -304,7 +303,7 @@ fn launch_and_vfs_launch_dry_runs_use_vfs_for_steam_gog_and_lutris_settings() {
 
 #[test]
 fn steam_missing_profile_dry_run_is_actionable_and_never_opens_steam() {
-    for method in ["auto", "proton", "steam"] {
+    for method in ["auto", "proton", "steam", "direct", "lutris"] {
         let fixture = launch_fixture("steam");
         rewrite_state(&fixture, |state| {
             state["settings"]["launchMethod"] = serde_json::json!(method);
