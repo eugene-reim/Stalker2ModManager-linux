@@ -2010,8 +2010,8 @@ fn with_rollback_error(primary: anyhow::Error, rollback: Result<()>) -> anyhow::
     match rollback {
         Ok(()) => primary,
         Err(rollback_error) => primary.context(tr!(
-            "Rolling back the separator change failed: {rollback_error:#}",
-            "Не удалось откатить изменение разделителя: {rollback_error:#}"
+            "Restoring the previous state failed: {rollback_error:#}",
+            "Не удалось восстановить предыдущее состояние: {rollback_error:#}"
         )),
     }
 }
@@ -8056,6 +8056,8 @@ mod separator_tests {
             storage_format::MODLIST_HEADER
         );
         std::fs::write(profiles.join("A Other/modlist.txt"), &other_modlist).unwrap();
+        let default_modlist = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
+        let default_settings = std::fs::read(profiles.join("Default/settings.ini")).unwrap();
         crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
         let blocked_modlist = format!(
             "{}\r\n+Group_separator\r\n",
@@ -8086,6 +8088,14 @@ mod separator_tests {
             std::fs::read_to_string(profiles.join("Z Blocked/modlist.txt")).unwrap(),
             blocked_modlist
         );
+        assert_eq!(
+            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
+            default_modlist
+        );
+        assert_eq!(
+            std::fs::read(profiles.join("Default/settings.ini")).unwrap(),
+            default_settings
+        );
         assert_eq!(core.profile.entries, original_entries);
         assert_eq!(core.profile.collapsed, original_collapsed);
         assert!(!std::fs::read_dir(root.join("data/mods"))
@@ -8093,6 +8103,71 @@ mod separator_tests {
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().starts_with(".s2mm-")));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_separator_rollback_restores_collapsed_settings_on_failure() {
+        let (root, mut core) = fixture("remove-collapse-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![mod_entry("Mod A", true)],
+            BTreeSet::from(["Group".to_string()]),
+        );
+        std::fs::write(
+            profiles.join("Default/settings.ini"),
+            "[Other]\r\nx=1\r\n[UserInterface]\r\ncollapsed_separators=Group\r\nkeep=yes\r\n",
+        )
+        .unwrap();
+        let default_settings = std::fs::read(profiles.join("Default/settings.ini")).unwrap();
+        crate::profiles::create_profile(&profiles, "A Other", Vec::new(), None).unwrap();
+        std::fs::write(
+            profiles.join("A Other/settings.ini"),
+            "[UserInterface]\r\ncollapsed_separators=Group\r\nkeep=other\r\n",
+        )
+        .unwrap();
+        let other_settings = std::fs::read(profiles.join("A Other/settings.ini")).unwrap();
+        crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
+        std::fs::write(
+            profiles.join("Z Blocked/settings.ini"),
+            "[UserInterface]\r\ncollapsed_separators=Group\r\n",
+        )
+        .unwrap();
+        let blocked_settings = std::fs::read(profiles.join("Z Blocked/settings.ini")).unwrap();
+        let before_collapsed = core.profile.collapsed.clone();
+        set_read_only(&profiles.join("Z Blocked"), true);
+
+        assert!(remove_separator_impl(&mut core, "Group_separator").is_err());
+        set_read_only(&profiles.join("Z Blocked"), false);
+
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        assert_eq!(
+            std::fs::read(profiles.join("Default/settings.ini")).unwrap(),
+            default_settings
+        );
+        assert_eq!(
+            std::fs::read(profiles.join("A Other/settings.ini")).unwrap(),
+            other_settings
+        );
+        assert_eq!(
+            std::fs::read(profiles.join("Z Blocked/settings.ini")).unwrap(),
+            blocked_settings
+        );
+        assert_eq!(core.profile.collapsed, before_collapsed);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rollback_error_reports_neutral_context() {
+        let error = with_rollback_error(anyhow!("primary"), Err(anyhow!("restore failed")));
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Restoring the previous state failed"),
+            "{message}"
+        );
+        assert!(!message.contains("separator"), "{message}");
     }
 
     #[test]

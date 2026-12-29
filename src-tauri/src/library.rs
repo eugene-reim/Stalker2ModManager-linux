@@ -1,7 +1,7 @@
 //! S2MM mod library folders, root `meta.ini` metadata and folder scans.
 
-use crate::model::{ModEntry, NexusRef};
 use crate::storage_format;
+use crate::model::{ModEntry, NexusRef};
 use crate::tr;
 use crate::util;
 use anyhow::{bail, Context, Result};
@@ -139,9 +139,7 @@ fn parse_meta_text(text: &str) -> ParsedMeta {
             author: non_empty(raw_author),
             notes: raw_notes,
             installation_file: non_empty(raw_installation),
-            color: raw_color
-                .as_deref()
-                .and_then(storage_format::parse_meta_color),
+            color: raw_color.as_deref().and_then(storage_format::parse_meta_color),
         },
     }
 }
@@ -535,9 +533,7 @@ pub fn create_separator_folder(
     color: Option<u32>,
     backup_dir: Option<&Path>,
 ) -> Result<Option<String>> {
-    if !storage_format::is_separator_folder(folder)
-        || !storage_format::is_modlist_name_valid(folder)
-    {
+    if !storage_format::is_separator_folder(folder) || !storage_format::is_modlist_name_valid(folder) {
         bail!(tr!(
             "Invalid separator folder name",
             "Недопустимое имя папки разделителя"

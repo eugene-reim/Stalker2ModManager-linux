@@ -74,42 +74,77 @@ pub fn snapshot_profiles(root: &Path) -> Result<ProfilesSnapshot> {
     Ok(snapshot)
 }
 
+fn record_first_error(first_error: &mut Option<anyhow::Error>, error: anyhow::Error) {
+    if first_error.is_none() {
+        *first_error = Some(error);
+    }
+}
+
 /// Restores files captured by [`snapshot_profiles`], skipping unchanged files
 /// and removing profile directories created by the failed operation.
 pub fn restore_profiles(root: &Path, snapshot: &ProfilesSnapshot) -> Result<()> {
+    let mut first_error: Option<anyhow::Error> = None;
     for file in &snapshot.files {
-        if std::fs::read(&file.path).ok() == file.content {
+        let unchanged = match std::fs::read(&file.path) {
+            Ok(current) => file.content.as_deref() == Some(current.as_slice()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => file.content.is_none(),
+            Err(_) => false,
+        };
+        if unchanged {
             continue;
         }
         match &file.content {
-            Some(bytes) => util::write_bytes(&file.path, bytes)?,
+            Some(bytes) => {
+                if let Err(error) = util::write_bytes(&file.path, bytes) {
+                    record_first_error(&mut first_error, error);
+                }
+            }
             None => match std::fs::remove_file(&file.path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => record_first_error(&mut first_error, error.into()),
             },
         }
     }
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
+    match std::fs::read_dir(root) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if snapshot.dirs.contains(&name) {
+                    continue;
+                }
+                for file_name in ["modlist.txt", "settings.ini"] {
+                    match std::fs::remove_file(path.join(file_name)) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => record_first_error(&mut first_error, error.into()),
+                    }
+                }
+                match std::fs::remove_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => record_first_error(&mut first_error, error.into()),
+                }
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if snapshot.dirs.contains(&name) {
-                continue;
-            }
-            for file_name in ["modlist.txt", "settings.ini"] {
-                let _ = std::fs::remove_file(path.join(file_name));
-            }
-            let _ = std::fs::remove_dir(&path);
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => record_first_error(&mut first_error, error.into()),
     }
     if !snapshot.root_existed {
-        let _ = std::fs::remove_dir(root);
+        match std::fs::remove_dir(root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => record_first_error(&mut first_error, error.into()),
+        }
     }
-    Ok(())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn safe_existing_name(name: &str) -> bool {
@@ -249,10 +284,9 @@ fn load_profile_impl(
         write_modlist_file(&dir, &entries)?;
     }
     let settings = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
-    let collapsed =
-        storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
-            .into_iter()
-            .collect();
+    let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
+        .into_iter()
+        .collect();
     Ok(ProfileData { entries, collapsed })
 }
 pub fn load_profile(root: &Path, name: &str, known: &BTreeSet<String>) -> Result<ProfileData> {
@@ -270,8 +304,7 @@ fn write_collapsed_settings(dir: &Path, collapsed: &BTreeSet<String>) -> Result<
     let path = dir.join("settings.ini");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let items: Vec<String> = collapsed.iter().cloned().collect();
-    let updated =
-        storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
+    let updated = storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
     if updated != existing || !path.exists() {
         util::write_bytes(&path, updated.as_bytes())?;
     }
@@ -411,7 +444,8 @@ fn ensure_profile_absent(root: &Path, name: &str, allow: Option<&str>) -> Result
             }
         }
     }
-    if root.join(name).exists() && allow != Some(name) {
+    let allowed = allow.is_some_and(|old| storage_format::names_equal_ignore_case(old, name));
+    if root.join(name).exists() && !allowed {
         bail!(tr!(
             "A profile named “{name}” already exists",
             "Профиль с именем «{name}» уже существует",
@@ -596,11 +630,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(name)).unwrap();
             if modlist {
-                std::fs::write(
-                    root.join(name).join("modlist.txt"),
-                    storage_format::MODLIST_HEADER,
-                )
-                .unwrap();
+                std::fs::write(root.join(name).join("modlist.txt"), storage_format::MODLIST_HEADER).unwrap();
             }
         }
         assert_eq!(
@@ -728,10 +758,7 @@ mod tests {
         let root = temp("stable");
         let dir = root.join("Default");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = format!(
-            "{}\r\n+Second\r\n-First\r\n",
-            storage_format::MODLIST_HEADER
-        );
+        let text = format!("{}\r\n+Second\r\n-First\r\n", storage_format::MODLIST_HEADER);
         std::fs::write(dir.join("modlist.txt"), &text).unwrap();
         let data = load_profile(&root, "Default", &known(&["First", "Second"])).unwrap();
         assert_eq!(
@@ -801,8 +828,7 @@ mod tests {
         assert!(settings.contains("; keep comment\r\n"), "{settings}");
         assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
         assert!(settings.contains("keep=yes\r\n"), "{settings}");
-        let collapsed =
-            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+        let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
         assert_eq!(collapsed, vec!["A, B".to_string(), "Group".to_string()]);
         // Re-read through the public loader.
         let roundtrip =
@@ -1091,8 +1117,7 @@ mod tests {
         for name in ["A", "B"] {
             let settings = std::fs::read_to_string(root.join(name).join("settings.ini")).unwrap();
             assert!(settings.contains("otherKey=keep"), "{name}: {settings}");
-            let items =
-                storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+            let items = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
             assert!(items.contains(&"Renamed".to_string()), "{name}: {items:?}");
             assert!(!items.contains(&"Group".to_string()), "{name}: {items:?}");
         }
@@ -1106,6 +1131,102 @@ mod tests {
             std::fs::read(root.join("C/settings.ini")).unwrap(),
             c_before
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_profiles_attempts_all_files_and_returns_first_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("restore-all");
+        for name in ["A Blocked", "B Writable"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("modlist.txt"), format!("{name} original\n")).unwrap();
+        }
+        let mut snapshot = snapshot_profiles(&root).unwrap();
+        let blocked_path = root.join("A Blocked/modlist.txt");
+        if let Some(index) = snapshot
+            .files
+            .iter()
+            .position(|file| file.path == blocked_path)
+        {
+            let blocked = snapshot.files.remove(index);
+            snapshot.files.insert(0, blocked);
+        }
+        std::fs::write(root.join("A Blocked/modlist.txt"), b"changed a").unwrap();
+        std::fs::write(root.join("B Writable/modlist.txt"), b"changed b").unwrap();
+        std::fs::set_permissions(
+            root.join("A Blocked"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let result = restore_profiles(&root, &snapshot);
+        std::fs::set_permissions(
+            root.join("A Blocked"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(root.join("B Writable/modlist.txt")).unwrap(),
+            b"B Writable original\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_profiles_reports_new_directory_cleanup_failure() {
+        let root = temp("restore-cleanup");
+        ensure_default_profile(&root).unwrap();
+        let snapshot = snapshot_profiles(&root).unwrap();
+        let new_dir = root.join("New");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::write(new_dir.join("modlist.txt"), b"x").unwrap();
+        std::fs::write(new_dir.join("keep.txt"), b"keep").unwrap();
+        assert!(restore_profiles(&root, &snapshot).is_err());
+        assert!(!new_dir.join("modlist.txt").exists());
+        assert!(new_dir.join("keep.txt").is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_profiles_removes_profile_tree_created_without_existing_root() {
+        let root = temp("restore-root");
+        let profiles = root.join("profiles");
+        let snapshot = snapshot_profiles(&profiles).unwrap();
+        ensure_default_profile(&profiles).unwrap();
+        assert!(profiles.join("Default/modlist.txt").is_file());
+        restore_profiles(&profiles, &snapshot).unwrap();
+        assert!(!profiles.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_profiles_removes_unreadable_file_absent_from_snapshot() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("restore-unreadable");
+        ensure_default_profile(&root).unwrap();
+        std::fs::remove_file(root.join("Default/settings.ini")).unwrap();
+        let snapshot = snapshot_profiles(&root).unwrap();
+        let settings = root.join("Default/settings.ini");
+        std::fs::write(&settings, b"new").unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = restore_profiles(&root, &snapshot);
+        let exists = settings.exists();
+        if exists {
+            std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!exists);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ensure_profile_absent_allows_case_variant_of_allowed_name() {
+        let root = temp("absent-case");
+        std::fs::create_dir_all(root.join("Моды")).unwrap();
+        std::os::unix::fs::symlink(root.join("Моды"), root.join("моды")).unwrap();
+        ensure_profile_absent(&root, "моды", Some("Моды")).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

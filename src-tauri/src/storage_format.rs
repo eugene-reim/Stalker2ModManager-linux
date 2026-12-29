@@ -1421,11 +1421,7 @@ mod tests {
                 .trim_end_matches(['\r', '\n'])
                 .strip_prefix("[General]\r\ncolor=")
                 .expect("encoded line");
-            assert_eq!(
-                parse_meta_color(literal),
-                Some(argb),
-                "literal {argb:#010x}"
-            );
+            assert_eq!(parse_meta_color(literal), Some(argb), "literal {argb:#010x}");
         }
     }
 
