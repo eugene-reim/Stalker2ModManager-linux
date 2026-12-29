@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -30,7 +31,7 @@ export type DropdownAlign = "start" | "end";
 export type DropdownCloseReason = DropdownDismissReason;
 
 export interface DropdownItem {
-  /** Stable id, also used for keyboard activation tracking. */
+  /** Stable id used for keyed row DOM ids and keyboard activation tracking. */
   key: string;
   label: string;
   icon?: ReactNode;
@@ -98,6 +99,9 @@ interface OpenState {
   key: string | null;
 }
 
+/** Last usable non-menu focus target, so replacing an open menu still restores it. */
+let rememberedReturnFocus: HTMLElement | null = null;
+
 /**
  * Shared dropdown controller: owns open state, trigger/keyboard/pointer
  * anchoring, outside dismissal, focus policy and ARIA ids. Callers render a
@@ -124,6 +128,9 @@ export function useDropdown(options: UseDropdownOptions = {}) {
     (reason: DropdownCloseReason = "toggle") => {
       const state = openStateRef.current;
       if (!state) return;
+      if (reason === "outside") {
+        rememberReturnFocus(usableReturnFocus(state.returnFocus ?? state.trigger));
+      }
       openStateRef.current = null;
       setOpenState(null);
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -155,6 +162,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
       if (optionsRef.current.disabled || !element.isConnected) return;
       const rect = element.getBoundingClientRect();
       const contextTrigger = optionsRef.current.getContextTrigger?.(element) ?? null;
+      rememberReturnFocus(element);
       openWith({
         anchor: {
           left: rect.left,
@@ -179,15 +187,22 @@ export function useDropdown(options: UseDropdownOptions = {}) {
 
   const openAt = useCallback(
     (x: number, y: number, opts: OpenAtOptions = {}) => {
+      const current = openStateRef.current;
+      const preserved = usableReturnFocus(current?.returnFocus ?? current?.trigger ?? null);
+      const explicit = usableReturnFocus(opts.returnFocus ?? null);
+      const activeElement = document.activeElement;
       const active =
-        document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-          ? document.activeElement
-          : null;
+        activeElement instanceof HTMLElement && opts.trigger?.contains(activeElement)
+          ? null
+          : usableReturnFocus(activeElement);
+      const remembered = usableReturnFocus(rememberedReturnFocus);
+      const returnFocus = explicit ?? preserved ?? active ?? remembered;
+      rememberReturnFocus(returnFocus);
       openWith({
         anchor: { left: x, top: y, right: x, bottom: y, width: 0, height: 0, pointer: true },
         trigger: opts.trigger ?? null,
         contextTrigger: opts.contextTrigger ?? null,
-        returnFocus: opts.returnFocus ?? active,
+        returnFocus,
         align: opts.align ?? optionsRef.current.align ?? "start",
         minWidth: opts.minWidth,
         keyboard: opts.keyboard ?? false,
@@ -373,7 +388,10 @@ function DropdownSurface({
   const [keyboard, setKeyboard] = useState(initialKeyboard);
   const [position, setPosition] = useState<DropdownPosition | null>(null);
   const typeaheadRef = useRef<{ query: string; timer: number | null }>({ query: "", timer: null });
+  const previousItemsRef = useRef(items);
   const clampedMinWidth = minWidth === undefined ? undefined : clampDropdownMinWidth(minWidth, window.innerWidth);
+  const activeItem = active !== null ? items[active] : undefined;
+  const activeId = activeItem ? itemDomId(menuId, activeItem.key) : undefined;
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -401,14 +419,37 @@ function DropdownSurface({
   }, [anchor, align, heading, items, size]);
 
   useLayoutEffect(() => {
-    if (active === null) return;
-    const node = document.getElementById(`${menuId}-item-${active}`);
+    const previousItems = previousItemsRef.current;
+    previousItemsRef.current = items;
+    if (previousItems === items) return;
+    setActive((current) => {
+      if (current === null) return initialActiveIndex(items);
+      const previousKey = previousItems[current]?.key;
+      if (previousKey !== undefined) {
+        const nextIndex = items.findIndex((item) => item.key === previousKey);
+        if (nextIndex !== -1 && !items[nextIndex].disabled) return nextIndex;
+      }
+      if (current < items.length && !items[current].disabled) return current;
+      return initialActiveIndex(items);
+    });
+  }, [items]);
+
+  useLayoutEffect(() => {
+    if (!activeId) return;
+    const node = document.getElementById(activeId);
     node?.scrollIntoView({ block: "nearest" });
-  }, [active, menuId]);
+  }, [activeId, menuId]);
+
+  useEffect(() => {
+    if (!position) return;
+    const menuEl = menuRef.current;
+    if (!menuEl) return;
+    if (document.activeElement === menuEl || menuEl.contains(document.activeElement)) return;
+    menuEl.focus({ preventScroll: true });
+  }, [position]);
 
   useEffect(() => {
     const menuEl = menuRef.current;
-    menuEl?.focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
@@ -420,7 +461,13 @@ function DropdownSurface({
     const onScroll = (event: Event) => {
       const target = event.target;
       if (target instanceof Node && menuEl?.contains(target)) return;
-      onClose("scroll");
+      if (target === window || target instanceof Document) {
+        onClose("scroll");
+        return;
+      }
+      if (target instanceof Node && trigger && (trigger.contains(target) || target.contains(trigger))) {
+        onClose("scroll");
+      }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -495,9 +542,20 @@ function DropdownSurface({
       case "Tab": {
         event.preventDefault();
         event.stopPropagation();
-        const target = findAdjacentFocusable(trigger ?? returnFocus, event.shiftKey, menuRef.current);
+        const menuEl = menuRef.current;
+        const reference = resolveTabReference(trigger, returnFocus, menuEl);
+        const target = findAdjacentFocusable(reference, event.shiftKey, menuEl);
         onClose("tab");
-        if (target) target.focus();
+        const fallback =
+          reference && canFocusElement(reference)
+            ? reference
+            : returnFocus && canFocusElement(returnFocus)
+              ? returnFocus
+              : trigger && canFocusElement(trigger)
+                ? trigger
+                : null;
+        const finalTarget = target ?? fallback;
+        if (finalTarget?.isConnected) finalTarget.focus({ preventScroll: true });
         else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         return;
       }
@@ -533,7 +591,7 @@ function DropdownSurface({
       id={menuId}
       role={role}
       aria-label={heading ?? label}
-      aria-activedescendant={active !== null && items[active] ? `${menuId}-item-${active}` : undefined}
+      aria-activedescendant={activeId}
       aria-multiselectable={role === "listbox" ? false : undefined}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
@@ -549,7 +607,7 @@ function DropdownSurface({
       className="dropdown-menu fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(352px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_8px_24px_var(--color-shadow),0_2px_4px_var(--color-shadow-soft)]"
     >
       {heading && (
-        <div className={headingClass} title={heading}>
+        <div role="presentation" className={headingClass} title={heading}>
           {heading}
         </div>
       )}
@@ -577,10 +635,16 @@ function DropdownSurface({
           .filter(Boolean)
           .join(" ");
         return (
-          <div key={item.key}>
-            {item.separated && <div role="separator" className="my-0.5 border-t border-border-subtle" />}
+          <Fragment key={item.key}>
+            {item.separated && (
+              <div
+                role={role === "menu" ? "separator" : "presentation"}
+                aria-hidden={role === "listbox" ? true : undefined}
+                className="my-0.5 border-t border-border-subtle"
+              />
+            )}
             <div
-              id={`${menuId}-item-${index}`}
+              id={itemDomId(menuId, item.key)}
               role={itemRole(role, item)}
               aria-selected={role === "listbox" ? selected : undefined}
               aria-checked={role === "menu" && item.checked !== undefined ? item.checked : undefined}
@@ -601,7 +665,7 @@ function DropdownSurface({
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
               {item.trailing && <span className="shrink-0 text-text-secondary">{item.trailing}</span>}
             </div>
-          </div>
+          </Fragment>
         );
       })}
     </div>,
@@ -610,13 +674,38 @@ function DropdownSurface({
 }
 
 const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
+  "a[href]:not([tabindex='-1'])",
+  "button:not([disabled]):not([tabindex='-1'])",
+  "input:not([disabled]):not([type='hidden']):not([tabindex='-1'])",
+  "select:not([disabled]):not([tabindex='-1'])",
+  "textarea:not([disabled]):not([tabindex='-1'])",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
+
+function sanitizeItemKey(key: string): string {
+  const safe = key.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return safe || "item";
+}
+
+function itemDomId(menuId: string, key: string): string {
+  return `${menuId}-item-${sanitizeItemKey(key)}`;
+}
+
+function isMenuScoped(element: Element): boolean {
+  return !!element.closest('[role="menu"], [role="listbox"]');
+}
+
+function usableReturnFocus(element: Element | null | undefined): HTMLElement | null {
+  if (!(element instanceof HTMLElement)) return null;
+  if (element === document.body || element === document.documentElement) return null;
+  if (!element.isConnected || isMenuScoped(element)) return null;
+  if (!element.matches(FOCUSABLE_SELECTOR) && !element.hasAttribute("tabindex")) return null;
+  return element;
+}
+
+function rememberReturnFocus(element: HTMLElement | null): void {
+  if (element) rememberedReturnFocus = element;
+}
 
 function isVisibleElement(element: HTMLElement): boolean {
   if (element.hasAttribute("hidden")) return false;
@@ -624,6 +713,34 @@ function isVisibleElement(element: HTMLElement): boolean {
   if (rect.width === 0 && rect.height === 0) return false;
   const style = window.getComputedStyle(element);
   return style.display !== "none" && style.visibility !== "hidden";
+}
+
+function isTabbableElement(element: HTMLElement): boolean {
+  if (element.hasAttribute("disabled")) return false;
+  if (element.tabIndex < 0) return false;
+  return element.matches(FOCUSABLE_SELECTOR) && !element.closest("[inert]") && isVisibleElement(element);
+}
+
+function canFocusElement(element: HTMLElement): boolean {
+  if (element.hasAttribute("disabled")) return false;
+  if (element.closest("[inert]") || !isVisibleElement(element)) return false;
+  return isTabbableElement(element) || (element.hasAttribute("tabindex") && element.tabIndex >= -1);
+}
+
+function resolveTabReference(
+  trigger: HTMLElement | null,
+  returnFocus: HTMLElement | null,
+  menu: HTMLElement | null,
+): HTMLElement | null {
+  const candidates = [trigger, returnFocus].filter(
+    (candidate): candidate is HTMLElement => !!candidate && candidate.isConnected && !menu?.contains(candidate),
+  );
+  return (
+    candidates.find((candidate) => isTabbableElement(candidate)) ??
+    candidates.find((candidate) => canFocusElement(candidate)) ??
+    candidates[0] ??
+    null
+  );
 }
 
 function findAdjacentFocusable(
@@ -636,16 +753,21 @@ function findAdjacentFocusable(
       !el.hasAttribute("disabled") &&
       !el.closest("[inert]") &&
       !menu?.contains(el) &&
+      el.tabIndex >= 0 &&
       isVisibleElement(el),
   );
   if (!reference || !reference.isConnected) return null;
   const index = elements.indexOf(reference);
   if (index !== -1) return backward ? (elements[index - 1] ?? null) : (elements[index + 1] ?? null);
-  for (const el of elements) {
-    const relation = reference.compareDocumentPosition(el);
-    if (backward ? relation & Node.DOCUMENT_POSITION_PRECEDING : relation & Node.DOCUMENT_POSITION_FOLLOWING) {
-      return el;
+  if (backward) {
+    for (let index = elements.length - 1; index >= 0; index -= 1) {
+      const el = elements[index];
+      if (reference.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) return el;
     }
+    return null;
   }
-  return backward ? (elements[elements.length - 1] ?? null) : (elements[0] ?? null);
+  for (const el of elements) {
+    if (reference.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) return el;
+  }
+  return null;
 }

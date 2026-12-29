@@ -117,7 +117,7 @@ function ModRow({
   checked: boolean;
   onToggle: (shift: boolean) => void;
   menuTriggerProps: DropdownTriggerProps;
-  onContextMenu: (x: number, y: number, trigger: HTMLElement) => void;
+  onContextMenu: (x: number, y: number, trigger: HTMLElement, returnFocus: HTMLElement | null) => void;
 }) {
   const { state: appState, setSelectedMod, setOptionsFor } = useStore();
   const steamOnly = appState?.settings.platform === "gog" && /Magazines Rechambered/i.test(mod.name);
@@ -128,16 +128,37 @@ function ModRow({
   });
   const style = { transform: CSS.Translate.toString(transform), transition };
   const checkboxShift = useRef(false);
+  const contextReturnFocus = useRef<HTMLElement | null>(null);
+  const captureContextFocus = () => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !active.closest('[role="menu"], [role="listbox"]')
+    ) {
+      contextReturnFocus.current = active;
+    }
+  };
 
   return (
     <div
       ref={setNodeRef}
       style={style}
       data-mod-id={mod.id}
+      tabIndex={-1}
+      onPointerDown={(e) => {
+        if (e.button === 2) captureContextFocus();
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 2) captureContextFocus();
+      }}
       onClick={(e) => (selecting ? onToggle(e.shiftKey) : setSelectedMod(mod.id))}
       onContextMenu={(e) => {
         e.preventDefault();
-        onContextMenu(e.clientX, e.clientY, e.currentTarget);
+        const returnFocus = contextReturnFocus.current;
+        contextReturnFocus.current = null;
+        onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
       className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-line px-3 transition-colors ${
         checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
@@ -438,7 +459,13 @@ export function ModsPage() {
     await reorderTo(arrayMove(ids, ids.indexOf(String(e.active.id)), ids.indexOf(String(e.over.id))));
   };
 
-  const openModMenu = (mod: ModView, x: number, y: number, trigger?: HTMLElement | null) => {
+  const openModMenu = (
+    mod: ModView,
+    x: number,
+    y: number,
+    trigger?: HTMLElement | null,
+    returnFocus?: HTMLElement | null,
+  ) => {
     if (modMenu.open && modMenu.openKey === mod.id) {
       modMenu.close("toggle");
       return;
@@ -450,6 +477,7 @@ export function ModsPage() {
     modMenu.openAt(x, y, {
       key: mod.id,
       trigger: trigger ?? undefined,
+      returnFocus: returnFocus ?? undefined,
       align: "start",
       keyboard: false,
       contextMenu: true,
@@ -903,7 +931,7 @@ export function ModsPage() {
                     checked={checked.has(m.id)}
                     onToggle={(shift) => toggleChecked(m.id, shift)}
                     menuTriggerProps={modMenu.triggerProps(m.id)}
-                    onContextMenu={(x, y, trigger) => openModMenu(m, x, y, trigger)}
+                    onContextMenu={(x, y, trigger, returnFocus) => openModMenu(m, x, y, trigger, returnFocus)}
                   />
                 ))}
               </SortableContext>

@@ -248,12 +248,35 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.match(source, /computeDropdownPosition/);
   assert.match(source, /clampDropdownMinWidth/);
   assert.match(source, /shouldRestoreFocus\(reason\)/);
-  assert.match(source, /\[active, menuId\]/);
+  assert.match(source, /\[activeId, menuId\]/);
+  assert.doesNotMatch(source, /\[active, menuId\]/);
   assert.doesNotMatch(source, /\[active, items, menuId\]/);
   assert.match(source, /scrollIntoView/);
   assert.match(source, /pointerdown/);
   assert.match(source, /Escape/);
   assert.match(source, /Tab/);
+  assert.match(source, /position\) return;[\s\S]*?menuEl\.focus/);
+  assert.match(source, /usableReturnFocus/);
+  assert.match(source, /rememberReturnFocus/);
+  assert.match(source, /let rememberedReturnFocus/);
+  assert.match(source, /const preserved = usableReturnFocus\(current\?\.returnFocus/);
+  assert.match(source, /opts\.trigger\?\.contains\(activeElement\)/);
+  assert.match(source, /rememberReturnFocus\(usableReturnFocus\(state\.returnFocus \?\? state\.trigger\)\)/);
+  assert.match(source, /previousItemsRef/);
+  assert.match(source, /items\.findIndex\(\(item\) => item\.key === previousKey\)/);
+  assert.match(source, /function sanitizeItemKey/);
+  assert.match(source, /itemDomId\(menuId, item\.key\)/);
+  assert.match(source, /<Fragment key=\{item\.key\}>/);
+  assert.match(source, /<div role="presentation" className=\{headingClass\}/);
+  assert.match(source, /role=\{role === "menu" \? "separator" : "presentation"\}/);
+  assert.match(source, /aria-hidden=\{role === "listbox" \? true : undefined\}/);
+  assert.match(source, /target === window \|\| target instanceof Document/);
+  assert.match(source, /trigger\.contains\(target\) \|\| target\.contains\(trigger\)/);
+  assert.match(source, /resolveTabReference\(trigger, returnFocus, menuEl\)/);
+  assert.match(source, /for \(let index = elements\.length - 1; index >= 0; index -= 1\)/);
+  assert.match(source, /reference\.compareDocumentPosition\(el\) & Node\.DOCUMENT_POSITION_PRECEDING/);
+  assert.doesNotMatch(source, /item-\$\{index\}/);
+  assert.doesNotMatch(source, /<div key=\{item\.key\}>/);
   for (const token of [
     "bg-overlay",
     "border border-border-overlay",
@@ -281,6 +304,10 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.match(source, /\{\.\.\.triggerProps\}/);
   assert.match(source, /dropdown-trigger/);
   assert.match(source, /useMemo/);
+  assert.match(source, /sm:\s*"h-7 pl-2 pr-1\.5 text-xs"/);
+  assert.match(source, /md:\s*"h-9 pl-2\.5 pr-2 text-sm"/);
+  assert.match(source, /rounded-md border bg-control/);
+  assert.equal((source.match(/rounded-md/g) ?? []).length, 1, "Select radius must be defined once");
   assert.match(source, /max-w-full/);
   assert.match(source, /min-w-0 flex-1 truncate/);
   assert.match(source, /checked: option\.value === value/);
@@ -397,6 +424,12 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
     /onContextMenu=\{\(e\) => \{[\s\S]*?e\.clientX[\s\S]*?e\.clientY[\s\S]*?e\.currentTarget/,
     "row right-click must open at the pointer and keep the row as trigger",
   );
+  assert.match(source, /onPointerDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
+  assert.match(source, /onMouseDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
+  assert.match(source, /!active\.closest\('\[role="menu"\], \[role="listbox"\]'\)/);
+  assert.match(source, /onContextMenu=\{\(x, y, trigger, returnFocus\) => openModMenu\(m, x, y, trigger, returnFocus\)\}/);
+  assert.match(source, /returnFocus: returnFocus \?\? undefined/);
+  assert.match(source, /tabIndex=\{-1\}/);
   assert.doesNotMatch(source, /from "\.\.\/components\/Menu"/);
   assert.doesNotMatch(source, /<Menu\b/);
   assert.doesNotMatch(source, /\bMenuItem\b/);

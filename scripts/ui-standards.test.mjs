@@ -345,8 +345,9 @@ test("control primitives use only sm/md canonical sizes", () => {
   assertIncludes(empty, ["font-display text-xl font-semibold tracking-wide text-text"], "Empty");
 
   const select = readFileSync("src/components/Select.tsx", "utf8");
-  assert.match(select, /sm:\s*"h-7 rounded-md pl-2 pr-1\.5 text-xs"/);
-  assert.match(select, /md:\s*"h-9 rounded-md pl-2\.5 pr-2 text-sm"/);
+  assert.match(select, /sm:\s*"h-7 pl-2 pr-1\.5 text-xs"/);
+  assert.match(select, /md:\s*"h-9 pl-2\.5 pr-2 text-sm"/);
+  assert.match(select, /rounded-md border/);
   assert.match(select, /import \{ Dropdown/);
   assert.match(select, /role="listbox"/);
   assert.match(select, /\{\.\.\.triggerProps\}/);

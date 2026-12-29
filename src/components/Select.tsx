@@ -38,8 +38,8 @@ export function Select({
 }) {
   const current = options.find((option) => option.value === value);
   const sizes = {
-    sm: "h-7 rounded-md pl-2 pr-1.5 text-xs",
-    md: "h-9 rounded-md pl-2.5 pr-2 text-sm",
+    sm: "h-7 pl-2 pr-1.5 text-xs",
+    md: "h-9 pl-2.5 pr-2 text-sm",
   } as const;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
