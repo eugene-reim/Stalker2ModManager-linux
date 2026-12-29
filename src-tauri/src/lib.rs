@@ -1885,18 +1885,23 @@ async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVie
     .await
 }
 
+fn set_enabled_impl(c: &mut Core, ids: &[String], enabled: bool) -> Result<()> {
+    for entry in &mut c.profile.entries {
+        if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
+            if ids.contains(id) {
+                *entry_enabled = enabled;
+            }
+        }
+    }
+    c.save_active_profile()?;
+    c.save()?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        for entry in &mut c.profile.entries {
-            if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
-                if ids.contains(id) {
-                    *entry_enabled = enabled;
-                }
-            }
-        }
-        c.save_active_profile()?;
-        c.save()?;
+        set_enabled_impl(c, &ids, enabled)?;
         Ok(c.state_view())
     })
     .await
@@ -1993,7 +1998,25 @@ fn send_mods_to_separator_impl(
     Ok(())
 }
 
-fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Result<()> {
+fn remove_dir_all_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn with_rollback_error(primary: anyhow::Error, rollback: Result<()>) -> anyhow::Error {
+    match rollback {
+        Ok(()) => primary,
+        Err(rollback_error) => primary.context(tr!(
+            "Rolling back the separator change failed: {rollback_error:#}",
+            "Не удалось откатить изменение разделителя: {rollback_error:#}"
+        )),
+    }
+}
+
+fn separator_folder_from_name(name: &str) -> Result<String> {
     let display = name.trim();
     if display.is_empty() {
         bail!(tr!(
@@ -2011,10 +2034,22 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
             name = display
         ));
     }
+    Ok(folder)
+}
+
+fn ensure_separator_folder_available(
+    c: &Core,
+    folder: &str,
+    allow_id: Option<&str>,
+) -> Result<()> {
     let mods_dir = c.mods_dir();
     let existing = library::existing_folder_names(&mods_dir);
-    if existing.iter().any(|entry| entry.eq_ignore_ascii_case(&folder))
-        || c.db.mods.iter().any(|m| m.id.eq_ignore_ascii_case(&folder))
+    let matches_candidate = |name: &str| {
+        !allow_id.is_some_and(|id| storage_format::names_equal_ignore_case(name, id))
+            && storage_format::names_equal_ignore_case(name, folder)
+    };
+    if existing.iter().any(|entry| matches_candidate(entry))
+        || c.db.mods.iter().any(|m| matches_candidate(&m.id))
     {
         bail!(tr!(
             "A library folder named “{folder}” already exists",
@@ -2022,6 +2057,13 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
             folder = folder
         ));
     }
+    Ok(())
+}
+
+fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Result<()> {
+    let folder = separator_folder_from_name(name)?;
+    ensure_separator_folder_available(c, &folder, None)?;
+    let mods_dir = c.mods_dir();
     let color = c
         .db
         .settings
@@ -2029,13 +2071,14 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
         .as_deref()
         .and_then(storage_format::hex_color_to_argb);
     let backup_dir = c.paths.data.join("meta-ini-backups");
+    let root = c.profiles_root();
+    let profiles_snapshot = profiles::snapshot_profiles(&root)?;
+    let original_profile = c.profile.clone();
     if let Err(error) = library::create_separator_folder(&mods_dir, &folder, color, Some(&backup_dir))
     {
-        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-        return Err(error);
+        let cleanup = remove_dir_all_if_exists(&mods_dir.join(&folder));
+        return Err(with_rollback_error(error, cleanup));
     }
-    let root = c.profiles_root();
-    let old_entries = c.profile.entries.clone();
     let insert_at = above_id
         .and_then(|target| {
             c.profile
@@ -2047,31 +2090,23 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
     c.profile
         .entries
         .insert(insert_at, ProfileEntry::Separator { id: folder.clone() });
-    if let Err(error) = c.save_active_profile() {
-        c.profile.entries = old_entries;
-        let _ = c.save_active_profile();
-        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-        return Err(error);
-    }
-    let known = c.known_folders();
-    let active = c.db.active_profile.clone();
-    for profile_name in profiles::scan_profiles(&root) {
-        if profile_name == active {
-            continue;
+    let result = (|| -> Result<()> {
+        c.save_active_profile()?;
+        let known = c.known_folders();
+        let active = c.db.active_profile.clone();
+        for profile_name in profiles::scan_profiles(&root) {
+            if profile_name == active {
+                continue;
+            }
+            profiles::load_profile(&root, &profile_name, &known)?;
         }
-        if let Err(error) = profiles::load_profile(&root, &profile_name, &known) {
-            let _ = profiles::update_all_modlists(&root, |entries| {
-                let before = entries.len();
-                entries.retain(|entry| {
-                    !matches!(entry, ProfileEntry::Separator { id } if id == &folder)
-                });
-                before != entries.len()
-            });
-            c.profile.entries = old_entries;
-            let _ = c.save_active_profile();
-            let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-            return Err(error);
-        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore_profiles = profiles::restore_profiles(&root, &profiles_snapshot);
+        let restore_folder = remove_dir_all_if_exists(&mods_dir.join(&folder));
+        c.profile = original_profile;
+        return Err(with_rollback_error(error, restore_profiles.and(restore_folder)));
     }
     Ok(())
 }
@@ -2109,91 +2144,50 @@ fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
     ensure_no_active_run(c)?;
     let mods_dir = c.mods_dir();
     resolve_separator_dir(&mods_dir, id)?;
-    let display = name.trim();
-    if display.is_empty() {
-        bail!(tr!(
-            "Separator name must not be empty",
-            "Имя разделителя не должно быть пустым"
-        ));
-    }
-    let new_folder = storage_format::separator_folder_name(display);
-    if !storage_format::is_modlist_name_valid(&new_folder)
-        || new_folder.to_ascii_lowercase().starts_with(".s2mm-")
-    {
-        bail!(tr!(
-            "Invalid separator name: {name}",
-            "Недопустимое имя разделителя: {name}",
-            name = display
-        ));
-    }
-    let existing = library::existing_folder_names(&mods_dir);
-    if existing
-        .iter()
-        .any(|entry| !entry.eq_ignore_ascii_case(id) && entry.eq_ignore_ascii_case(&new_folder))
-        || c.db
-            .mods
-            .iter()
-            .any(|m| m.id != id && m.id.eq_ignore_ascii_case(&new_folder))
-    {
-        bail!(tr!(
-            "A library folder named “{new_folder}” already exists",
-            "Папка библиотеки с именем «{new_folder}» уже существует",
-            new_folder = new_folder
-        ));
-    }
+    let new_folder = separator_folder_from_name(name)?;
+    ensure_separator_folder_available(c, &new_folder, Some(id))?;
     if new_folder == id {
         return Ok(());
     }
     let old_display = storage_format::separator_display_name(id).to_string();
     let new_display = storage_format::separator_display_name(&new_folder).to_string();
     let old_id = id.to_string();
-    library::rename_separator_folder(&mods_dir, &old_id, &new_folder)?;
     let root = c.profiles_root();
-    let update_modlists = |from: &str, to: &str| -> Result<()> {
+    let profiles_snapshot = profiles::snapshot_profiles(&root)?;
+    let original_profile = c.profile.clone();
+    library::rename_separator_folder(&mods_dir, &old_id, &new_folder)?;
+    let result = (|| -> Result<()> {
         profiles::update_all_modlists(&root, |entries| {
             let mut changed = false;
             for entry in entries.iter_mut() {
                 if let ProfileEntry::Separator { id } = entry {
-                    if id == from {
-                        *id = to.to_string();
+                    if id == &old_id {
+                        *id = new_folder.clone();
                         changed = true;
                     }
                 }
             }
             changed
-        })
-    };
-    if let Err(error) = update_modlists(&old_id, &new_folder) {
-        let _ = update_modlists(&new_folder, &old_id);
-        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-        return Err(error);
-    }
-    let update_collapsed = |from: &str, to: &str| -> Result<()> {
-        profiles::update_all_collapsed(&root, |set| {
-            if set.remove(from) {
-                set.insert(to.to_string());
-                true
-            } else {
-                false
-            }
-        })
-    };
-    if old_display != new_display {
-        if let Err(error) = update_collapsed(&old_display, &new_display) {
-            let _ = update_collapsed(&new_display, &old_display);
-            let _ = update_modlists(&new_folder, &old_id);
-            let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-            return Err(error);
-        }
-    }
-    if let Err(error) = c.load_active_profile() {
+        })?;
         if old_display != new_display {
-            let _ = update_collapsed(&new_display, &old_display);
+            profiles::update_all_collapsed(&root, |set| {
+                if set.remove(&old_display) {
+                    set.insert(new_display.clone());
+                    true
+                } else {
+                    false
+                }
+            })?;
         }
-        let _ = update_modlists(&new_folder, &old_id);
-        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-        let _ = c.load_active_profile();
-        return Err(error);
+        c.load_active_profile()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore_profiles = profiles::restore_profiles(&root, &profiles_snapshot);
+        let restore_folder =
+            library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
+        c.profile = original_profile;
+        return Err(with_rollback_error(error, restore_profiles.and(restore_folder)));
     }
     Ok(())
 }
@@ -2203,17 +2197,47 @@ fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
     let mods_dir = c.mods_dir();
     resolve_separator_dir(&mods_dir, id)?;
     let display = storage_format::separator_display_name(id).to_string();
-    library::remove_separator_folder(&mods_dir, id)?;
     let root = c.profiles_root();
-    profiles::update_all_modlists(&root, |entries| {
-        let before = entries.len();
-        entries.retain(|entry| {
-            !matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id)
-        });
-        before != entries.len()
+    let profiles_snapshot = profiles::snapshot_profiles(&root)?;
+    let original_profile = c.profile.clone();
+    let separator_dir = mods_dir.join(id);
+    let staged_name = format!(
+        ".s2mm-separator-remove-{}_separator",
+        uuid::Uuid::new_v4().simple()
+    );
+    let staged = mods_dir.join(&staged_name);
+    util::move_path(&separator_dir, &staged).with_context(|| {
+        tr!(
+            "Removing separator folder {id}",
+            "Удаление папки разделителя {id}",
+            id = id
+        )
     })?;
-    profiles::update_all_collapsed(&root, |set| set.remove(&display))?;
-    c.load_active_profile()?;
+    let result = (|| -> Result<()> {
+        profiles::update_all_modlists(&root, |entries| {
+            let before = entries.len();
+            entries.retain(|entry| {
+                !matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id)
+            });
+            before != entries.len()
+        })?;
+        profiles::update_all_collapsed(&root, |set| set.remove(&display))?;
+        c.load_active_profile()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore_profiles = profiles::restore_profiles(&root, &profiles_snapshot);
+        let restore_folder =
+            util::move_path(&staged, &separator_dir).map_err(anyhow::Error::from);
+        c.profile = original_profile;
+        return Err(with_rollback_error(error, restore_profiles.and(restore_folder)));
+    }
+    if let Err(error) = library::remove_separator_folder(&mods_dir, &staged_name) {
+        c.recovery_warnings.push(tr!(
+            "The removed separator folder could not be deleted: {error:#}",
+            "Не удалось удалить папку удалённого разделителя: {error:#}"
+        ));
+    }
     Ok(())
 }
 
@@ -2263,34 +2287,44 @@ fn set_collapsed_impl(c: &mut Core, ids: &[String], collapsed: bool) -> Result<(
             next.remove(&display);
         }
     }
+    profiles::save_collapsed(&c.profiles_root(), &c.db.active_profile, &next)?;
     c.profile.collapsed = next;
-    profiles::save_collapsed(
-        &c.profiles_root(),
-        &c.db.active_profile,
-        &c.profile.collapsed,
-    )?;
     Ok(())
 }
 
 fn rescan_state_impl(c: &mut Core) -> Result<()> {
     ensure_no_active_run(c)?;
-    let library_dir = c.mods_dir();
-    let backup_dir = c.paths.data.join("meta-ini-backups");
-    let scan = library::scan_with_backup(&library_dir, &c.db.mods, Some(&backup_dir))?;
-    let known = library::all_folder_names(&scan);
-    c.recovery_warnings.extend(scan.warnings);
-    c.db.mods = scan.mods;
     let root = c.profiles_root();
-    profiles::ensure_default_profile(&root)?;
-    let names = profiles::scan_profiles(&root);
-    if !names.is_empty() && !names.iter().any(|name| name == &c.db.active_profile) {
-        c.db.active_profile = names[0].clone();
+    let profiles_snapshot = profiles::snapshot_profiles(&root)?;
+    let original_db = c.db.clone();
+    let original_profile = c.profile.clone();
+    let original_warnings = c.recovery_warnings.clone();
+    let result = (|| -> Result<()> {
+        let library_dir = c.mods_dir();
+        let backup_dir = c.paths.data.join("meta-ini-backups");
+        let scan = library::scan_with_backup(&library_dir, &c.db.mods, Some(&backup_dir))?;
+        let known = library::all_folder_names(&scan);
+        c.recovery_warnings.extend(scan.warnings);
+        c.db.mods = scan.mods;
+        profiles::ensure_default_profile(&root)?;
+        let names = profiles::scan_profiles(&root);
+        if !names.is_empty() && !names.iter().any(|name| name == &c.db.active_profile) {
+            c.db.active_profile = names[0].clone();
+        }
+        for name in &names {
+            profiles::load_profile(&root, name, &known)?;
+        }
+        c.load_active_profile()?;
+        c.save()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore = profiles::restore_profiles(&root, &profiles_snapshot);
+        c.db = original_db;
+        c.profile = original_profile;
+        c.recovery_warnings = original_warnings;
+        return Err(with_rollback_error(error, restore));
     }
-    for name in &names {
-        profiles::load_profile(&root, name, &known)?;
-    }
-    c.load_active_profile()?;
-    c.save()?;
     Ok(())
 }
 
@@ -7094,6 +7128,23 @@ mod separator_tests {
     }
 
     #[test]
+    fn separator_collisions_and_case_only_rename_use_unicode_lowercase() {
+        let (root, mut core) = fixture("cyrillic");
+        add_separator_folder(&root, "Группа_separator", None);
+        assert!(create_separator_impl(&mut core, "ГРУППА", None).is_err());
+        assert!(!root.join("data/mods/ГРУППА_separator").exists());
+        add_separator_folder(&root, "Другое_separator", None);
+        assert!(rename_separator_impl(&mut core, "Другое_separator", "ГРУППА").is_err());
+        assert!(root.join("data/mods/Другое_separator").is_dir());
+        assert!(!root.join("data/mods/ГРУППА_separator").exists());
+
+        rename_separator_impl(&mut core, "Группа_separator", "группа").unwrap();
+        assert!(root.join("data/mods/группа_separator").is_dir());
+        assert!(!root.join("data/mods/Группа_separator").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn set_separator_color_roundtrips_hex_preserves_meta_and_tracks_last_color() {
         let (root, mut core) = fixture("color");
         let meta_path = root.join("data/mods/Group_separator/meta.ini");
@@ -7170,6 +7221,52 @@ mod separator_tests {
             })
             .unwrap();
         assert_eq!(separator, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn set_enabled_skips_separator_ids_and_keeps_plus_modlist_lines() {
+        let (root, mut core) = fixture("set-enabled");
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", true),
+            ],
+            Default::default(),
+        );
+
+        set_enabled_impl(
+            &mut core,
+            &["Mod A".into(), "Group_separator".into()],
+            false,
+        )
+        .unwrap();
+        let expected = vec![
+            mod_entry("Mod A", false),
+            sep_entry("Group_separator"),
+            mod_entry("Mod B", true),
+            mod_entry("Mod C", false),
+            mod_entry("Mod D", false),
+            mod_entry("Mod E", false),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+        let modlist = std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt"))
+            .unwrap();
+        assert!(modlist.contains("+Group_separator\r\n"), "{modlist}");
+        assert!(!modlist.contains("-Group_separator"), "{modlist}");
+        assert!(modlist.contains("-Mod A\r\n"), "{modlist}");
+
+        set_enabled_impl(&mut core, &["Group_separator".into()], false).unwrap();
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(
+            std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt")).unwrap(),
+            modlist
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -7837,6 +7934,243 @@ mod separator_tests {
         let modlist = std::fs::read_to_string(data.join("profiles/Default/modlist.txt")).unwrap();
         assert!(modlist.contains("+Mod A\r\n"), "{modlist}");
         assert!(!modlist.contains("Renamed Mod"), "{modlist}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn set_read_only(path: &Path, read_only: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if read_only { 0o555 } else { 0o755 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn create_separator_rollback_restores_profiles_and_folder_on_normalization_failure() {
+        let (root, mut core) = fixture("create-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        crate::profiles::create_profile(&profiles, "A Other", Vec::new(), None).unwrap();
+        let other_modlist = format!(
+            "{}\r\n# keep comment\r\n+Ghost\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("A Other/modlist.txt"), &other_modlist).unwrap();
+        crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
+        let blocked_modlist = format!("{}\r\n+Mod A\r\n", storage_format::MODLIST_HEADER);
+        std::fs::write(profiles.join("Z Blocked/modlist.txt"), &blocked_modlist).unwrap();
+        let default_modlist = format!(
+            "{}\r\n# keep active comment\r\n+Mod E\r\n+Mod D\r\n+Mod C\r\n+Mod B\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("Default/modlist.txt"), &default_modlist).unwrap();
+        let original_entries = core.profile.entries.clone();
+        let original_collapsed = core.profile.collapsed.clone();
+        set_read_only(&profiles.join("Z Blocked"), true);
+
+        assert!(create_separator_impl(&mut core, "Fresh", None).is_err());
+        set_read_only(&profiles.join("Z Blocked"), false);
+
+        assert!(!root.join("data/mods/Fresh_separator").exists());
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("A Other/modlist.txt")).unwrap(),
+            other_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Z Blocked/modlist.txt")).unwrap(),
+            blocked_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Default/modlist.txt")).unwrap(),
+            default_modlist
+        );
+        assert_eq!(core.profile.entries, original_entries);
+        assert_eq!(core.profile.collapsed, original_collapsed);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_separator_rollback_restores_profile_files_on_update_failure() {
+        let (root, mut core) = fixture("rename-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![mod_entry("Mod A", true), sep_entry("Group_separator")],
+            Default::default(),
+        );
+        let default_modlist = format!(
+            "{}\r\n# keep default comment\r\n+Group_separator\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("Default/modlist.txt"), &default_modlist).unwrap();
+        crate::profiles::create_profile(&profiles, "A Other", Vec::new(), None).unwrap();
+        let other_modlist = format!(
+            "{}\r\n# keep other comment\r\n+Group_separator\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("A Other/modlist.txt"), &other_modlist).unwrap();
+        crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
+        let blocked_modlist = format!(
+            "{}\r\n+Group_separator\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("Z Blocked/modlist.txt"), &blocked_modlist).unwrap();
+        let original_entries = core.profile.entries.clone();
+        set_read_only(&profiles.join("Z Blocked"), true);
+
+        assert!(rename_separator_impl(&mut core, "Group_separator", "Renamed").is_err());
+        set_read_only(&profiles.join("Z Blocked"), false);
+
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        assert!(!root.join("data/mods/Renamed_separator").exists());
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Default/modlist.txt")).unwrap(),
+            default_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("A Other/modlist.txt")).unwrap(),
+            other_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Z Blocked/modlist.txt")).unwrap(),
+            blocked_modlist
+        );
+        assert_eq!(core.profile.entries, original_entries);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_separator_rollback_restores_folder_and_profiles_on_failure() {
+        let (root, mut core) = fixture("remove-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", Some(0xFF123456));
+        std::fs::write(root.join("data/mods/Group_separator/keep.txt"), b"keep").unwrap();
+        save_active(
+            &mut core,
+            &root,
+            vec![mod_entry("Mod A", true), sep_entry("Group_separator")],
+            BTreeSet::from(["Group".to_string()]),
+        );
+        crate::profiles::create_profile(&profiles, "A Other", Vec::new(), None).unwrap();
+        let other_modlist = format!(
+            "{}\r\n# keep other comment\r\n+Group_separator\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("A Other/modlist.txt"), &other_modlist).unwrap();
+        crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
+        let blocked_modlist = format!(
+            "{}\r\n+Group_separator\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("Z Blocked/modlist.txt"), &blocked_modlist).unwrap();
+        let original_entries = core.profile.entries.clone();
+        let original_collapsed = core.profile.collapsed.clone();
+        set_read_only(&profiles.join("Z Blocked"), true);
+
+        assert!(remove_separator_impl(&mut core, "Group_separator").is_err());
+        set_read_only(&profiles.join("Z Blocked"), false);
+
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        assert_eq!(
+            std::fs::read(root.join("data/mods/Group_separator/keep.txt")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            crate::library::separator_color(&root.join("data/mods"), "Group_separator"),
+            Some(0xFF123456)
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("A Other/modlist.txt")).unwrap(),
+            other_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Z Blocked/modlist.txt")).unwrap(),
+            blocked_modlist
+        );
+        assert_eq!(core.profile.entries, original_entries);
+        assert_eq!(core.profile.collapsed, original_collapsed);
+        assert!(!std::fs::read_dir(root.join("data/mods"))
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".s2mm-")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn set_collapsed_failure_keeps_in_memory_state_unchanged() {
+        let (root, mut core) = fixture("collapsed-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![mod_entry("Mod A", true), sep_entry("Group_separator")],
+            Default::default(),
+        );
+        let settings_path = profiles.join("Default/settings.ini");
+        std::fs::remove_file(&settings_path).unwrap();
+        std::fs::create_dir(&settings_path).unwrap();
+        let before_collapsed = core.profile.collapsed.clone();
+
+        assert!(set_collapsed_impl(&mut core, &["Group_separator".into()], true).is_err());
+
+        assert_eq!(core.profile.collapsed, before_collapsed);
+        let state = core.state_view();
+        let collapsed = state.entries.iter().find_map(|entry| match entry {
+            ListEntry::Separator {
+                id, collapsed, ..
+            } if id == "Group_separator" => Some(*collapsed),
+            _ => None,
+        });
+        assert_eq!(collapsed, Some(false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rescan_failure_restores_database_profiles_and_state() {
+        let (root, mut core) = fixture("rescan-rollback");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        let original_mods = core.db.mods.clone();
+        let original_active = core.db.active_profile.clone();
+        let original_profile = core.profile.clone();
+        let original_warnings = core.recovery_warnings.clone();
+        let new_mod = root.join("data/mods/New Mod");
+        std::fs::create_dir_all(&new_mod).unwrap();
+        std::fs::write(new_mod.join("content.txt"), b"x").unwrap();
+        crate::profiles::create_profile(&profiles, "A Other", Vec::new(), None).unwrap();
+        let other_modlist = format!(
+            "{}\r\n# keep other\r\n+Ghost\r\n+Mod A\r\n",
+            storage_format::MODLIST_HEADER
+        );
+        std::fs::write(profiles.join("A Other/modlist.txt"), &other_modlist).unwrap();
+        crate::profiles::create_profile(&profiles, "Z Blocked", Vec::new(), None).unwrap();
+        let blocked_modlist = format!("{}\r\n+Mod A\r\n", storage_format::MODLIST_HEADER);
+        std::fs::write(profiles.join("Z Blocked/modlist.txt"), &blocked_modlist).unwrap();
+        let default_modlist = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
+        set_read_only(&profiles.join("Z Blocked"), true);
+
+        assert!(rescan_state_impl(&mut core).is_err());
+        set_read_only(&profiles.join("Z Blocked"), false);
+
+        assert_eq!(
+            serde_json::to_value(&core.db.mods).unwrap(),
+            serde_json::to_value(&original_mods).unwrap()
+        );
+        assert_eq!(core.db.active_profile, original_active);
+        assert_eq!(core.profile, original_profile);
+        assert_eq!(core.recovery_warnings, original_warnings);
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("A Other/modlist.txt")).unwrap(),
+            other_modlist
+        );
+        assert_eq!(
+            std::fs::read_to_string(profiles.join("Z Blocked/modlist.txt")).unwrap(),
+            blocked_modlist
+        );
+        assert_eq!(
+            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
+            default_modlist
+        );
+        assert!(new_mod.is_dir());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

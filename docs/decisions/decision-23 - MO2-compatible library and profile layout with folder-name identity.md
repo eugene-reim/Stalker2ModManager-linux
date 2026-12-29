@@ -54,10 +54,12 @@ produced a second source of truth for shared metadata.
   profile and normalizes other profiles; rename and remove update every
   profile modlist and collapsed list; color/reset writes `meta.ini` and the
   last separator color; collapse writes only the active profile settings.ini;
-  send-mods and combined reorder update the active profile. Folder and profile
-  updates roll back on failure. Case-insensitive collisions are rejected;
-  color is validated hex stored as a raw MO2 QColor and reused as the last
-  separator color for new separators.
+  send-mods and combined reorder update the active profile. Separator folder
+  and profile updates restore the previous folder, profile files and in-memory
+  state on failure and report rollback failures. Case-insensitive collisions
+  are rejected using Unicode lowercase folding; color is validated hex stored
+  as a raw MO2 QColor and reused as the last separator color for new
+  separators.
 - Mod priority is dense over mods only: profile position defines priority
   (first is highest), disabled mods keep a slot, and separators are skipped
   from planning, conflicts and obsolete checks. Inserting or moving separators

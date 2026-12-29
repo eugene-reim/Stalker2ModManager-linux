@@ -1,7 +1,7 @@
 //! S2MM mod library folders, root `meta.ini` metadata and folder scans.
 
-use crate::storage_format;
 use crate::model::{ModEntry, NexusRef};
+use crate::storage_format;
 use crate::tr;
 use crate::util;
 use anyhow::{bail, Context, Result};
@@ -139,7 +139,9 @@ fn parse_meta_text(text: &str) -> ParsedMeta {
             author: non_empty(raw_author),
             notes: raw_notes,
             installation_file: non_empty(raw_installation),
-            color: raw_color.as_deref().and_then(storage_format::parse_meta_color),
+            color: raw_color
+                .as_deref()
+                .and_then(storage_format::parse_meta_color),
         },
     }
 }
@@ -533,7 +535,9 @@ pub fn create_separator_folder(
     color: Option<u32>,
     backup_dir: Option<&Path>,
 ) -> Result<Option<String>> {
-    if !storage_format::is_separator_folder(folder) || !storage_format::is_modlist_name_valid(folder) {
+    if !storage_format::is_separator_folder(folder)
+        || !storage_format::is_modlist_name_valid(folder)
+    {
         bail!(tr!(
             "Invalid separator folder name",
             "Недопустимое имя папки разделителя"
@@ -571,17 +575,18 @@ pub fn rename_separator_folder(mods_root: &Path, old: &str, new: &str) -> Result
             old = old
         ));
     }
-    let collision = existing_folder_names(mods_root)
-        .iter()
-        .any(|name| !name.eq_ignore_ascii_case(old) && name.eq_ignore_ascii_case(new));
-    if (new_dir.exists() && !old.eq_ignore_ascii_case(new)) || collision {
+    let collision = existing_folder_names(mods_root).iter().any(|name| {
+        !storage_format::names_equal_ignore_case(name, old)
+            && storage_format::names_equal_ignore_case(name, new)
+    });
+    if (new_dir.exists() && !storage_format::names_equal_ignore_case(old, new)) || collision {
         bail!(tr!(
             "A separator folder named “{new}” already exists",
             "Папка разделителя с именем «{new}» уже существует",
             new = new
         ));
     }
-    if old.eq_ignore_ascii_case(new) {
+    if storage_format::names_equal_ignore_case(old, new) {
         let temp = mods_root.join(format!(
             ".s2mm-separator-rename-{}",
             uuid::Uuid::new_v4().simple()
@@ -641,14 +646,14 @@ pub fn rename_mod_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
             old = old
         ));
     }
-    if new_dir.exists() && !old.eq_ignore_ascii_case(new) {
+    if new_dir.exists() && !storage_format::names_equal_ignore_case(old, new) {
         bail!(tr!(
             "A mod folder named “{new}” already exists",
             "Папка мода с именем «{new}» уже существует",
             new = new
         ));
     }
-    if old.eq_ignore_ascii_case(new) {
+    if storage_format::names_equal_ignore_case(old, new) {
         let temp = mods_root.join(format!(".s2mm-rename-{}", uuid::Uuid::new_v4().simple()));
         util::move_path(&old_dir, &temp)?;
         if let Err(error) = util::move_path(&temp, &new_dir) {
@@ -958,6 +963,10 @@ mod tests {
         assert_eq!(std::fs::read(mods.join("my mod/file.pak")).unwrap(), b"x");
         rename_mod_folder(&mods, "my mod", "Renamed").unwrap();
         assert!(mods.join("Renamed/file.pak").is_file());
+        rename_mod_folder(&mods, "Renamed", "Переименован").unwrap();
+        rename_mod_folder(&mods, "Переименован", "переименован").unwrap();
+        assert!(mods.join("переименован/file.pak").is_file());
+        assert!(!mods.join("Переименован").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1084,6 +1093,22 @@ mod tests {
         assert!(!mods.join("Renamed Group_separator").exists());
         assert!(remove_separator_folder(&mods, "Renamed Group_separator").is_err());
         assert!(remove_separator_folder(&mods, "Mod Folder").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_separator_folder_rejects_unicode_case_collision() {
+        let root = temp("sep-cyrillic");
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        create_separator_folder(&mods, "Группа_separator", None, None).unwrap();
+        create_separator_folder(&mods, "Другое_separator", None, None).unwrap();
+
+        assert!(rename_separator_folder(&mods, "Другое_separator", "группа_separator").is_err());
+        assert!(mods.join("Другое_separator").is_dir());
+        rename_separator_folder(&mods, "Группа_separator", "группа_separator").unwrap();
+        assert!(mods.join("группа_separator").is_dir());
+        assert!(!mods.join("Группа_separator").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
