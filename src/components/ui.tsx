@@ -13,8 +13,11 @@ import {
 import { Check, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
 import {
+  SEPARATOR_THEME_COLORS as THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
+  contrastRatio,
   markerContrastOutline as markerContrastOutlineTint,
+  relativeLuminance,
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
@@ -251,10 +254,29 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
+export function SectionTitle({
+  children,
+  secondary,
+  right,
+  as: Heading = "h2",
+  truncate = false,
+  className = "",
+}: {
+  children: ReactNode;
+  secondary?: ReactNode;
+  right?: ReactNode;
+  as?: "h2" | "h3";
+  truncate?: boolean;
+  className?: string;
+}) {
   return (
-    <div className="mb-3 flex items-center justify-between gap-3">
-      <h2 className="label-caps text-[15px] text-muted">{children}</h2>
+    <div className={`mb-3 flex items-center justify-between gap-3 ${className}`}>
+      <Heading className={`label-caps text-[15px] text-muted ${truncate ? "min-w-0 truncate" : ""}`}>
+        {children}
+        {secondary && (
+          <span className="ml-2 font-sans text-xs font-normal normal-case tracking-normal text-dim">{secondary}</span>
+        )}
+      </Heading>
       {right}
     </div>
   );
@@ -300,15 +322,46 @@ export function PageHeader({
   );
 }
 
-export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-lg border border-line bg-panel p-4 ${className}`}>{children}</div>;
+export function Panel({
+  children,
+  className = "",
+  as: Tag = "div",
+  surface = "panel",
+  selected = false,
+  ...rest
+}: HTMLAttributes<HTMLElement> & {
+  children: ReactNode;
+  className?: string;
+  as?: "div" | "fieldset";
+  surface?: "panel" | "inset" | "canvas" | "raised";
+  selected?: boolean;
+}) {
+  const surfaceClass =
+    surface === "inset" ? "bg-bg/40" : surface === "canvas" ? "bg-bg" : surface === "raised" ? "bg-raised" : "bg-panel";
+  return (
+    <Tag
+      className={`rounded-lg border ${selected ? "border-accent" : "border-line"} ${surfaceClass} p-4 ${className}`}
+      {...rest}
+    >
+      {children}
+    </Tag>
+  );
 }
 
-export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+export function CardButton({
+  surface = "panel",
+  selected = false,
+  className = "",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { surface?: "panel" | "raised"; selected?: boolean }) {
+  const surfaceClass = surface === "raised" ? "bg-raised" : "bg-panel";
   return (
     <button
       type="button"
-      className={`rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
+      className={`rounded-lg border ${
+        selected ? "border-accent" : "border-line-strong"
+      } ${surfaceClass} px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
       {...rest}
     >
       {children}
@@ -319,15 +372,29 @@ export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttr
 export function TextButton({
   size = "md",
   tone = "accent",
+  underline = true,
   className = "",
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { size?: "sm" | "md"; tone?: "accent" | "ok" | "danger" }) {
-  const toneClass = tone === "danger" ? "text-danger" : tone === "ok" ? "text-ok" : "text-accent";
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  size?: "sm" | "md";
+  tone?: "accent" | "ok" | "danger" | "muted" | "dim";
+  underline?: boolean;
+}) {
+  const toneClass =
+    tone === "danger"
+      ? "text-danger"
+      : tone === "ok"
+        ? "text-ok"
+        : tone === "muted"
+          ? "text-muted hover:text-text"
+          : tone === "dim"
+            ? "text-dim hover:text-muted"
+            : "text-accent";
   return (
     <button
       type="button"
-      className={`${toneClass} hover:underline disabled:opacity-40 disabled:no-underline ${
+      className={`${toneClass} ${underline ? "hover:underline" : ""} disabled:opacity-40 disabled:no-underline ${
         size === "sm" ? "text-xs" : "text-sm"
       } ${className}`}
       {...rest}
@@ -426,6 +493,7 @@ export function Radio({
   onChange: (v: boolean) => void;
   onClick?: () => void;
   disabled?: boolean;
+  // String-only accessible name rendered through aria-label; use aria-describedby for rich descriptions.
   label?: string;
   name?: string;
   value?: string;
@@ -526,14 +594,6 @@ const COLOR_PRESETS = [
   "#5d4037",
 ];
 
-// Mirrors the --color-bg, --color-panel and --color-text tokens in
-// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
-const THEME_COLORS = {
-  bg: "#121311",
-  panel: "#191a16",
-  text: "#e9e5d8",
-} as const;
-
 export function normalizeHexColor(value: string): string | null {
   const raw = value.trim();
   if (!raw) return null;
@@ -548,21 +608,6 @@ function hexToRgb(hex: string): [number, number, number] {
     parseInt(hex.slice(3, 5), 16),
     parseInt(hex.slice(5, 7), 16),
   ];
-}
-
-function srgbToLinear(channel: number): number {
-  const value = channel / 255;
-  return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
-}
-
-function relativeLuminance([red, green, blue]: [number, number, number]): number {
-  return 0.2126 * srgbToLinear(red) + 0.7152 * srgbToLinear(green) + 0.0722 * srgbToLinear(blue);
-}
-
-function contrastRatio(first: number, second: number): number {
-  const lighter = Math.max(first, second);
-  const darker = Math.min(first, second);
-  return (lighter + 0.05) / (darker + 0.05);
 }
 
 export function readableTextOn(color: string | null | undefined): string {

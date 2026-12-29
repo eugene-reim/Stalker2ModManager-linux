@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
+  SEPARATOR_STATUS_COLORS,
+  SEPARATOR_THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
   markerContrastOutline,
+  resolveThemeColor,
   separatorRowBackground,
   separatorRowForeground,
 } from "../src/components/separator-tint.mjs";
@@ -180,6 +183,15 @@ function assertIncludes(source, values, label) {
   }
 }
 
+function openingTag(source, name, token) {
+  const pattern = new RegExp(`<${name}\\b`, "g");
+  for (const match of source.matchAll(pattern)) {
+    const tag = extractTag(source, match.index);
+    if (tag.includes(token)) return tag;
+  }
+  return "";
+}
+
 test("shared primitives export the standardized component set", () => {
   const source = readFileSync("src/components/ui.tsx", "utf8");
   const names = [
@@ -215,25 +227,70 @@ test("shared primitives export the standardized component set", () => {
     ["mb-2 flex items-center justify-between gap-3", "label-caps text-xs text-dim"],
     "SubsectionTitle",
   );
-  assertIncludes(exportedBlock(source, "Panel"), ["rounded-lg border border-line bg-panel p-4"], "Panel");
+  assertIncludes(
+    exportedBlock(source, "Panel"),
+    [
+      "rounded-lg border",
+      'as?: "div" | "fieldset"',
+      'surface = "panel"',
+      "selected = false",
+      "border-accent",
+      "border-line",
+      "bg-panel",
+      "bg-bg/40",
+      "bg-bg",
+      "bg-raised",
+      "p-4",
+    ],
+    "Panel",
+  );
   assertIncludes(
     exportedBlock(source, "CardButton"),
-    ["rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40"],
+    [
+      "rounded-lg border",
+      'surface = "panel"',
+      "selected = false",
+      "border-line-strong",
+      "border-accent",
+      "bg-panel",
+      "bg-raised",
+      "px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40",
+    ],
     "CardButton",
   );
   assertIncludes(
     exportedBlock(source, "TextButton"),
     [
       'tone = "accent"',
-      'tone?: "accent" | "ok" | "danger"',
+      'tone?: "accent" | "ok" | "danger" | "muted" | "dim"',
+      "underline = true",
+      "underline?: boolean",
+      'underline ? "hover:underline" : ""',
       "text-accent",
       "text-ok",
       "text-danger",
-      "hover:underline disabled:opacity-40 disabled:no-underline",
+      "text-muted hover:text-text",
+      "text-dim hover:text-muted",
+      "disabled:opacity-40 disabled:no-underline",
       "text-xs",
       "text-sm",
     ],
     "TextButton",
+  );
+  assertIncludes(
+    exportedBlock(source, "SectionTitle"),
+    [
+      'as: Heading = "h2"',
+      'as?: "h2" | "h3"',
+      "secondary",
+      "right",
+      "truncate = false",
+      "min-w-0 truncate",
+      "className",
+      "label-caps text-[15px] text-muted",
+      "font-sans text-xs font-normal normal-case tracking-normal text-dim",
+    ],
+    "SectionTitle",
   );
   const tabs = exportedBlock(source, "Tabs");
   assert.match(tabs, /aria-selected=/);
@@ -275,6 +332,7 @@ test("shared primitives export the standardized component set", () => {
   assert.match(radio, /disabled=\{disabled\}/);
   assert.match(radio, /onChange=\{/);
   assert.match(radio, /label\?: string/);
+  assert.doesNotMatch(radio, /label\?: ReactNode/);
   assert.match(radio, /aria-label=\{label\}/);
   assert.match(radio, /aria-describedby=\{describedBy\}/);
   assert.doesNotMatch(radio, /role="radio"/);
@@ -335,23 +393,46 @@ test("ColorModal exposes accessible preset, custom and hex controls", () => {
 
 test("separator contrast derives from theme tokens with WCAG luminance", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const tint = readFileSync("src/components/separator-tint.mjs", "utf8");
   const styles = readFileSync("src/styles.css", "utf8");
   for (const token of ["--color-bg: #121311", "--color-panel: #191a16", "--color-text: #e9e5d8"]) {
     assert.ok(styles.includes(token), `styles.css must define ${token}`);
   }
+  assert.deepEqual(SEPARATOR_THEME_COLORS, {
+    bg: "#121311",
+    panel: "#191a16",
+    text: "#e9e5d8",
+  });
+  assert.deepEqual(SEPARATOR_STATUS_COLORS, {
+    ok: "#8bb662",
+    danger: "#d9654a",
+    info: "#7fb0c4",
+  });
+  for (const [token, value] of [
+    ["--color-ok", SEPARATOR_STATUS_COLORS.ok],
+    ["--color-danger", SEPARATOR_STATUS_COLORS.danger],
+    ["--color-info", SEPARATOR_STATUS_COLORS.info],
+  ]) {
+    assert.ok(styles.includes(`${token}: ${value}`), `styles.css must match separator status token ${token}`);
+  }
   assert.match(
-    ui,
-    /const THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
-    "ui.tsx must document theme token constants matching styles.css",
+    tint,
+    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
+    "separator-tint.mjs must document theme token constants matching styles.css",
   );
+  assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
   const readable = exportedBlock(ui, "readableTextOn");
   assert.match(readable, /THEME_COLORS/);
   assert.match(readable, /relativeLuminance/);
   assert.match(readable, /contrastRatio/);
   assert.doesNotMatch(readable, />\s*142/, "contrast must not use the old 0..255 threshold");
   for (const value of ["0.03928", "2.4", "0.2126", "0.7152", "0.0722", "0.05"]) {
-    assert.ok(ui.includes(value), `ui.tsx must use WCAG contrast value ${value}`);
+    assert.ok(tint.includes(value), `separator-tint.mjs must use WCAG contrast value ${value}`);
   }
+  assert.doesNotMatch(ui, /const THEME_COLORS = \{/);
+  assert.doesNotMatch(ui, /function srgbToLinear/);
+  assert.doesNotMatch(ui, /function relativeLuminance/);
+  assert.doesNotMatch(ui, /function contrastRatio/);
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   assertIncludes(
     page,
@@ -419,6 +500,9 @@ test("types and devMock share the separator contracts", () => {
   assert.match(mock, /case "remove_mod"/);
   assert.match(mock, /case "remove_mods"/);
   assert.match(mock, /priority: index \+ 1|priority: position \+ 1|priority: .*\+ 1/);
+  assert.doesNotMatch(mock, /\bpriority:\s*0\b/);
+  const createSeparator = mock.slice(mock.indexOf('case "create_separator":'), mock.indexOf('case "rename_separator":'));
+  assert.match(createSeparator, /entries = withEntryPriorities\(next\)/);
 });
 
 test("soft separator tint mixes colors with the panel at 42% and keeps readable contrast", () => {
@@ -465,7 +549,18 @@ test("marker contrast outline guards dark scrollbar markers without changing the
     "#e9e5d8",
     "translucent fills composite over a custom track color too",
   );
-  assert.equal(markerContrastOutline("var(--color-danger)"), null, "unparseable runtime colors keep their fill");
+  assert.equal(resolveThemeColor("var(--color-danger)"), "#d9654a", "status theme tokens resolve for contrast checks");
+  assert.equal(
+    markerContrastOutline("var(--color-bg)"),
+    "#e9e5d8",
+    "CSS variable marker fills resolve before measuring contrast",
+  );
+  assert.equal(
+    markerContrastOutline("var(--color-danger)", "#121311", 10),
+    "#e9e5d8",
+    "resolved status tokens participate in the marker contrast threshold",
+  );
+  assert.equal(markerContrastOutline("var(--color-unknown)"), null, "unknown runtime colors keep their fill");
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   assert.match(page, /markerContrastOutline\(/);
   assert.match(page, /backgroundColor: mark\.color/);
@@ -533,6 +628,34 @@ test("separator menu uses approved submenus and modal actions", () => {
   }
   assert.doesNotMatch(page, /mods\.separator\.resetColor/);
   assert.match(page, /setCreateDialog\(\{ aboveId: [^}]*entries\[index \+ 1\]/);
+});
+
+test("separator follow-up copy and priority error handling match the contract", () => {
+  const en = JSON.parse(readFileSync("src/locales/en.json", "utf8"));
+  const ru = JSON.parse(readFileSync("src/locales/ru.json", "utf8"));
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assert.equal(typeof en["mods.separator.createUnavailable"], "string");
+  assert.ok(en["mods.separator.createUnavailable"].length > 0);
+  assert.notEqual(en["mods.separator.createUnavailable"], en["mods.separator.moveUnavailable"]);
+  assert.equal(typeof ru["mods.separator.createUnavailable"], "string");
+  assert.ok(ru["mods.separator.createUnavailable"].trim().length > 0);
+  assert.ok(en["settings.modList.scrollbarColorsHint"].includes("scroll bar"));
+  assert.ok(en["settings.modList.scrollbarMarksHint"].includes("scroll bar"));
+  assert.equal(en["settings.modList.scrollbarColorsHint"].includes("rail"), false);
+  assert.equal(en["settings.modList.scrollbarMarksHint"].includes("rail"), false);
+  assert.equal(ru["mods.separator.infoModsValue"], "{total} ({enabled} включено)");
+  assert.match(
+    page,
+    /t\("mods\.separator\.createUnavailable"\)/,
+    "ModsPage must use the createUnavailable message key",
+  );
+  const priorityDialogTag = openingTag(page, "PriorityDialog", "onSubmit");
+  assert.ok(priorityDialogTag, "ModsPage must render PriorityDialog");
+  assert.match(
+    priorityDialogTag,
+    /onSubmit=\{async\s*\([^)]*\)\s*=>\s*\{[\s\S]*?if\s*\(\s*await\s+[\w.]+\([^)]*\)\s*\)\s*[^}]*\(null\)/,
+    "priority dialog must close only when the awaited move succeeds",
+  );
 });
 
 test("mod list scrollbar overlay replaces the separate marks rail", () => {
@@ -678,10 +801,9 @@ test("keyboard and overlay contracts preserved", () => {
   assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
 
   const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
-  assert.match(options, /<fieldset\b/);
+  assert.match(options, /<Panel as="fieldset"/);
   assert.match(options, /<label\b[\s\S]*?<Radio\b/);
   assert.doesNotMatch(options, /role="radio"/);
-  assert.match(options, /g\.kind === "atMostOne"/);
   assert.match(options, /g\.kind === "all"/);
   const radioTag = options.match(/<Radio\b[\s\S]*?\/>/)?.[0] ?? "";
   assertIncludes(
@@ -695,6 +817,12 @@ test("keyboard and overlay contracts preserved", () => {
       "onClick={() => {",
     ],
     "OptionsDialog Radio",
+  );
+  const radioClick = radioTag.match(/onClick=\{\(\) => \{([\s\S]*?)\}\}/)?.[1] ?? "";
+  assert.match(
+    radioClick,
+    /if \(checked && g\.kind === "atMostOne"\) toggle\(g, o\);/,
+    "OptionsDialog Radio onClick must keep the atMostOne deselect branch inside the handler",
   );
   const checkboxTag = options.match(/<Checkbox\b[\s\S]*?\/>/)?.[0] ?? "";
   assertIncludes(
@@ -714,8 +842,10 @@ test("confirmation dialogs use the shared in-app alert dialog", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
   assert.doesNotMatch(ui, /@tauri-apps\/plugin-dialog/);
   assert.doesNotMatch(ui, /export function confirmDialog\b/);
-  assert.match(ui, /export const Button = forwardRef/);
-  assert.match(ui, /ref=\{ref\}/);
+  const button = exportedBlock(ui, "Button");
+  assert.match(button, /export const Button = forwardRef/);
+  assert.match(button, /<button\b/);
+  assert.match(button, /ref=\{ref\}/);
   const modal = exportedBlock(ui, "Modal");
   assert.match(modal, /role\?: "dialog" \| "alertdialog"/);
   assert.match(modal, /role = "dialog"/);
@@ -737,6 +867,94 @@ test("confirmation dialogs use the shared in-app alert dialog", () => {
 
   const main = readFileSync("src/main.tsx", "utf8");
   assert.match(main, /<ConfirmHost\s*\/>/);
+});
+
+test("deferred UI minor follow-ups use primitive contracts", () => {
+  const shell = readFileSync("src/components/Shell.tsx", "utf8");
+  const keybinds = readFileSync("src/pages/KeybindsPage.tsx", "utf8");
+  const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
+  const mcm = readFileSync("src/pages/McmPage.tsx", "utf8");
+  const setup = readFileSync("src/pages/SetupScreen.tsx", "utf8");
+  const tweaks = readFileSync("src/pages/TweaksPage.tsx", "utf8");
+
+  assert.match(
+    shell,
+    /<TextButton[\s\S]*?tone="dim"[\s\S]*?underline=\{false\}[\s\S]*?onClick=\{\(\) => setPage\("settings"\)\}/,
+  );
+  assert.doesNotMatch(shell, /text-dim hover:text-muted/);
+  assert.match(shell, /shrink! justify-start! gap-2!/);
+  assert.match(shell, /rounded-r-none!/);
+  assert.match(shell, /rounded-l-none!/);
+
+  for (const [name, source, toggle] of [
+    ["Shell", shell, "setCopy"],
+    ["KeybindsPage", keybinds, "setOnlyActive"],
+    ["McmPage", mcm, "setShowText"],
+  ]) {
+    assert.doesNotMatch(
+      source,
+      /<label\b(?:(?!<\/label>)[\s\S])*<Checkbox\b/,
+      `${name} must not wrap Checkbox in a label element`,
+    );
+    assert.ok(
+      source.includes(`onClick={() => ${toggle}((value) => !value)}`),
+      `${name} checkbox text wrapper must toggle explicitly`,
+    );
+  }
+
+  assertIncludes(
+    openingTag(options, "SectionTitle", 'as="h3"'),
+    ['as="h3"', 'className="mb-0!"'],
+    "OptionsDialog SectionTitle",
+  );
+  const keybindsSectionTitle = openingTag(keybinds, "SectionTitle", "keybinds.conflictOnly");
+  assert.ok(keybindsSectionTitle, "KeybindsPage must render the conflict SectionTitle");
+  assertIncludes(
+    keybindsSectionTitle,
+    ["secondary={", 'source === "game"', 't("keybinds.conflictOnly")'],
+    "KeybindsPage SectionTitle secondary",
+  );
+  assert.doesNotMatch(keybinds, /font-sans text-xs font-normal normal-case tracking-normal text-dim/);
+  assertIncludes(openingTag(mcm, "SectionTitle", "truncate"), ["truncate"], "McmPage SectionTitle");
+
+  assertIncludes(
+    openingTag(options, "Panel", 'as="fieldset"'),
+    ['as="fieldset"', 'surface="inset"', "key={g.id}", 'className="p-3!"'],
+    "OptionsDialog option group Panel",
+  );
+  assertIncludes(
+    openingTag(options, "Panel", 'surface="canvas"'),
+    [
+      'surface="canvas"',
+      'className="flex aspect-video items-center justify-center overflow-hidden p-0!"',
+    ],
+    "OptionsDialog preview Panel",
+  );
+  assertIncludes(
+    openingTag(setup, "CardButton", 'surface={active ? "raised" : "panel"}'),
+    ['surface={active ? "raised" : "panel"}', "selected={active}"],
+    "SetupScreen detected game CardButton",
+  );
+  assertIncludes(
+    openingTag(setup, "Panel", 'surface="raised"'),
+    ['surface="raised"', "selected", 'aria-current="true"'],
+    "SetupScreen manual game Panel",
+  );
+  assertIncludes(
+    openingTag(tweaks, "CardButton", 'surface="raised"'),
+    ['surface="raised"', 'className="hover:border-accent/60"'],
+    "TweaksPage import CardButton",
+  );
+  assert.doesNotMatch(tweaks, /bg-raised!/);
+
+  assertIncludes(
+    openingTag(mcm, "span", "max-w-full truncate"),
+    [
+      'className="block max-w-full truncate font-mono text-xs text-dim"',
+      "title={dir ?? undefined}",
+    ],
+    "McmPage empty directory path",
+  );
 });
 
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {

@@ -82,6 +82,7 @@ export function McmPage() {
 
   if (!state) return null;
   const mcm = state.tools.mcm;
+  const showTextLabel = t("mcm.showText");
   const value = (l: SaveLeaf) => (l.pointer in draft ? draft[l.pointer] : l.value);
   const dirty = Object.keys(draft).length;
 
@@ -146,7 +147,9 @@ export function McmPage() {
           <Empty icon={<ListChecks size={44} />} title={t("mcm.empty.title")}>
             {t("mcm.empty.body")}
             <br />
-            <span className="font-mono text-xs text-dim">{dir}</span>
+            <span className="block max-w-full truncate font-mono text-xs text-dim" title={dir ?? undefined}>
+              {dir}
+            </span>
           </Empty>
         ) : (
           <>
@@ -170,10 +173,13 @@ export function McmPage() {
                 placeholder={t("mcm.filterPlaceholder")}
                 aria-label={t("mcm.filterLabel")}
               />
-              <label className="flex items-center gap-2 text-xs text-muted">
-                <Checkbox checked={showText} onChange={setShowText} label={t("mcm.showText")} />
-                {t("mcm.showText")}
-              </label>
+              <span
+                className="flex cursor-pointer items-center gap-2 text-xs text-muted"
+                onClick={() => setShowText((value) => !value)}
+              >
+                <Checkbox checked={showText} onChange={setShowText} label={showTextLabel} />
+                <span>{showTextLabel}</span>
+              </span>
             </div>
 
             {dir && (
@@ -200,7 +206,7 @@ export function McmPage() {
               <div className="mt-5 space-y-5">
                 {visible.map(([group, leaves]) => (
                   <section key={group}>
-                    <SectionTitle>
+                    <SectionTitle truncate>
                       <span title={group}>{group}</span>
                     </SectionTitle>
                     <Panel className="divide-y divide-line p-0!">

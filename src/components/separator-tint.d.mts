@@ -5,6 +5,16 @@ export const SEPARATOR_THEME_COLORS: {
   text: "#e9e5d8";
 };
 
+export const SEPARATOR_STATUS_COLORS: {
+  ok: "#8bb662";
+  danger: "#d9654a";
+  info: "#7fb0c4";
+};
+
+export function relativeLuminance(rgb: readonly [number, number, number]): number;
+
+export function contrastRatio(first: number, second: number): number;
+
 export function separatorRowBackground(
   color: string | null | undefined,
   panel?: string,
@@ -16,6 +26,8 @@ export function separatorRowForeground(
   panel?: string,
   opacity?: number,
 ): string;
+
+export function resolveThemeColor(color: string | null | undefined): string | null | undefined;
 
 export function markerContrastOutline(
   color: string | null | undefined,

@@ -60,6 +60,7 @@ export function KeybindsPage() {
   };
 
   const modConflicts = [...conflicts.values()].filter((v) => v.some((b) => b.source !== "game")).length;
+  const onlyActiveLabel = t("keybinds.onlyActive");
 
   return (
     <div className="h-full overflow-y-auto">
@@ -85,10 +86,13 @@ export function KeybindsPage() {
             placeholder={t("keybinds.search.placeholder")}
             aria-label={t("keybinds.search.label")}
           />
-          <label className="flex items-center gap-2 text-sm text-muted">
-            <Checkbox checked={onlyActive} onChange={setOnlyActive} label={t("keybinds.onlyActive")} />
-            {t("keybinds.onlyActive")}
-          </label>
+          <span
+            className="flex cursor-pointer items-center gap-2 text-sm text-muted"
+            onClick={() => setOnlyActive((value) => !value)}
+          >
+            <Checkbox checked={onlyActive} onChange={setOnlyActive} label={onlyActiveLabel} />
+            <span>{onlyActiveLabel}</span>
+          </span>
           {modConflicts > 0 && (
             <span className="ml-auto flex items-center gap-1.5 text-sm text-danger">
               <AlertTriangle size={15} /> {tp("keybinds.conflict.summary", modConflicts)}
@@ -107,13 +111,8 @@ export function KeybindsPage() {
         <div className="mt-6 space-y-6">
           {groups.map(([mod, items]) => (
             <section key={mod}>
-              <SectionTitle>
+              <SectionTitle secondary={items[0].source === "game" ? t("keybinds.conflictOnly") : undefined}>
                 {mod}
-                {items[0].source === "game" && (
-                  <span className="ml-2 font-sans text-xs font-normal normal-case tracking-normal text-dim">
-                    {t("keybinds.conflictOnly")}
-                  </span>
-                )}
               </SectionTitle>
               <Panel className="divide-y divide-line p-0!">
                 {items.map((b) => {

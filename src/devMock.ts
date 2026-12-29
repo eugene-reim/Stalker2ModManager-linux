@@ -865,20 +865,20 @@ export function install() {
           throw new Error(separatorDuplicateError(id));
         }
         const color = lastSeparatorColor ? normalizeMockHexColor(lastSeparatorColor) : null;
+        const aboveId = (a.aboveId as string | null) ?? null;
+        const at = aboveId ? entries.findIndex((entry) => entry.id === aboveId) : -1;
         const separator: ListEntry = {
           kind: "separator",
           id,
           name: separatorDisplayName(id),
           color,
           collapsed: false,
-          priority: 0,
+          priority: (at >= 0 ? at : entries.length) + 1,
         };
-        const aboveId = (a.aboveId as string | null) ?? null;
-        const at = aboveId ? entries.findIndex((entry) => entry.id === aboveId) : -1;
         const next = [...entries];
         if (at >= 0) next.splice(at, 0, separator);
         else next.push(separator);
-        entries = next;
+        entries = withEntryPriorities(next);
         syncModsFromEntries();
         return state();
       }

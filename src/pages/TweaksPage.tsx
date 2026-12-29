@@ -441,7 +441,8 @@ export function TweaksPage() {
                       toast("success", tp("tweaks.imported", r.entries));
                     }
                   }}
-                  className="bg-raised! hover:border-accent/60"
+                  surface="raised"
+                  className="hover:border-accent/60"
                 >
                   <div className="text-sm font-medium">{t(m.title)}</div>
                   <div className="mt-0.5 text-xs text-muted">{t(m.desc)}</div>

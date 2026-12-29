@@ -36,8 +36,8 @@ export type DropdownSize = "sm" | "md";
 export type DropdownAlign = "start" | "end";
 export type DropdownCloseReason = DropdownDismissReason;
 
-export interface DropdownItem {
-  /** Stable id used for keyed row DOM ids and keyboard activation tracking. */
+export interface DropdownItemBase {
+  /** Stable id used for sanitized row DOM ids and preserving the active row when items change. */
   key: string;
   label: string;
   icon?: ReactNode;
@@ -51,6 +51,13 @@ export interface DropdownItem {
   danger?: boolean;
   /** Draw a divider above this entry. */
   separated?: boolean;
+  onSelect?: () => void | Promise<void>;
+}
+
+/** Submenu entries are single-level leaves and cannot declare another submenu. */
+export type DropdownSubmenuItem = DropdownItemBase;
+
+export interface DropdownItem extends DropdownItemBase {
   /**
    * Nested action submenu for `role="menu"` surfaces. Action menus use the
    * ARIA active-descendant pattern: rows stay non-focusable, the menu surface
@@ -60,8 +67,7 @@ export interface DropdownItem {
    * closes on ArrowLeft/Escape/outside click/selection with focus returning to
    * the parent menu or trigger.
    */
-  submenu?: DropdownItem[];
-  onSelect?: () => void | Promise<void>;
+  submenu?: DropdownSubmenuItem[];
 }
 
 export interface DropdownTriggerProps {
@@ -481,8 +487,9 @@ function DropdownSurface({
       if (focus) {
         setSubmenuState((previous) => (previous ? { ...previous, focus: true } : previous));
         submenuRef.current?.focus({ preventScroll: true });
-      } else if (focusWasInSubmenu) {
-        menuRef.current?.focus({ preventScroll: true });
+      } else {
+        if (current.focus) setSubmenuState((previous) => (previous ? { ...previous, focus: false } : previous));
+        if (focusWasInSubmenu) menuRef.current?.focus({ preventScroll: true });
       }
       return;
     }
@@ -511,8 +518,10 @@ function DropdownSurface({
     const current = submenuStateRef.current;
     if (!current) return;
     const activeNode = document.activeElement;
+    // `focus` records keyboard ownership even if the submenu unmounted with
+    // the items change that triggered closeSubmenu, before this effect ran.
     const focusWasInSubmenu =
-      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
+      current.focus || (activeNode instanceof Node && !!submenuRef.current?.contains(activeNode));
     setSubmenuState(null);
     if (focusParent) {
       setActive(current.index);
@@ -573,7 +582,7 @@ function DropdownSurface({
     if (!submenuState) return;
     const item = items[submenuState.index];
     if (!item || item.key !== submenuState.key || !item.submenu?.length) {
-      setSubmenuState(null);
+      closeSubmenu(false);
     }
   }, [items, submenuState]);
 
@@ -600,7 +609,10 @@ function DropdownSurface({
     };
     const onScroll = (event: Event) => {
       const target = event.target;
-      if (target instanceof Node && menuEl?.contains(target)) return;
+      if (target instanceof Node && menuEl?.contains(target)) {
+        if (submenuStateRef.current) closeSubmenu(false);
+        return;
+      }
       if (target instanceof Node && submenuEl?.contains(target)) return;
       if (target === window || target instanceof Document) {
         onClose("scroll");
@@ -878,13 +890,13 @@ interface DropdownSubmenuProps {
   menuId: string;
   parentItemId: string;
   label: string;
-  items: DropdownItem[];
+  items: DropdownSubmenuItem[];
   size: DropdownSize;
   anchor: DropdownAnchor;
   requestFocus: boolean;
   surfaceRef: RefObject<HTMLDivElement>;
   onCloseSubmenu: (focusParent: boolean) => void;
-  onSelectItem: (item: DropdownItem) => void;
+  onSelectItem: (item: DropdownSubmenuItem) => void;
   onTab: (backward: boolean) => void;
 }
 
@@ -968,11 +980,6 @@ function DropdownSubmenu({
     }
     switch (event.key) {
       case "ArrowLeft":
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseSubmenu(true);
-        return;
-      case "Escape":
         event.preventDefault();
         event.stopPropagation();
         onCloseSubmenu(true);

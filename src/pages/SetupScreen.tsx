@@ -130,7 +130,9 @@ export function SetupScreen() {
                     key={d.path}
                     aria-pressed={active}
                     onClick={() => select(d)}
-                    className={`flex w-full items-center gap-4 ${active ? "border-accent! bg-raised!" : "hover:border-accent/60"}`}
+                    surface={active ? "raised" : "panel"}
+                    selected={active}
+                    className={`flex w-full items-center gap-4 ${active ? "" : "hover:border-accent/60"}`}
                   >
                     <HardDrive size={20} className="text-accent" />
                     <div className="min-w-0 flex-1">
@@ -146,16 +148,18 @@ export function SetupScreen() {
                 </Panel>
               )}
               {selectedManual && selected && (
-                <div
+                <Panel
+                  surface="raised"
+                  selected
                   aria-current="true"
-                  className="flex w-full items-center gap-4 rounded-lg border border-accent bg-raised px-4 py-3.5 text-left"
+                  className="flex w-full items-center gap-4 px-4! py-3.5! text-left"
                 >
                   <HardDrive size={20} className="text-accent" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{folderName(selected.path)}</div>
                     <div className="mt-0.5 text-sm text-muted">{t("setup.manualFolder")}</div>
                   </div>
-                </div>
+                </Panel>
               )}
             </div>
             <div className="mt-5 flex flex-wrap gap-2">
