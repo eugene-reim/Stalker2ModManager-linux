@@ -334,7 +334,7 @@ fn overwrite_create_mod_preserves_root_layout_files() {
     }
     assert!(
         !files.join("files").exists(),
-        "MO2 content root must not use a files/ container"
+        "mod content root must not use a files/ container"
     );
     assert!(
         !files.join("Stalker2").exists(),

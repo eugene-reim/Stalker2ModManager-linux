@@ -1,7 +1,7 @@
 //! Durable state snapshots, v1 migration and recovery of library entries.
 
 use crate::library;
-use crate::mo2;
+use crate::storage_format;
 use crate::model::{Db, ModEntry, Settings, Tool};
 use crate::profiles::{self, ProfileData, ProfileEntry};
 use crate::tr;
@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 pub fn save(data: &Path, db: &Db) -> Result<()> {
     for entry in &db.mods {
         let id = &entry.id;
-        if !mo2::is_modlist_name_valid(id)
+        if !storage_format::is_modlist_name_valid(id)
             || entry.name != *id
             || id.to_ascii_lowercase().starts_with(".s2mm-")
-            || mo2::is_separator_folder(id)
+            || storage_format::is_separator_folder(id)
         {
             bail!(tr!(
                 "Invalid library mod folder name: {id}",
@@ -756,7 +756,7 @@ fn migrate_v1(
     let mut mod_map: Vec<(String, String)> = Vec::new();
     for entry in &legacy.mods {
         let base = library::safe_mod_folder_name(&entry.name);
-        let new_name = mo2::unique_folder_name(&base, &taken_folders);
+        let new_name = storage_format::unique_folder_name(&base, &taken_folders);
         taken_folders.insert(new_name.clone());
         mod_map.push((entry.id.clone(), new_name));
     }
@@ -775,7 +775,7 @@ fn migrate_v1(
     let mut profile_map: Vec<(String, String)> = Vec::new();
     for profile in &legacy.profiles {
         let base = sanitize_profile_folder_name(&profile.name);
-        let new_name = mo2::unique_folder_name(&base, &taken_profiles);
+        let new_name = storage_format::unique_folder_name(&base, &taken_profiles);
         taken_profiles.insert(new_name.clone());
         if new_name != profile.name {
             warnings.push(tr!(
@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(profiles::scan_profiles(&profiles_root), vec!["Default"]);
         assert_eq!(
             std::fs::read_to_string(profiles_root.join("Default/modlist.txt")).unwrap(),
-            format!("{}\r\n", mo2::MODLIST_HEADER)
+            format!("{}\r\n", storage_format::MODLIST_HEADER)
         );
         assert!(!data.join("state.v1.backup.json").exists());
         assert!(!data.join("layout-migration.json").exists());
@@ -1103,7 +1103,7 @@ mod tests {
             Some(library.join("Mod B").to_string_lossy().as_ref())
         );
         assert_eq!(db.tools[1].path, "Stalker2/Tools/x.exe");
-        // Profiles are folders in priority order (MO2 file order is reversed).
+        // Profiles are folders in priority order (modlist file order is reversed).
         let profiles_root = data.join("profiles");
         assert_eq!(
             profiles::scan_profiles(&profiles_root),
@@ -1112,7 +1112,7 @@ mod tests {
         let main = std::fs::read_to_string(profiles_root.join("Main/modlist.txt")).unwrap();
         assert_eq!(
             main,
-            format!("{}\r\n-Mod B\r\n+Mod A\r\n", mo2::MODLIST_HEADER)
+            format!("{}\r\n-Mod B\r\n+Mod A\r\n", storage_format::MODLIST_HEADER)
         );
         let main_data = profiles::load_profile(
             &profiles_root,

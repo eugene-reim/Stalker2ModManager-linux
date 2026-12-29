@@ -1,7 +1,7 @@
-//! MO2-compatible profile folders: `profiles/<Name>/modlist.txt` and
-//! `settings.ini`, normalized against the current library folder names.
+//! S2MM profile folders: `profiles/<Name>/modlist.txt` and `settings.ini`,
+//! normalized against the current library folder names.
 
-use crate::mo2;
+use crate::storage_format;
 use crate::tr;
 use crate::util;
 use anyhow::{bail, Context, Result};
@@ -25,7 +25,7 @@ pub fn profiles_root(data: &Path) -> PathBuf {
 }
 
 fn safe_existing_name(name: &str) -> bool {
-    mo2::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
+    storage_format::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
 }
 
 pub fn ensure_default_profile(root: &Path) -> Result<()> {
@@ -58,7 +58,7 @@ pub fn scan_profiles(root: &Path) -> Vec<String> {
 }
 
 pub fn validate_new_name(name: &str) -> Result<()> {
-    if !mo2::is_modlist_name_valid(name) {
+    if !storage_format::is_modlist_name_valid(name) {
         bail!(tr!(
             "Invalid profile name: {name}",
             "Недопустимое имя профиля: {name}",
@@ -75,7 +75,7 @@ pub fn validate_new_name(name: &str) -> Result<()> {
             name = name
         ));
     }
-    if mo2::is_separator_folder(name) {
+    if storage_format::is_separator_folder(name) {
         bail!(tr!(
             "Profile name must not end in _separator: {name}",
             "Имя профиля не должно заканчиваться на _separator: {name}",
@@ -94,11 +94,11 @@ pub fn validate_new_name(name: &str) -> Result<()> {
 
 fn read_entries(dir: &Path) -> Vec<ProfileEntry> {
     let text = std::fs::read_to_string(dir.join("modlist.txt")).unwrap_or_default();
-    mo2::parse_modlist(&text)
+    storage_format::parse_modlist(&text)
         .into_iter()
         .rev()
         .map(|entry| {
-            if mo2::is_separator_folder(&entry.name) {
+            if storage_format::is_separator_folder(&entry.name) {
                 ProfileEntry::Separator { id: entry.name }
             } else {
                 ProfileEntry::Mod {
@@ -112,21 +112,21 @@ fn read_entries(dir: &Path) -> Vec<ProfileEntry> {
 
 fn write_modlist_file(dir: &Path, entries: &[ProfileEntry]) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let file_entries: Vec<mo2::ModlistEntry> = entries
+    let file_entries: Vec<storage_format::ModlistEntry> = entries
         .iter()
         .rev()
         .map(|entry| match entry {
-            ProfileEntry::Mod { id, enabled } => mo2::ModlistEntry {
+            ProfileEntry::Mod { id, enabled } => storage_format::ModlistEntry {
                 name: id.clone(),
                 enabled: *enabled,
             },
-            ProfileEntry::Separator { id } => mo2::ModlistEntry {
+            ProfileEntry::Separator { id } => storage_format::ModlistEntry {
                 name: id.clone(),
                 enabled: true,
             },
         })
         .collect();
-    let text = mo2::write_modlist(&file_entries);
+    let text = storage_format::write_modlist(&file_entries);
     util::write_bytes(&dir.join("modlist.txt"), text.as_bytes())
 }
 
@@ -157,7 +157,7 @@ fn load_profile_impl(
         write_modlist_file(&dir, &entries)?;
     }
     let settings = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
-    let collapsed = mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators")
+    let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
         .into_iter()
         .collect();
     Ok(ProfileData { entries, collapsed })
@@ -177,7 +177,7 @@ fn write_collapsed_settings(dir: &Path, collapsed: &BTreeSet<String>) -> Result<
     let path = dir.join("settings.ini");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let items: Vec<String> = collapsed.iter().cloned().collect();
-    let updated = mo2::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
+    let updated = storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
     if updated != existing || !path.exists() {
         util::write_bytes(&path, updated.as_bytes())?;
     }
@@ -230,7 +230,7 @@ pub fn update_all_collapsed(
         let dir = root.join(&name);
         let text = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
         let mut collapsed: BTreeSet<String> =
-            mo2::ini_get_list(&text, "UserInterface", "collapsed_separators")
+            storage_format::ini_get_list(&text, "UserInterface", "collapsed_separators")
                 .into_iter()
                 .collect();
         if f(&mut collapsed) {
@@ -269,7 +269,7 @@ pub fn normalize_entries(
         if !seen.insert(id.clone()) {
             continue;
         }
-        if mo2::is_separator_folder(&id) {
+        if storage_format::is_separator_folder(&id) {
             next.push(ProfileEntry::Separator { id });
         } else if !was_separator {
             next.push(ProfileEntry::Mod { id, enabled });
@@ -281,7 +281,7 @@ pub fn normalize_entries(
         if seen.contains(id) {
             continue;
         }
-        if mo2::is_separator_folder(id) {
+        if storage_format::is_separator_folder(id) {
             next.push(ProfileEntry::Separator { id: id.clone() });
         } else {
             next.push(ProfileEntry::Mod {
@@ -448,7 +448,7 @@ pub fn update_all_modlists(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mo2;
+    use crate::storage_format;
 
     fn temp(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -469,7 +469,7 @@ mod tests {
         ensure_default_profile(&root).unwrap();
         assert_eq!(scan_profiles(&root), vec!["Default".to_string()]);
         let text = std::fs::read_to_string(root.join("Default/modlist.txt")).unwrap();
-        assert_eq!(text, format!("{}\r\n", mo2::MODLIST_HEADER));
+        assert_eq!(text, format!("{}\r\n", storage_format::MODLIST_HEADER));
         assert_eq!(
             std::fs::read_to_string(root.join("Default/settings.ini")).unwrap(),
             ""
@@ -478,7 +478,7 @@ mod tests {
         std::fs::create_dir_all(root.join("Custom")).unwrap();
         std::fs::write(
             root.join("Custom/modlist.txt"),
-            format!("{}\r\n", mo2::MODLIST_HEADER),
+            format!("{}\r\n", storage_format::MODLIST_HEADER),
         )
         .unwrap();
         std::fs::remove_dir_all(root.join("Default")).unwrap();
@@ -498,7 +498,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(name)).unwrap();
             if modlist {
-                std::fs::write(root.join(name).join("modlist.txt"), mo2::MODLIST_HEADER).unwrap();
+                std::fs::write(root.join(name).join("modlist.txt"), storage_format::MODLIST_HEADER).unwrap();
             }
         }
         assert_eq!(
@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn load_profile_parses_mo2_modlist_order_separators_and_settings() {
+    fn load_profile_parses_modlist_order_separators_and_settings() {
         let root = temp("load");
         let dir = root.join("Pack");
         std::fs::create_dir_all(&dir).unwrap();
@@ -553,7 +553,7 @@ mod tests {
             dir.join("modlist.txt"),
             format!(
                 "\u{feff}{}\r\n+High mod\r\n-Off mod\r\n*Star mod\r\n+Group_separator\r\n# comment\r\n\r\n+Unknown mod\r\n+High mod\r\n+low mod\r\n",
-                mo2::MODLIST_HEADER
+                storage_format::MODLIST_HEADER
             ),
         )
         .unwrap();
@@ -626,7 +626,7 @@ mod tests {
         let root = temp("stable");
         let dir = root.join("Default");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = format!("{}\r\n+Second\r\n-First\r\n", mo2::MODLIST_HEADER);
+        let text = format!("{}\r\n+Second\r\n-First\r\n", storage_format::MODLIST_HEADER);
         std::fs::write(dir.join("modlist.txt"), &text).unwrap();
         let data = load_profile(&root, "Default", &known(&["First", "Second"])).unwrap();
         assert_eq!(
@@ -685,7 +685,7 @@ mod tests {
             modlist,
             format!(
                 "{}\r\n+Group_separator\r\n+high\r\n-low\r\n",
-                mo2::MODLIST_HEADER
+                storage_format::MODLIST_HEADER
             )
         );
         assert!(
@@ -696,7 +696,7 @@ mod tests {
         assert!(settings.contains("; keep comment\r\n"), "{settings}");
         assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
         assert!(settings.contains("keep=yes\r\n"), "{settings}");
-        let collapsed = mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+        let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
         assert_eq!(collapsed, vec!["A, B".to_string(), "Group".to_string()]);
         // Re-read through the public loader.
         let roundtrip =
@@ -850,7 +850,7 @@ mod tests {
             std::fs::create_dir_all(root.join(name)).unwrap();
             std::fs::write(
                 root.join(name).join("modlist.txt"),
-                format!("{}\r\n-old\r\n+keep\r\n", mo2::MODLIST_HEADER),
+                format!("{}\r\n-old\r\n+keep\r\n", storage_format::MODLIST_HEADER),
             )
             .unwrap();
         }
@@ -905,7 +905,7 @@ mod tests {
         assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
         assert!(settings.contains("keep=yes\r\n"), "{settings}");
         assert_eq!(
-            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
             vec!["A, B".to_string(), "Group".to_string()]
         );
         assert!(save_collapsed(&root, "Missing", &collapsed).is_err());
@@ -920,7 +920,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("modlist.txt"),
-                format!("{}\r\n", mo2::MODLIST_HEADER),
+                format!("{}\r\n", storage_format::MODLIST_HEADER),
             )
             .unwrap();
             std::fs::write(
@@ -942,13 +942,13 @@ mod tests {
         for name in ["A", "B"] {
             let settings = std::fs::read_to_string(root.join(name).join("settings.ini")).unwrap();
             assert!(settings.contains("otherKey=keep"), "{name}: {settings}");
-            let items = mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+            let items = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
             assert!(items.contains(&"Renamed".to_string()), "{name}: {items:?}");
             assert!(!items.contains(&"Group".to_string()), "{name}: {items:?}");
         }
         let b = std::fs::read_to_string(root.join("B/settings.ini")).unwrap();
         assert!(
-            mo2::ini_get_list(&b, "UserInterface", "collapsed_separators")
+            storage_format::ini_get_list(&b, "UserInterface", "collapsed_separators")
                 .contains(&"Solo".to_string()),
             "{b}"
         );

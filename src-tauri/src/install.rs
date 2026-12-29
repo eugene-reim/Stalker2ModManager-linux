@@ -1,9 +1,9 @@
-//! Staging a mod: unpack it into an MO2 folder, analyse it and produce a ModEntry.
+//! Staging a mod: unpack it into a mod folder, analyse it and produce a ModEntry.
 
 use crate::archive;
 use crate::layout::{analyze, Analysis};
 use crate::library;
-use crate::mo2;
+use crate::storage_format;
 use crate::model::{ModEntry, NexusRef};
 use crate::tr;
 use crate::util::resolve_ci;
@@ -159,7 +159,7 @@ pub fn stage_with_report(
             Some(old) => old.id.clone(),
             None => {
                 let base = library::safe_mod_folder_name(&display_name);
-                mo2::unique_folder_name(&base, &taken)
+                storage_format::unique_folder_name(&base, &taken)
             }
         };
         if let Some(old) = existing {

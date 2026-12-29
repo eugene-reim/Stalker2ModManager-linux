@@ -12,9 +12,9 @@ mod layout;
 mod lutris;
 mod mangohud;
 mod model;
-// Public primitives are consumed by Tasks 2-5 (profiles, library, migration, separators).
+// Storage format primitives shared by profiles, library, migration and separators.
 #[allow(dead_code)]
-mod mo2;
+mod storage_format;
 mod nexus;
 pub mod vfs;
 mod pak;
@@ -158,7 +158,7 @@ impl Core {
     fn known_folders(&self) -> BTreeSet<String> {
         let mut names = library::existing_directory_names(&self.mods_dir());
         names.retain(|name| {
-            mo2::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
+            storage_format::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
         });
         for entry in &self.db.mods {
             names.insert(entry.id.clone());
@@ -324,8 +324,8 @@ impl Core {
                     entries.push(ListEntry::Mod { id: id.clone() });
                 }
                 ProfileEntry::Separator { id } => {
-                    let name = mo2::separator_display_name(id).to_string();
-                    let color = library::separator_color(&library, id).map(mo2::argb_to_hex_color);
+                    let name = storage_format::separator_display_name(id).to_string();
+                    let color = library::separator_color(&library, id).map(storage_format::argb_to_hex_color);
                     let collapsed = self.profile.collapsed.contains(&name);
                     entries.push(ListEntry::Separator {
                         id: id.clone(),
@@ -1643,7 +1643,7 @@ fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String>
     let base = library::safe_mod_folder_name(display_name);
     let mut taken = library::existing_folder_names(&c.mods_dir());
     taken.remove(id);
-    let new_name = mo2::unique_folder_name(&base, &taken);
+    let new_name = storage_format::unique_folder_name(&base, &taken);
     if new_name == id {
         return Ok(id.to_string());
     }
@@ -1995,8 +1995,8 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
             "Имя разделителя не должно быть пустым"
         ));
     }
-    let folder = mo2::separator_folder_name(display);
-    if !mo2::is_modlist_name_valid(&folder)
+    let folder = storage_format::separator_folder_name(display);
+    if !storage_format::is_modlist_name_valid(&folder)
         || folder.to_ascii_lowercase().starts_with(".s2mm-")
     {
         bail!(tr!(
@@ -2021,7 +2021,7 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
         .settings
         .last_separator_color
         .as_deref()
-        .and_then(mo2::hex_color_to_argb);
+        .and_then(storage_format::hex_color_to_argb);
     let backup_dir = c.paths.data.join("meta-ini-backups");
     if let Err(error) = library::create_separator_folder(&mods_dir, &folder, color, Some(&backup_dir))
     {
@@ -2071,7 +2071,7 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
 }
 
 fn resolve_separator_dir(mods_dir: &Path, id: &str) -> Result<PathBuf> {
-    if !mo2::is_modlist_name_valid(id) || !mo2::is_separator_folder(id) {
+    if !storage_format::is_modlist_name_valid(id) || !storage_format::is_separator_folder(id) {
         bail!(tr!(
             "Invalid separator folder name",
             "Недопустимое имя папки разделителя"
@@ -2110,8 +2110,8 @@ fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
             "Имя разделителя не должно быть пустым"
         ));
     }
-    let new_folder = mo2::separator_folder_name(display);
-    if !mo2::is_modlist_name_valid(&new_folder)
+    let new_folder = storage_format::separator_folder_name(display);
+    if !storage_format::is_modlist_name_valid(&new_folder)
         || new_folder.to_ascii_lowercase().starts_with(".s2mm-")
     {
         bail!(tr!(
@@ -2138,8 +2138,8 @@ fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
     if new_folder == id {
         return Ok(());
     }
-    let old_display = mo2::separator_display_name(id).to_string();
-    let new_display = mo2::separator_display_name(&new_folder).to_string();
+    let old_display = storage_format::separator_display_name(id).to_string();
+    let new_display = storage_format::separator_display_name(&new_folder).to_string();
     let old_id = id.to_string();
     library::rename_separator_folder(&mods_dir, &old_id, &new_folder)?;
     let root = c.profiles_root();
@@ -2196,7 +2196,7 @@ fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
     ensure_no_active_run(c)?;
     let mods_dir = c.mods_dir();
     resolve_separator_dir(&mods_dir, id)?;
-    let display = mo2::separator_display_name(id).to_string();
+    let display = storage_format::separator_display_name(id).to_string();
     library::remove_separator_folder(&mods_dir, id)?;
     let root = c.profiles_root();
     profiles::update_all_modlists(&root, |entries| {
@@ -2215,7 +2215,7 @@ fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Resu
     let mods_dir = c.mods_dir();
     let separator_dir = resolve_separator_dir(&mods_dir, id)?;
     let argb = match color {
-        Some(value) => Some(mo2::hex_color_to_argb(value.trim()).ok_or_else(|| {
+        Some(value) => Some(storage_format::hex_color_to_argb(value.trim()).ok_or_else(|| {
             anyhow!(tr!(
                 "Invalid separator color: {color}",
                 "Недопустимый цвет разделителя: {color}",
@@ -2231,7 +2231,7 @@ fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Resu
     {
         c.recovery_warnings.push(warning);
     }
-    c.db.settings.last_separator_color = argb.map(mo2::argb_to_hex_color);
+    c.db.settings.last_separator_color = argb.map(storage_format::argb_to_hex_color);
     c.save()?;
     Ok(())
 }
@@ -2239,7 +2239,7 @@ fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Resu
 fn set_collapsed_impl(c: &mut Core, ids: &[String], collapsed: bool) -> Result<()> {
     let mut next = c.profile.collapsed.clone();
     for id in ids {
-        if !mo2::is_separator_folder(id) {
+        if !storage_format::is_separator_folder(id) {
             continue;
         }
         let exists = c
@@ -2250,7 +2250,7 @@ fn set_collapsed_impl(c: &mut Core, ids: &[String], collapsed: bool) -> Result<(
         if !exists {
             continue;
         }
-        let display = mo2::separator_display_name(id).to_string();
+        let display = storage_format::separator_display_name(id).to_string();
         if collapsed {
             next.insert(display);
         } else {
@@ -2939,7 +2939,7 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     })?;
     let taken = library::existing_folder_names(&library);
     let base = library::safe_mod_folder_name(name);
-    let folder_name = mo2::unique_folder_name(&base, &taken);
+    let folder_name = storage_format::unique_folder_name(&base, &taken);
     let tmp = library.join(format!(".s2mm-tmp-{}", uuid::Uuid::new_v4().simple()));
     let final_dir = library.join(&folder_name);
     if tmp.exists() {
@@ -7017,14 +7017,14 @@ mod separator_tests {
         assert!(default_settings.contains("keep=yes"), "{default_settings}");
         assert!(default_settings.contains("[Other]\r\nx=1"), "{default_settings}");
         assert_eq!(
-            mo2::ini_get_list(&default_settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&default_settings, "UserInterface", "collapsed_separators"),
             vec!["Renamed Group".to_string()]
         );
         let other_settings =
             std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
         assert!(other_settings.contains("keep=other"), "{other_settings}");
         assert_eq!(
-            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
             vec!["Renamed Group".to_string(), "Solo".to_string()]
         );
 
@@ -7039,7 +7039,7 @@ mod separator_tests {
         let other_settings =
             std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
         assert_eq!(
-            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
             vec!["Solo".to_string(), "renamed group".to_string()]
         );
 
@@ -7077,14 +7077,14 @@ mod separator_tests {
             std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
         assert!(default_settings.contains("keep=yes"), "{default_settings}");
         assert!(
-            !mo2::ini_get_list(&default_settings, "UserInterface", "collapsed_separators")
+            !storage_format::ini_get_list(&default_settings, "UserInterface", "collapsed_separators")
                 .contains(&"renamed group".to_string()),
             "{default_settings}"
         );
         let other_settings =
             std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
         assert_eq!(
-            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
             vec!["Solo".to_string()]
         );
         assert!(other_settings.contains("keep=other"), "{other_settings}");
@@ -7219,7 +7219,7 @@ mod separator_tests {
         assert!(settings.contains("[Other]\r\nx=1"), "{settings}");
         assert!(settings.contains("keep=yes"), "{settings}");
         assert_eq!(
-            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
             vec!["Group".to_string(), "Second".to_string()]
         );
         let state = core.state_view();
@@ -7241,7 +7241,7 @@ mod separator_tests {
         );
         let settings = std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
         assert_eq!(
-            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
             vec!["Second".to_string()]
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -7435,12 +7435,12 @@ mod separator_tests {
         }
         std::fs::write(
             profiles.join("Default/modlist.txt"),
-            format!("{}\n+Unknown\n-Also Gone\n", mo2::MODLIST_HEADER),
+            format!("{}\n+Unknown\n-Also Gone\n", storage_format::MODLIST_HEADER),
         )
         .unwrap();
         std::fs::write(
             profiles.join("Other/modlist.txt"),
-            format!("{}\n", mo2::MODLIST_HEADER),
+            format!("{}\n", storage_format::MODLIST_HEADER),
         )
         .unwrap();
         core.db.active_profile = "Default".into();
