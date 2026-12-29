@@ -75,9 +75,15 @@ produced a second source of truth for shared metadata.
   content roots with sanitized unique names, writes `meta.ini`, converts
   profiles to folders, rewrites generated links, tool library paths and
   download replace ids, preserves a custom `library_dir`, and archives v1
-  recovery candidates. A failed migration rolls back before commit; an
-  interrupted load restores v1 and retries on the next start. Read-only
-  dry-run CLI loading refuses while migration is pending and writes nothing.
+  recovery candidates. It ignores legacy mod ids that are not safe direct
+  library folder names, skips state mods without a `files` folder with a
+  warning, removes their existing v1 container folders during post-commit
+  cleanup, and keeps the journal for retry when cleanup fails. A failed
+  migration rolls back before commit; an interrupted load rolls back and
+  retries on the next start, or reports a distinct rollback-failure message and
+  leaves the v1 data and journal in place for review when rollback fails.
+  Read-only dry-run CLI loading refuses while migration is pending and writes
+  nothing.
 - Rescan / Refresh scans the library and profiles, adopts foreign folders and
   separators, syncs `meta.ini`, drops missing folders and normalizes profile
   modlists. Path-changing operations (mod and separator rename/remove, rescan,

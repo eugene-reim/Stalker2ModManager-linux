@@ -230,11 +230,16 @@ library, profile and separator layout is recorded in `decision-23`.
   CLI loading refuses while a migration is pending and writes nothing. Before
   changing files it writes `state.v1.backup.json` and the
   `layout-migration.json` journal; a failure before v2 commit rolls everything
-  back, an interrupted load reports the restoration message and the next
-  start retries, and a crash after commit finishes cleanup. Migration moves
+  back. An interrupted load rolls back and reports the restoration message so
+  the next start retries; if that rollback fails, it reports a distinct
+  rollback-failure message and leaves the v1 data and journal in place for
+  review. A crash after commit finishes cleanup, and cleanup keeps the journal
+  when removing a folder fails so the next start retries. Migration moves
   each `mods/<id>/files` content into a sanitized unique `mods/<Name>` folder,
-  writes `meta.ini` (backing up an invalid root `meta.ini`), skips state mods
-  without a files folder with a warning, recovers v1 orphan library folders
+  writes `meta.ini` (backing up an invalid root `meta.ini`), ignores legacy mod
+  ids that are not safe direct library folder names, skips state mods without a
+  files folder with a warning and removes their existing v1 container folders
+  during cleanup, recovers v1 orphan library folders
   (optional `mod.json`) as disabled mods, converts legacy profiles into
   `profiles/<Name>` with reversed modlist order, maps the active profile,
   rewrites `generatedFrom`, library paths in external tools and

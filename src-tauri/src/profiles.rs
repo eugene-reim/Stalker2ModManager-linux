@@ -80,6 +80,40 @@ fn record_first_error(first_error: &mut Option<anyhow::Error>, error: anyhow::Er
     }
 }
 
+fn cleanup_new_profile_dirs(
+    entries: impl Iterator<Item = std::io::Result<(String, PathBuf)>>,
+    snapshot: &ProfilesSnapshot,
+    first_error: &mut Option<anyhow::Error>,
+) {
+    for entry in entries {
+        let (name, path) = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                record_first_error(first_error, error.into());
+                continue;
+            }
+        };
+        if !path.is_dir() {
+            continue;
+        }
+        if snapshot.dirs.contains(&name) {
+            continue;
+        }
+        for file_name in ["modlist.txt", "settings.ini"] {
+            match std::fs::remove_file(path.join(file_name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => record_first_error(first_error, error.into()),
+            }
+        }
+        match std::fs::remove_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => record_first_error(first_error, error.into()),
+        }
+    }
+}
+
 /// Restores files captured by [`snapshot_profiles`], skipping unchanged files
 /// and removing profile directories created by the failed operation.
 pub fn restore_profiles(root: &Path, snapshot: &ProfilesSnapshot) -> Result<()> {
@@ -108,28 +142,15 @@ pub fn restore_profiles(root: &Path, snapshot: &ProfilesSnapshot) -> Result<()> 
     }
     match std::fs::read_dir(root) {
         Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if snapshot.dirs.contains(&name) {
-                    continue;
-                }
-                for file_name in ["modlist.txt", "settings.ini"] {
-                    match std::fs::remove_file(path.join(file_name)) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => record_first_error(&mut first_error, error.into()),
-                    }
-                }
-                match std::fs::remove_dir(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => record_first_error(&mut first_error, error.into()),
-                }
-            }
+            let entries = entries.map(|entry| {
+                entry.map(|entry| {
+                    (
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.path(),
+                    )
+                })
+            });
+            cleanup_new_profile_dirs(entries, snapshot, &mut first_error);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => record_first_error(&mut first_error, error.into()),
@@ -284,9 +305,10 @@ fn load_profile_impl(
         write_modlist_file(&dir, &entries)?;
     }
     let settings = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
-    let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
-        .into_iter()
-        .collect();
+    let collapsed =
+        storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
+            .into_iter()
+            .collect();
     Ok(ProfileData { entries, collapsed })
 }
 pub fn load_profile(root: &Path, name: &str, known: &BTreeSet<String>) -> Result<ProfileData> {
@@ -304,7 +326,8 @@ fn write_collapsed_settings(dir: &Path, collapsed: &BTreeSet<String>) -> Result<
     let path = dir.join("settings.ini");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let items: Vec<String> = collapsed.iter().cloned().collect();
-    let updated = storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
+    let updated =
+        storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
     if updated != existing || !path.exists() {
         util::write_bytes(&path, updated.as_bytes())?;
     }
@@ -630,7 +653,11 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(name)).unwrap();
             if modlist {
-                std::fs::write(root.join(name).join("modlist.txt"), storage_format::MODLIST_HEADER).unwrap();
+                std::fs::write(
+                    root.join(name).join("modlist.txt"),
+                    storage_format::MODLIST_HEADER,
+                )
+                .unwrap();
             }
         }
         assert_eq!(
@@ -758,7 +785,10 @@ mod tests {
         let root = temp("stable");
         let dir = root.join("Default");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = format!("{}\r\n+Second\r\n-First\r\n", storage_format::MODLIST_HEADER);
+        let text = format!(
+            "{}\r\n+Second\r\n-First\r\n",
+            storage_format::MODLIST_HEADER
+        );
         std::fs::write(dir.join("modlist.txt"), &text).unwrap();
         let data = load_profile(&root, "Default", &known(&["First", "Second"])).unwrap();
         assert_eq!(
@@ -828,7 +858,8 @@ mod tests {
         assert!(settings.contains("; keep comment\r\n"), "{settings}");
         assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
         assert!(settings.contains("keep=yes\r\n"), "{settings}");
-        let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+        let collapsed =
+            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
         assert_eq!(collapsed, vec!["A, B".to_string(), "Group".to_string()]);
         // Re-read through the public loader.
         let roundtrip =
@@ -1117,7 +1148,8 @@ mod tests {
         for name in ["A", "B"] {
             let settings = std::fs::read_to_string(root.join(name).join("settings.ini")).unwrap();
             assert!(settings.contains("otherKey=keep"), "{name}: {settings}");
-            let items = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+            let items =
+                storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
             assert!(items.contains(&"Renamed".to_string()), "{name}: {items:?}");
             assert!(!items.contains(&"Group".to_string()), "{name}: {items:?}");
         }
@@ -1170,6 +1202,33 @@ mod tests {
         assert_eq!(
             std::fs::read(root.join("B Writable/modlist.txt")).unwrap(),
             b"B Writable original\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_profiles_records_directory_entry_read_error_and_continues() {
+        let root = temp("restore-entry-error");
+        ensure_default_profile(&root).unwrap();
+        let snapshot = snapshot_profiles(&root).unwrap();
+        let new_dir = root.join("New");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::write(new_dir.join("modlist.txt"), b"x").unwrap();
+        let mut first_error: Option<anyhow::Error> = None;
+        let entries = vec![
+            Err(std::io::Error::other("entry failed")),
+            Ok(("New".to_string(), new_dir.clone())),
+        ];
+        cleanup_new_profile_dirs(entries.into_iter(), &snapshot, &mut first_error);
+        assert!(
+            first_error
+                .as_ref()
+                .is_some_and(|error| error.to_string().contains("entry failed")),
+            "{first_error:?}"
+        );
+        assert!(
+            !new_dir.exists(),
+            "remaining new profile directories must still be cleaned"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
