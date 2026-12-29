@@ -446,8 +446,9 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   assert.doesNotMatch(ui, /function relativeLuminance/);
   assert.doesNotMatch(ui, /function contrastRatio/);
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
   assertIncludes(
-    page,
+    rowSource,
     [
       'tone={separator.color ? "current" : "muted"}',
       "contrast={Boolean(separator.color)}",
@@ -464,6 +465,7 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
 
 test("ModsPage consumes ordered entries and separator commands", () => {
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
   for (const value of [
     "state?.entries",
     "api.reorderEntries",
@@ -475,10 +477,10 @@ test("ModsPage consumes ordered entries and separator commands", () => {
     "api.sendModsToSeparator",
     "api.rescanState",
     "<ColorModal",
-    "<Checkbox",
   ]) {
     assert.ok(page.includes(value), `ModsPage must use ${value}`);
   }
+  assert.ok(rowSource.includes("<Checkbox"), "mod rows must use shared Checkbox primitive");
   assert.doesNotMatch(page, /api\.reorderMods\b/, "ModsPage must use reorderEntries");
 });
 
@@ -630,15 +632,18 @@ function contrastRatioRgb(first, second) {
 
 test("separator rows show aligned entry priorities and drop child group highlighting", () => {
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
-  assert.match(page, /String\(separator\.priority\)\.padStart\(2, "0"\)/);
-  assert.match(page, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
-  assert.match(page, /separatorRowBackground\(separator\.color\)/);
-  assert.match(page, /separatorRowForeground\(separator\.color\)/);
-  assert.doesNotMatch(page, /w-7 text-right font-mono text-xs opacity-80/);
-  assert.doesNotMatch(page, /shrink-0 font-mono text-xs opacity-80/);
-  assert.doesNotMatch(page, /separatorHighlightGroup/);
-  assert.doesNotMatch(page, /highlightedGroup/);
-  assert.doesNotMatch(page, /hoveredSeparator/);
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
+  assert.match(rowSource, /String\(separator\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(rowSource, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(rowSource, /separatorRowBackground\(separator\.color\)/);
+  assert.match(rowSource, /separatorRowForeground\(separator\.color\)/);
+  for (const file of [page, rowSource]) {
+    assert.doesNotMatch(file, /w-7 text-right font-mono text-xs opacity-80/);
+    assert.doesNotMatch(file, /shrink-0 font-mono text-xs opacity-80/);
+    assert.doesNotMatch(file, /separatorHighlightGroup/);
+    assert.doesNotMatch(file, /highlightedGroup/);
+    assert.doesNotMatch(file, /hoveredSeparator/);
+  }
   const settings = readFileSync("src/pages/SettingsPage.tsx", "utf8");
   assert.doesNotMatch(settings, /separatorHighlightGroup|settings\.modList\.highlight/);
   for (const locale of ["src/locales/en.json", "src/locales/ru.json"]) {

@@ -38,7 +38,7 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import { ModFileTree, UnmappedTree } from "../components/ModFileTree";
 import { Select } from "../components/Select";
 import type { ConflictReport, ModDetails, ModView } from "../types";
-import { ModThumb, useToggleMods } from "./ModsPage";
+import { ModThumb, useToggleMods } from "./mods-rows";
 import { renamedModId } from "./mod-selection.mjs";
 import { useStore, type ModTab } from "../store";
 import { t, tp } from "../i18n";

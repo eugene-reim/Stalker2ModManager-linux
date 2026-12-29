@@ -1471,6 +1471,326 @@ try {
   await page.setViewport({ width: 1320, height: 840 });
   await page.waitForFunction(() => !document.querySelector(".mod-list-scrollbar"));
   console.log("PASS scrollbar overlay hidden without overflow, aligned markers and click centering");
+
+  // DnD interactions, separator regrouping, filter modes and summary/mark settings.
+  const createSeparatorAbove = async (modId, name) => {
+    await rowMenu(modId);
+    await page.waitForSelector('[role="menu"]');
+    await clickMenuItem("Create separator above");
+    await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+    await page.type('input[placeholder="For example, Gameplay"]', name);
+    await clickButton("Create");
+    await page.waitForSelector(`[data-separator-id="${name}_separator"]`);
+  };
+  const waitVisibleOrder = (expected) =>
+    page.waitForFunction(
+      (expected) => {
+        const actual = [...document.querySelectorAll("[data-entry-id]")].map((el) => el.getAttribute("data-entry-id"));
+        return JSON.stringify(actual) === JSON.stringify(expected);
+      },
+      {},
+      expected,
+    );
+  const pointerDrag = async (handleSelector, targetSelector) => {
+    const handle = await page.waitForSelector(handleSelector);
+    const target = await page.waitForSelector(targetSelector);
+    const from = await handle.boundingBox();
+    const to = await target.boundingBox();
+    assert.ok(from && to, `drag geometry missing for ${handleSelector} -> ${targetSelector}`);
+    const overId = await target.evaluate((el) => el.getAttribute("data-entry-id"));
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 + 8, from.y + from.height / 2 + 8, { steps: 2 });
+    await page.waitForFunction(
+      () => (document.querySelector('[role="status"]')?.textContent ?? "").trim().length > 0,
+    );
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+    await page.waitForFunction(
+      (overId) =>
+        document
+          .querySelector('[role="status"]')
+          ?.textContent.includes(`was moved over droppable area ${overId}.`),
+      {},
+      overId,
+    );
+    await page.mouse.up();
+  };
+  const setModSetting = async (label, checked) => {
+    const previousViewport = page.viewport();
+    await page.setViewport({ width: 1320, height: 840 });
+    await clickNav("Settings");
+    const selector = `button[role="switch"][aria-label="${label}"]`;
+    await page.waitForSelector(selector);
+    const current = await page.$eval(selector, (el) => el.getAttribute("aria-checked"));
+    if ((current === "true") !== checked) {
+      await page.click(selector);
+      await page.waitForFunction(
+        ({ selector, checked }) =>
+          document.querySelector(selector)?.getAttribute("aria-checked") === String(checked),
+        {},
+        { selector, checked },
+      );
+    }
+    await page.evaluate(() => {
+      [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim().startsWith("Mods")).click();
+    });
+    await page.waitForSelector("[data-entry-id]");
+    if (previousViewport) await page.setViewport(previousViewport);
+  };
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await createSeparatorAbove("mcm", "Alpha");
+  await createSeparatorAbove("hud", "Beta");
+  await waitVisibleOrder([
+    "ue4ss",
+    "Alpha_separator",
+    "mcm",
+    "overhaul",
+    "ballistics",
+    "Beta_separator",
+    "hud",
+    "weight",
+    "lua",
+    "nightvision",
+  ]);
+  await page.click('[data-separator-id="Alpha_separator"] button[aria-label^="Collapse Alpha"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="mcm"]'));
+  const moveUe4ss = '[data-mod-id="ue4ss"] button[aria-label="Move UE4SS"]';
+  await page.waitForSelector(moveUe4ss);
+  await page.focus(moveUe4ss);
+  await page.keyboard.press(" ");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="status"]')?.textContent.includes("ue4ss"),
+  );
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[role="status"]')
+      ?.textContent.includes("was moved over droppable area Alpha_separator."),
+  );
+  await page.keyboard.press(" ");
+  await waitVisibleOrder([
+    "Alpha_separator",
+    "Beta_separator",
+    "hud",
+    "weight",
+    "lua",
+    "nightvision",
+  ]);
+  await page.click('[data-separator-id="Alpha_separator"] button[aria-label^="Expand Alpha"]');
+  await page.waitForSelector('[data-mod-id="ue4ss"]');
+  assert.deepEqual(
+    await entryOrder(),
+    [
+      "Alpha_separator",
+      "mcm",
+      "overhaul",
+      "ballistics",
+      "ue4ss",
+      "Beta_separator",
+      "hud",
+      "weight",
+      "lua",
+      "nightvision",
+    ],
+    "keyboard drop onto a collapsed separator maps to the end of its group",
+  );
+  await pointerDrag(
+    '[data-mod-id="hud"] button[aria-label="Move Clean PDA HUD"]',
+    '[data-separator-id="Beta_separator"]',
+  );
+  await waitVisibleOrder([
+    "Alpha_separator",
+    "mcm",
+    "overhaul",
+    "ballistics",
+    "ue4ss",
+    "Beta_separator",
+    "weight",
+    "lua",
+    "nightvision",
+    "hud",
+  ]);
+  console.log("PASS pointer and keyboard drag move mods and map separator drops into groups");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await createSeparatorAbove("mcm", "Alpha");
+  await createSeparatorAbove("hud", "Beta");
+  await pointerDrag(
+    '[data-separator-id="Beta_separator"] button[aria-label="Move separator Beta"]',
+    '[data-mod-id="weight"]',
+  );
+  await waitVisibleOrder([
+    "ue4ss",
+    "Alpha_separator",
+    "mcm",
+    "overhaul",
+    "ballistics",
+    "hud",
+    "weight",
+    "Beta_separator",
+    "lua",
+    "nightvision",
+  ]);
+  const regroupedCounts = await page.evaluate(() => ({
+    alpha: document.querySelector('[data-separator-id="Alpha_separator"]')?.innerText ?? "",
+    beta: document.querySelector('[data-separator-id="Beta_separator"]')?.innerText ?? "",
+  }));
+  assert.ok(regroupedCounts.alpha.includes("5 mods"), `Alpha must regroup five mods: ${regroupedCounts.alpha}`);
+  assert.ok(regroupedCounts.beta.includes("2 mods"), `Beta must regroup two mods: ${regroupedCounts.beta}`);
+  console.log("PASS pointer drag reorders a separator and regroups its child mods");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await createSeparatorAbove("mcm", "Alpha");
+  await createSeparatorAbove("hud", "Beta");
+  await page.type('[aria-label="Search mods"]', "Alpha");
+  await page.waitForFunction(() => document.body.innerText.includes("Separators:"));
+  await page.waitForSelector('[data-separator-id="Alpha_separator"]');
+  assert.equal(
+    await page.$('[data-separator-id="Beta_separator"]'),
+    null,
+    "filter mode matches separator names and hides non-matching separators",
+  );
+  assert.equal(await page.$$eval("[data-mod-id]", (nodes) => nodes.length), 0, "name match shows no unmatched mods");
+  await clickButton("Show all");
+  await page.waitForSelector('[data-separator-id="Beta_separator"]');
+  assert.ok(await page.$('[data-separator-id="Alpha_separator"]'), "Show all keeps the matching separator visible");
+  assert.equal(
+    await page.$$eval("[data-mod-id]", (nodes) => nodes.length),
+    0,
+    "Show all keeps unmatched mods hidden",
+  );
+  await page.click('[aria-label="Search mods"]', { count: 3 });
+  await page.type('[aria-label="Search mods"]', "hud");
+  await page.waitForSelector('[data-mod-id="hud"]');
+  await page.waitForSelector('[data-separator-id="Alpha_separator"]');
+  await page.waitForSelector('[data-separator-id="Beta_separator"]');
+  assert.deepEqual(
+    await page.$$eval("[data-mod-id]", (nodes) => nodes.map((el) => el.getAttribute("data-mod-id"))),
+    ["hud"],
+    "Show all keeps only matching mods",
+  );
+  console.log("PASS filter matches separator names and Show all keeps every separator visible");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.setViewport({ width: 1320, height: 520 });
+  await page.waitForSelector(".mod-list-scrollbar");
+  for (const label of [
+    "Mod: Zone Survival Overhaul",
+    "Mod: Realistic Ballistics",
+    "Mod: Better Night Vision",
+    "Mod: Carry Weight Tweaks",
+  ]) {
+    await page.waitForSelector(`[aria-label="${label}"]`);
+  }
+  assert.equal(await page.$('[aria-label="Mod: UE4SS"]'), null, "mods without issues have no status marker");
+  await page.evaluate(() => {
+    document.querySelector(".mod-list-scroll").scrollTop = 0;
+  });
+  await page.click('[aria-label="Mod: Better Night Vision"]');
+  await page.waitForFunction(() => {
+    const container = document.querySelector(".mod-list-scroll");
+    const row = document.querySelector('[data-mod-id="nightvision"]');
+    if (!container || !row) return false;
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const rowTop = rowRect.top - containerRect.top + container.scrollTop;
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const expected = Math.min(
+      Math.max(rowTop + rowRect.height / 2 - container.clientHeight / 2, 0),
+      maxScrollTop,
+    );
+    return container.scrollTop > 0 && Math.abs(container.scrollTop - expected) <= 1;
+  });
+  console.log("PASS mod status markers expose labels and clicking one centers the row");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await createSeparatorAbove("mcm", "Alpha");
+  await createSeparatorAbove("hud", "Beta");
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #f1c40f"]');
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Alpha_separator"]')?.style.backgroundColor));
+  await page.click('[data-separator-id="Alpha_separator"] button[aria-label^="Collapse Alpha"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="mcm"]'));
+  const summaryTitles = () =>
+    page.$$eval('[data-separator-id="Alpha_separator"] span[title]', (nodes) =>
+      nodes.map((node) => node.getAttribute("title")),
+    );
+  const initialSummary = await summaryTitles();
+  for (const title of ["1 wins in group", "2 losses in group", "Group needs attention"]) {
+    assert.ok(initialSummary.includes(title), `collapsed summary must show "${title}": ${JSON.stringify(initialSummary)}`);
+  }
+  await setModSetting("Show collapsed separator summary", false);
+  assert.equal(
+    await page.$('[data-mod-id="mcm"]'),
+    null,
+    "collapsed state persists after changing the summary setting",
+  );
+  const withoutSummary = await summaryTitles();
+  assert.equal(
+    withoutSummary.some((title) => /in group|needs attention/i.test(title ?? "")),
+    false,
+    `summary badges must hide when the setting is off: ${JSON.stringify(withoutSummary)}`,
+  );
+  assert.ok(
+    (await page.$eval('[data-separator-id="Alpha_separator"]', (el) => el.innerText)).includes("3 mods"),
+    "mod count remains without summary badges",
+  );
+  await page.click('[data-separator-id="Alpha_separator"] button[aria-label^="Expand Alpha"]');
+  await page.waitForSelector('[data-mod-id="mcm"]');
+  await page.setViewport({ width: 1320, height: 480 });
+  await page.waitForSelector('[aria-label="Separator: Alpha"]');
+  assert.equal(
+    await page.$eval('[aria-label="Separator: Alpha"]', (el) => getComputedStyle(el).backgroundColor),
+    "rgb(241, 196, 15)",
+    "colored separator mark uses the separator color",
+  );
+  await setModSetting("Color separator marks in scroll bar", false);
+  await page.waitForSelector(".mod-list-scrollbar");
+  assert.equal(
+    await page.$('[aria-label="Separator: Alpha"]'),
+    null,
+    "expanded separator mark disappears when scrollbar colors are off",
+  );
+  assert.ok(
+    await page.$('[aria-label="Mod: Zone Survival Overhaul"]'),
+    "mod status marks stay visible while only separator colors are off",
+  );
+  await page.click('[data-separator-id="Alpha_separator"] button[aria-label^="Collapse Alpha"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="mcm"]'));
+  await page.waitForSelector('[aria-label="Separator: Alpha"]');
+  const fallbackMark = await page.evaluate(() => {
+    const separator = document.querySelector('[aria-label="Separator: Alpha"]');
+    const mod = document.querySelector('[aria-label="Mod: Carry Weight Tweaks"]');
+    return {
+      separator: getComputedStyle(separator).backgroundColor,
+      mod: getComputedStyle(mod).backgroundColor,
+    };
+  });
+  assert.equal(
+    fallbackMark.separator,
+    fallbackMark.mod,
+    "collapsed separator mark falls back to the group status color when separator colors are off",
+  );
+  await setModSetting("Show mod status marks in scroll bar", false);
+  await page.waitForFunction(() => !document.querySelector('[aria-label^="Mod: "]'));
+  assert.equal(
+    await page.$('[aria-label="Separator: Alpha"]'),
+    null,
+    "collapsed fallback mark disappears when mod status marks are off",
+  );
+  await page.setViewport({ width: 1320, height: 840 });
+  console.log("PASS summary and scrollbar mark settings control badges and fallback marks");
+
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
   await rowMenu("overhaul");

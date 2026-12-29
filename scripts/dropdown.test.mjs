@@ -563,9 +563,10 @@ test("Dropdown trigger props expose ARIA state and keyboard context-menu opening
 
 test("ModsPage row and context menus use shared Dropdown controller", () => {
   const source = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
   assert.match(source, /import \{[^}]*\buseDropdown\b[^}]*\} from "\.\.\/components\/Dropdown"/);
   assert.match(source, /\bDropdownItem\b/);
-  assert.match(source, /\bDropdownTriggerProps\b/);
+  assert.match(rowSource, /import type \{[^}]*\bDropdownTriggerProps\b[^}]*\} from "\.\.\/components\/Dropdown"/);
   assert.match(source, /useDropdown\(\{(?=[^}]*role:\s*"menu")(?=[^}]*size:\s*"sm")/);
   assert.match(source, /\bopenAt\(/);
   assert.match(source, /\bopenAt\([\s\S]{0,180}key:\s*mod\.id/);
@@ -574,28 +575,32 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
   assert.match(source, /\btriggerProps\(/);
   assert.match(source, /getContextTrigger:\s*\(trigger\) => trigger\.closest<HTMLElement>\("\[data-mod-id\]"\)/);
   assert.match(source, /menuTriggerProps=\{modMenu\.triggerProps\(m\.id\)\}/);
-  assert.match(source, /focus-visible:opacity-100/);
-  assert.doesNotMatch(source, /(?<!-)\bfocus:/);
-  const iconButton = source.match(/<IconButton\b[\s\S]*?label=\{t\("mods\.row\.menu"[\s\S]*?\}>/)?.[0] ?? "";
-  assert.ok(iconButton, "ModsPage row menu button must keep the localized Actions for label");
+  assert.match(rowSource, /focus-visible:opacity-100/);
+  for (const file of [source, rowSource]) {
+    assert.doesNotMatch(file, /(?<!-)\bfocus:/);
+  }
+  const iconButton = rowSource.match(/<IconButton\b[\s\S]*?label=\{t\("mods\.row\.menu"[\s\S]*?\}>/)?.[0] ?? "";
+  assert.ok(iconButton, "row component menu button must keep the localized Actions for label");
   assert.match(iconButton, /\{\.\.\.menuTriggerProps\}/, "row menu button must spread shared trigger props");
   assert.match(iconButton, /menuTriggerProps\.onClick/, "row menu button click must go through shared trigger toggle");
   assert.match(
-    source,
+    rowSource,
     /onContextMenu=\{\(e\) => \{[\s\S]*?e\.clientX[\s\S]*?e\.clientY[\s\S]*?e\.currentTarget/,
     "row right-click must open at the pointer and keep the row as trigger",
   );
-  assert.match(source, /onPointerDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
-  assert.match(source, /onMouseDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
-  assert.match(source, /!active\.closest\('\[role="menu"\], \[role="listbox"\]'\)/);
+  assert.match(rowSource, /onPointerDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
+  assert.match(rowSource, /onMouseDown=\{\(e\) => \{[\s\S]*?e\.button === 2[\s\S]*?captureContextFocus\(\)/);
+  assert.match(rowSource, /!active\.closest\('\[role="menu"\], \[role="listbox"\]'\)/);
   assert.match(source, /onContextMenu=\{\(x, y, trigger, returnFocus\) => openModMenu\(m, x, y, trigger, returnFocus\)\}/);
   assert.match(source, /returnFocus: returnFocus \?\? undefined/);
-  assert.match(source, /tabIndex=\{-1\}/);
-  assert.doesNotMatch(source, /from "\.\.\/components\/Menu"/);
-  assert.doesNotMatch(source, /<Menu\b/);
-  assert.doesNotMatch(source, /\bMenuItem\b/);
-  assert.doesNotMatch(source, /\bconst \[menu,\s*setMenu\]/);
-  assert.doesNotMatch(source, /onMenu=\{/);
+  assert.match(rowSource, /tabIndex=\{-1\}/);
+  for (const file of [source, rowSource]) {
+    assert.doesNotMatch(file, /from "\.\.\/components\/Menu"/);
+    assert.doesNotMatch(file, /<Menu\b/);
+    assert.doesNotMatch(file, /\bMenuItem\b/);
+    assert.doesNotMatch(file, /\bconst \[menu,\s*setMenu\]/);
+    assert.doesNotMatch(file, /onMenu=\{/);
+  }
   const scrollbarSource = source.slice(
     source.indexOf("function ModListScrollbar"),
     source.indexOf("export function ModsPage"),
@@ -607,8 +612,8 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
     geometryCalls.length,
     "ModsPage geometry reads stay confined to the scrollbar overlay component",
   );
+  assert.ok(rowSource.includes("mods.row.menu"), "row component must preserve the localized row menu label");
   for (const token of [
-    "mods.row.menu",
     "mods.menu.selected",
     "mods.selection.count",
     "mods.selection.selectAll",
