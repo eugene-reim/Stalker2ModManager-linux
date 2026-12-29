@@ -2,6 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import {
+  SEPARATOR_TINT_OPACITY,
+  separatorRowBackground,
+  separatorRowForeground,
+} from "../src/components/separator-tint.mjs";
 
 // Shared primitive owners are allowed to contain the raw controls and exact
 // scale classes that implement the standardized primitives.
@@ -386,23 +391,137 @@ test("ModsPage consumes ordered entries and separator commands", () => {
 test("types and devMock share the separator contracts", () => {
   const types = readFileSync("src/types.ts", "utf8");
   assert.match(types, /export type ListEntry\s*=/);
-  assert.match(types, /\{ kind: "separator"; id: string; name: string; color: string \| null; collapsed: boolean \}/);
+  assert.match(
+    types,
+    /\{ kind: "separator"; id: string; name: string; color: string \| null; collapsed: boolean; priority: number \}/,
+  );
+  assert.match(types, /\{ kind: "mod"; id: string; priority: number \}/);
   assert.match(types, /\bentries: ListEntry\[\]/);
   for (const field of [
     "collapsibleSeparators",
     "separatorSummary",
-    "separatorHighlightGroup",
     "separatorScrollbarColors",
     "modScrollbarMarks",
     "lastSeparatorColor",
   ]) {
     assert.ok(types.includes(`${field}:`), `types.ts must declare Settings.${field}`);
   }
+  assert.doesNotMatch(types, /separatorHighlightGroup/, "types.ts must drop settings.separatorHighlightGroup");
+  assert.doesNotMatch(
+    readFileSync("src/devMock.ts", "utf8"),
+    /separatorHighlightGroup/,
+    "devMock must drop settings.separatorHighlightGroup",
+  );
   const mock = readFileSync("src/devMock.ts", "utf8");
   assert.doesNotMatch(mock, /\b(MockListEntry|MockSettings|MockState)\b/);
   assert.match(mock, /\bListEntry\b/);
   assert.match(mock, /case "remove_mod"/);
   assert.match(mock, /case "remove_mods"/);
+  assert.match(mock, /priority: index \+ 1|priority: position \+ 1|priority: .*\+ 1/);
+});
+
+test("soft separator tint mixes colors with the panel at 42% and keeps readable contrast", () => {
+  assert.equal(SEPARATOR_TINT_OPACITY, 0.42);
+  assert.equal(separatorRowBackground("#e0a526"), "rgb(109, 84, 29)");
+  assert.equal(separatorRowBackground("#e0a526", "#191a16", 0), "rgb(25, 26, 22)");
+  assert.equal(separatorRowBackground("#e0a526", "#191a16", 1), "rgb(224, 165, 38)");
+  assert.equal(separatorRowBackground("not-a-color"), null);
+  assert.equal(separatorRowBackground("#e0a52680", "#191a16", 0.42), "rgb(67, 55, 25)");
+
+  const bg = separatorRowBackground("#e0a526");
+  const fg = separatorRowForeground("#e0a526");
+  assert.equal(fg, "#e9e5d8", "light text reads best on the muted accent tint");
+  assert.notEqual(fg, separatorRowForeground("#ffffff"), "very bright tints may switch to dark text");
+  for (const color of ["#e0a526", "#ffffff", "#000000", "#7f8c8d"]) {
+    const background = separatorRowBackground(color);
+    const foreground = separatorRowForeground(color);
+    assert.ok(
+      contrastRatioRgb(parseRgbString(foreground), parseRgbString(background)) >= 3.5,
+      `${color} tint needs readable foreground contrast: ${background} / ${foreground}`,
+    );
+  }
+
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  assert.match(ui, /export function separatorRowBackground\b/);
+  assert.match(ui, /export function separatorRowForeground\b/);
+  assert.match(ui, /from "\.\/separator-tint\.mjs"/);
+  const preview = exportedBlock(ui, "ColorModal");
+  assert.match(preview, /separatorRowBackground\(/);
+  assert.match(preview, /separatorRowForeground\(/);
+});
+
+function parseRgbString(value) {
+  const match = value.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+  if (match) return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
+  const rgb = value.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+}
+
+function contrastRatioRgb(first, second) {
+  const luminance = ([r, g, b]) => {
+    const linear = (channel) => {
+      const value = channel / 255;
+      return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  };
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+test("separator rows show aligned entry priorities and drop child group highlighting", () => {
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assert.match(page, /String\(separator\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(page, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(page, /separatorRowBackground\(separator\.color\)/);
+  assert.match(page, /separatorRowForeground\(separator\.color\)/);
+  assert.doesNotMatch(page, /separatorHighlightGroup/);
+  assert.doesNotMatch(page, /highlightedGroup/);
+  assert.doesNotMatch(page, /hoveredSeparator/);
+  const settings = readFileSync("src/pages/SettingsPage.tsx", "utf8");
+  assert.doesNotMatch(settings, /separatorHighlightGroup|settings\.modList\.highlight/);
+  for (const locale of ["src/locales/en.json", "src/locales/ru.json"]) {
+    const keys = Object.keys(JSON.parse(readFileSync(locale, "utf8")));
+    assert.equal(keys.some((key) => /highlight/i.test(key) && /modList|mods\.separator/.test(key)), false, `${locale} must drop highlight keys`);
+    assert.equal(keys.includes("mods.separator.resetColor"), false, `${locale} must drop the separate reset menu label`);
+  }
+});
+
+test("separator menu uses approved submenus and modal actions", () => {
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  for (const token of [
+    "mods.separator.create",
+    "mods.separator.selectColor",
+    "mods.separator.moveMenu",
+    "mods.separator.moveToPriority",
+    "mods.separator.sendAction",
+    "mods.separator.collapseMenu",
+    "mods.separator.collapseOthers",
+    "mods.separator.infoTitle",
+    "mods.separator.remove",
+    "priorityDialog",
+    "infoDialog",
+    "reorderEntries",
+    "sendModsToSeparator",
+  ]) {
+    assert.ok(page.includes(token), `ModsPage must support ${token}`);
+  }
+  assert.doesNotMatch(page, /mods\.separator\.resetColor/);
+  assert.match(page, /setCreateDialog\(\{ aboveId: [^}]*entries\[index \+ 1\]/);
+});
+
+test("mod list scrollbar overlay replaces the separate marks rail", () => {
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const css = readFileSync("src/styles.css", "utf8");
+  assert.match(page, /from "\.\/mod-list-scroll\.mjs"/);
+  assert.match(page, /scrollbarMetrics\(/);
+  assert.match(page, /markerTop\(/);
+  assert.match(page, /scrollTopForRowCenter\(/);
+  assert.match(page, /mod-list-scrollbar/);
+  assert.doesNotMatch(page, /absolute inset-y-0 right-3 w-2/);
+  assert.match(css, /\.mod-list-scroll\s*\{[^}]*scrollbar-width:\s*none/s);
+  assert.match(css, /\.mod-list-scroll::-webkit-scrollbar\s*\{[^}]*display:\s*none/s);
 });
 
 test("control primitives use only sm/md canonical sizes", () => {

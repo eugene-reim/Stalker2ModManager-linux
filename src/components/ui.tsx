@@ -12,6 +12,11 @@ import {
 } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
+import {
+  SEPARATOR_TINT_OPACITY,
+  separatorRowBackground as separatorRowBackgroundTint,
+  separatorRowForeground as separatorRowForegroundTint,
+} from "./separator-tint.mjs";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -578,6 +583,24 @@ export function readableTextOn(color: string | null | undefined): string {
     : THEME_COLORS.bg;
 }
 
+/** Soft separator surface: chosen color mixed over the panel at 42%. */
+export function separatorRowBackground(
+  color: string | null | undefined,
+  panel = THEME_COLORS.panel,
+  opacity = SEPARATOR_TINT_OPACITY,
+): string | null {
+  return separatorRowBackgroundTint(color, panel, opacity);
+}
+
+/** Readable foreground for a soft-tinted separator surface. */
+export function separatorRowForeground(
+  color: string | null | undefined,
+  panel = THEME_COLORS.panel,
+  opacity = SEPARATOR_TINT_OPACITY,
+): string {
+  return separatorRowForegroundTint(color, panel, opacity);
+}
+
 export function ColorModal({
   title,
   initialColor,
@@ -597,6 +620,8 @@ export function ColorModal({
   const selected = normalized ?? initial;
   const pickerValue = (normalized ?? initial ?? "#e0a526").slice(0, 7);
   const invalid = text.trim().length > 0 && normalized === null;
+  const previewBackground = selected ? (separatorRowBackground(selected) ?? "var(--color-raised)") : "var(--color-raised)";
+  const previewForeground = selected ? separatorRowForeground(selected) : readableTextOn(null);
   return (
     <Modal
       title={title}
@@ -670,7 +695,7 @@ export function ColorModal({
           <div className="mb-1.5 text-xs font-medium text-muted">{t("color.preview")}</div>
           <div
             className="flex h-10 items-center gap-2 rounded-md border border-line-strong px-3 text-sm"
-            style={{ backgroundColor: selected ?? "var(--color-raised)", color: readableTextOn(selected) }}
+            style={{ backgroundColor: previewBackground, color: previewForeground }}
           >
             <span className="font-medium">{t("color.preview")}</span>
             <span className="ml-auto font-mono text-xs">{selected ?? "-"}</span>

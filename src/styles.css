@@ -84,6 +84,16 @@ textarea {
   outline-offset: 1px;
 }
 
+/* The mod list draws its own aligned scrollbar overlay. */
+.mod-list-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.mod-list-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 /* Flush keyboard focus ring for Select/dropdown triggers; mouse leaves no ring. */
 .dropdown-trigger:focus-visible {
   outline: none;

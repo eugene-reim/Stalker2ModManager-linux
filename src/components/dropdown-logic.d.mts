@@ -37,6 +37,15 @@ export interface DropdownNavItem {
 
 export function computeDropdownPosition(input: ComputeDropdownPositionInput): DropdownPosition;
 
+export interface DropdownSubmenuPosition {
+  left: number;
+  top: number;
+  side: "left" | "right";
+  maxHeight: number;
+}
+
+export function computeSubmenuPosition(input: ComputeDropdownPositionInput): DropdownSubmenuPosition;
+
 export function initialActiveIndex(items: readonly DropdownNavItem[]): number | null;
 
 export function edgeActiveIndex(items: readonly DropdownNavItem[], fromEnd: boolean): number | null;

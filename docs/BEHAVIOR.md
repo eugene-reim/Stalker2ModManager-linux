@@ -150,32 +150,56 @@ library, profile and separator layout is recorded in `decision-23`.
   mods, in current list order, to the end of the target separator group.
   Reorder accepts the combined mod and separator order and appends missing
   entries. Invalid, missing and non-separator targets are rejected.
-- Separator UI: rows show name, mod count, drag handle, collapse chevron and
-  an actions menu; double-click toggles collapse. Menus offer create above,
-  rename, remove with confirmation, select color, reset color, move
-  up/top/down/bottom, collapse/expand and collapse all/expand all; the mod and
-  selection menus offer Send to separator, and the background menu offers
-  create separator and collapse/expand all. Dragging a mod onto a separator
-  inserts it at the end of that group; dragging is disabled while filtering
-  or selecting. While a search or filter is active a separator mode control
-  chooses Filter (show separators with matching mods or a name match),
-  Show all, or Hide; collapsing is disabled while filtering. Collapsed groups
-  hide their child mods. With the separator settings on, collapsed separators
-  show summary badges (wins, losses, updates, warning) computed from their
-  children, hovering or selecting a separator tints its child rows, and the
-  scrollbar rail shows clickable separator marks and mod status marks. The
-  color dialog has preset swatches, a picker, a validated hex field, live
-  preview, reset and labelled controls; row text contrast is derived from the
-  separator color. Settings toggles in the Mod list section control
-  collapsible separators, collapsed separator summary, separator group
-  highlight, separator colors in the scroll bar and mod status marks in the
-  scroll bar (all default on); `lastSeparatorColor` stores the last color.
-- Mod priority is dense over mods only: profile entry order defines priority
-  (first entry is priority 1); disabled mods keep a slot, while separators are
-  skipped and never enter the plan, conflicts or obsolete checks. Inserting
-  or moving separators does not change mod priorities, flat pak numbering,
-  fixed targets or generated patch targets; Overwrite remains the
-  highest-priority pseudo-mod.
+- Separator UI: rows show drag handle, a two-digit sequential entry priority
+  aligned with mod rows, name, mod count, collapse chevron and an actions
+  menu; double-click toggles collapse. Stored separator colors stay
+  unchanged in `meta.ini` and are rendered as a soft tint mixing the chosen
+  color over the panel surface at 42%; the ColorModal preview, separator row
+  foreground contrast and controls all derive from that effective tint. The
+  separator actions menu uses icons and submenus: Rename separator; Create
+  separator submenu with Above and Below (Below inserts before the next entry
+  or appends when the separator is last); Color (one item opening the color
+  dialog, which keeps reset); Move submenu with move up/top/down/bottom,
+  Move to priority (numeric modal 1..entries length calling `reorder_entries`)
+  and Send to separator (modal excluding the current separator and calling
+  `send_mods_to_separator` with the separator entry); Collapse submenu with
+  collapse/expand, collapse others (other separators only), collapse all and
+  expand all, keeping unavailable/filtered hints; Information modal with name,
+  folder `mods/<id>`, color swatch/hex and mod/enabled counts; and Delete
+  separator with confirmation. Ellipses are removed only from separator menu
+  labels. The mod and selection menus offer Send to separator, and the
+  background menu offers create separator and collapse/expand all. Dragging a
+  mod onto a separator inserts it at the end of that group; dragging is
+  disabled while filtering or selecting. While a search or filter is active a
+  separator mode control chooses Filter (show separators with matching mods or
+  a name match), Show all, or Hide; collapsing is disabled while filtering.
+  Collapsed groups hide their child mods. Selected or hovered separators
+  outline only their own row; child mods keep the normal surface and the old
+  group highlight setting and toggle are removed (legacy
+  `separatorHighlightGroup` values load safely and are dropped on save). With
+  the separator settings on, collapsed separators show summary badges (wins,
+  losses, updates, warning) computed from their children. The mod list uses a
+  custom scrollbar overlay (native scrollbar hidden) with a track and thumb
+  over the rows: it is hidden when `scrollHeight <= clientHeight`, the thumb
+  center and separator/mod markers share content-height proportions computed
+  from actual row pixel offsets, only real separator colors or mod/status
+  colors show markers (no gray marker for uncolored separators), clicking a
+  marker centers its row, and geometry updates on scroll, resize, row,
+  collapse and filter changes. The color dialog has preset swatches, a picker,
+  a validated hex field, live preview, reset and labelled controls. Settings
+  toggles in the Mod list section control collapsible separators, collapsed
+  separator summary, separator colors in the scroll bar and mod status marks
+  in the scroll bar (all default on); `lastSeparatorColor` stores the last
+  color.
+- Entry priority slots and dense mod priority: profile entry order numbers
+  mods and separators sequentially for display (`StateView.entries` and
+  `ModView` expose those slots; mod and separator rows show aligned two-digit
+  numbers and ModDetail shows the mod slot). Internal runtime priority remains
+  dense over mods only: the first mod is priority 1, disabled mods keep a slot,
+  separators are skipped and never enter the plan, conflicts or obsolete
+  checks. Inserting or moving separators does not change dense mod priorities,
+  flat pak numbering, fixed targets or generated patch targets; Overwrite
+  remains the highest-priority pseudo-mod.
 - Rescan / Refresh (`rescan_state`) scans the mod library and profiles, adopts
   valid foreign folders as mods from `meta.ini` plus content analysis (with
   FOMOD setup not required) and `_separator` folders as separators, syncs

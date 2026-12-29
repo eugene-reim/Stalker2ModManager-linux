@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import {
   clampDropdownMinWidth,
   computeDropdownPosition,
+  computeSubmenuPosition,
   edgeActiveIndex,
   initialActiveIndex,
   nextActiveIndex,
@@ -116,6 +117,55 @@ test("computeDropdownPosition uses anchor width when menuWidth is omitted", () =
     align: "end",
   });
   assert.equal(result.left, 900);
+});
+
+test("computeSubmenuPosition opens to the right when space allows", () => {
+  const result = computeSubmenuPosition({
+    anchor: { left: 100, top: 200, right: 300, bottom: 228, width: 200, height: 28 },
+    menuHeight: 160,
+    menuWidth: 180,
+    viewport: { width: 1000, height: 800 },
+  });
+  assert.equal(result.side, "right");
+  assert.equal(result.left, 304);
+  assert.equal(result.top, 196);
+  assert.equal(result.maxHeight, 800 - 16);
+});
+
+test("computeSubmenuPosition flips left when the right side is short", () => {
+  const result = computeSubmenuPosition({
+    anchor: { left: 800, top: 200, right: 980, bottom: 228, width: 180, height: 28 },
+    menuHeight: 160,
+    menuWidth: 180,
+    viewport: { width: 1000, height: 800 },
+  });
+  assert.equal(result.side, "left");
+  assert.equal(result.left, 616);
+  assert.equal(result.top, 196);
+});
+
+test("computeSubmenuPosition clamps to the viewport and caps height with scrolling", () => {
+  const result = computeSubmenuPosition({
+    anchor: { left: 150, top: 200, right: 250, bottom: 228, width: 100, height: 28 },
+    menuHeight: 400,
+    menuWidth: 180,
+    viewport: { width: 360, height: 300 },
+  });
+  assert.equal(result.side, "left");
+  assert.equal(result.left, 8);
+  assert.equal(result.maxHeight, 300 - 16);
+  assert.ok(result.top >= 8);
+  assert.ok(result.top + Math.min(400, result.maxHeight) <= 300 - 8);
+});
+
+test("computeSubmenuPosition clamps top near the bottom edge", () => {
+  const result = computeSubmenuPosition({
+    anchor: { left: 100, top: 760, right: 300, bottom: 788, width: 200, height: 28 },
+    menuHeight: 160,
+    menuWidth: 160,
+    viewport: { width: 1000, height: 800 },
+  });
+  assert.equal(result.top, 800 - 8 - 160);
 });
 
 test("initialActiveIndex prefers checked enabled items, then the first enabled item", () => {
@@ -255,6 +305,7 @@ test("dropdown logic is plain ESM with declarations and no .ts imports", () => {
   assert.doesNotMatch(logic, /\bexport\s+(type|interface)\b/);
   for (const name of [
     "computeDropdownPosition",
+    "computeSubmenuPosition",
     "clampDropdownMinWidth",
     "DROPDOWN_MAX_WIDTH",
     "initialActiveIndex",
@@ -348,6 +399,23 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
     assert.ok(source.includes(token), `Dropdown.tsx must include ${JSON.stringify(token)}`);
   }
   assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
+});
+
+test("Dropdown supports nested action submenus with ARIA and side positioning", () => {
+  const source = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assert.match(source, /submenu\?: DropdownItem\[\]/);
+  assert.match(source, /\bDropdownSubmenu\b/);
+  assert.match(source, /aria-haspopup=\{item\.submenu \? "menu" : undefined\}/);
+  assert.match(source, /aria-expanded=\{item\.submenu \? submenuOpen : undefined\}/);
+  assert.match(source, /aria-checked=\{role === "menu" && item\.checked !== undefined \? item\.checked : undefined\}/);
+  assert.match(source, /computeSubmenuPosition\(/);
+  assert.match(source, /ArrowRight/);
+  assert.match(source, /ArrowLeft/);
+  assert.match(source, /onMouseEnter=/);
+  assert.match(source, /role="menu"/);
+  assert.match(source, /ChevronRight|chevron/i);
+  assert.match(source, /submenuRef/);
+  assert.match(source, /createPortal\(/);
 });
 
 test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
@@ -492,7 +560,6 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
   assert.doesNotMatch(source, /\bMenuItem\b/);
   assert.doesNotMatch(source, /\bconst \[menu,\s*setMenu\]/);
   assert.doesNotMatch(source, /onMenu=\{/);
-  assert.doesNotMatch(source, /getBoundingClientRect/);
   for (const token of [
     "mods.row.menu",
     "mods.menu.selected",

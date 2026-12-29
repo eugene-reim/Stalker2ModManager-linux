@@ -31,7 +31,6 @@ export interface Settings {
   protectEngineIni: boolean;
   collapsibleSeparators: boolean;
   separatorSummary: boolean;
-  separatorHighlightGroup: boolean;
   separatorScrollbarColors: boolean;
   modScrollbarMarks: boolean;
   lastSeparatorColor: string | null;
@@ -39,8 +38,8 @@ export interface Settings {
 }
 
 export type ListEntry =
-  | { kind: "mod"; id: string }
-  | { kind: "separator"; id: string; name: string; color: string | null; collapsed: boolean };
+  | { kind: "mod"; id: string; priority: number }
+  | { kind: "separator"; id: string; name: string; color: string | null; collapsed: boolean; priority: number };
 
 export interface MangoHudSettings {
   enabled: boolean;

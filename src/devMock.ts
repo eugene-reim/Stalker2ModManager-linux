@@ -233,7 +233,7 @@ let mods: ModView[] = [
   },
 ];
 
-let entries: ListEntry[] = mods.map((m) => ({ kind: "mod", id: m.id }));
+let entries: ListEntry[] = mods.map((m) => ({ kind: "mod", id: m.id, priority: m.priority }));
 let lastSeparatorColor: string | null = null;
 
 const SEPARATOR_SUFFIX = "_separator";
@@ -296,15 +296,20 @@ function separatorColorError(color: string): string {
     : `Invalid separator color: ${color}`;
 }
 
+function withEntryPriorities(list: ListEntry[]): ListEntry[] {
+  return list.map((entry, index) => ({ ...entry, priority: index + 1 }));
+}
+
 function syncModsFromEntries() {
   const order = entries
     .filter((entry): entry is Extract<ListEntry, { kind: "mod" }> => entry.kind === "mod")
     .map((entry) => entry.id);
+  const priorityById = new Map(entries.map((entry, index) => [entry.id, index + 1]));
   const byId = new Map(mods.map((m) => [m.id, m]));
   mods = order
-    .map((id, index) => {
+    .map((id) => {
       const found = byId.get(id);
-      return found ? { ...found, priority: index + 1 } : null;
+      return found ? { ...found, priority: priorityById.get(id) ?? found.priority } : null;
     })
     .filter((m): m is ModView => m !== null);
 }
@@ -391,7 +396,6 @@ const state = (): AppState => {
       ...settingsOverride,
       collapsibleSeparators: overrideSettings.collapsibleSeparators ?? true,
       separatorSummary: overrideSettings.separatorSummary ?? true,
-      separatorHighlightGroup: overrideSettings.separatorHighlightGroup ?? true,
       separatorScrollbarColors: overrideSettings.separatorScrollbarColors ?? true,
       modScrollbarMarks: overrideSettings.modScrollbarMarks ?? true,
       lastSeparatorColor,
@@ -413,7 +417,7 @@ const state = (): AppState => {
         },
     detected: waiting ? [{ path: mockSteamPath, platform: "steam" }] : [],
     mods,
-    entries,
+    entries: withEntryPriorities(entries),
     profiles: [
       { id: "Default", name: "Default" },
       { id: "Hardcore run", name: "Hardcore run" },
@@ -867,6 +871,7 @@ export function install() {
           name: separatorDisplayName(id),
           color,
           collapsed: false,
+          priority: 0,
         };
         const aboveId = (a.aboveId as string | null) ?? null;
         const at = aboveId ? entries.findIndex((entry) => entry.id === aboveId) : -1;
@@ -874,6 +879,7 @@ export function install() {
         if (at >= 0) next.splice(at, 0, separator);
         else next.push(separator);
         entries = next;
+        syncModsFromEntries();
         return state();
       }
       case "rename_separator": {
@@ -908,6 +914,7 @@ export function install() {
         const exists = entries.some((entry) => entry.kind === "separator" && entry.id === id);
         if (!exists || !id.endsWith(SEPARATOR_SUFFIX)) throw new Error(separatorExistsError(id));
         entries = entries.filter((entry) => !(entry.kind === "separator" && entry.id === id));
+        syncModsFromEntries();
         return state();
       }
       case "set_separator_color": {
@@ -933,17 +940,14 @@ export function install() {
         return state();
       }
       case "send_mods_to_separator": {
-        const ids = new Set(a.ids as string[]);
         const separatorId = a.separatorId as string;
         const targetExists = entries.some((entry) => entry.kind === "separator" && entry.id === separatorId);
         if (!targetExists) throw new Error(separatorExistsError(separatorId));
-        const moved = entries.filter(
-          (entry): entry is Extract<ListEntry, { kind: "mod" }> =>
-            entry.kind === "mod" && ids.has(entry.id),
-        );
+        const ids = new Set((a.ids as string[]).filter((id) => id !== separatorId));
+        const moved = entries.filter((entry) => ids.has(entry.id));
         if (moved.length === 0) return state();
         const movedIds = new Set(moved.map((entry) => entry.id));
-        const remaining = entries.filter((entry) => !(entry.kind === "mod" && movedIds.has(entry.id)));
+        const remaining = entries.filter((entry) => !movedIds.has(entry.id));
         const targetIndex = remaining.findIndex((entry) => entry.kind === "separator" && entry.id === separatorId);
         const nextSeparator = remaining.findIndex(
           (entry, index) => index > targetIndex && entry.kind === "separator",

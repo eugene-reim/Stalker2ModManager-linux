@@ -366,13 +366,6 @@ export function SettingsPage() {
                 onChange={(v) => save({ separatorSummary: v })}
               />
             </Row>
-            <Row label={t("settings.modList.highlight")} desc={t("settings.modList.highlightHint")}>
-              <Toggle
-                label={t("settings.modList.highlightToggle")}
-                checked={s.separatorHighlightGroup}
-                onChange={(v) => save({ separatorHighlightGroup: v })}
-              />
-            </Row>
             <Row label={t("settings.modList.scrollbarColors")} desc={t("settings.modList.scrollbarColorsHint")}>
               <Toggle
                 label={t("settings.modList.scrollbarColorsToggle")}
