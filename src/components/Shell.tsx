@@ -211,7 +211,7 @@ function ProfileMenu() {
         label={t("shell.profile.title")}
         items={items}
         trigger={(triggerProps) => (
-          <Button variant="secondary" {...triggerProps}>
+          <Button variant="secondary" {...triggerProps} data-shell-menu="profile">
             <span className="label-caps text-xs text-dim">{t("shell.profile.title")}</span>
             <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
             <ChevronDown size={15} className="text-dim" />

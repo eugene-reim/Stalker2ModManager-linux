@@ -37,7 +37,7 @@ export type DropdownAlign = "start" | "end";
 export type DropdownCloseReason = DropdownDismissReason;
 
 export interface DropdownItem {
-  /** Stable id used for keyed row DOM ids and keyboard activation tracking. */
+  /** Stable id used for sanitized row DOM ids and preserving the active row when items change. */
   key: string;
   label: string;
   icon?: ReactNode;

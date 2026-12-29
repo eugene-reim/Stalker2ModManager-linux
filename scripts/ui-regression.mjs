@@ -141,6 +141,22 @@ try {
   const menuLabels = () => page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim()));
   const menuClosed = () => page.waitForFunction(() => !document.querySelector('[role="menu"]'));
   const waitRoleFocus = (role) => page.waitForFunction((role) => document.activeElement?.getAttribute("role") === role, {}, role);
+  const focusControl = async (selector) => {
+    await page.waitForFunction(
+      (selector) => {
+        const element = document.querySelector(selector);
+        return !!element && !element.disabled && document.readyState === "complete";
+      },
+      {},
+      selector,
+    );
+    await page.focus(selector);
+    await page.waitForFunction(
+      (selector) => document.activeElement === document.querySelector(selector),
+      {},
+      selector,
+    );
+  };
   const activeMenuItem = () =>
     page.evaluate(() => {
       const menu = document.querySelector('[role="menu"]');
@@ -401,6 +417,51 @@ try {
   await menuClosed();
   assert.equal((await readTriggerAria(moreButton)).expanded, "false");
   console.log("PASS Shift+F10 opens and toggles the row menu closed");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await focusControl(moreButton);
+  const triggerRect = await page.$eval(moreButton, (el) => {
+    const box = el.getBoundingClientRect();
+    return { left: box.left, top: box.top, bottom: box.bottom };
+  });
+  await page.$eval(moreButton, (el) =>
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })),
+  );
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  const anchoredMenu = await page.$eval('[role="menu"]', (el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      left: box.left,
+      top: box.top,
+      width: box.width,
+      height: box.height,
+      placement: el.getAttribute("data-placement"),
+      viewportWidth: window.innerWidth,
+    };
+  });
+  const expectedMenuLeft = Math.min(
+    Math.max(triggerRect.left, 8),
+    anchoredMenu.viewportWidth - 8 - anchoredMenu.width,
+  );
+  const expectedMenuTop = anchoredMenu.placement === "top" ? triggerRect.top - 4 - anchoredMenu.height : triggerRect.bottom + 4;
+  assert.ok(
+    Math.abs(anchoredMenu.left - expectedMenuLeft) <= 1.5,
+    `keyboard ContextMenu must align to the trigger and clamp to the viewport: ${JSON.stringify({ triggerRect, anchoredMenu, expectedMenuLeft })}`,
+  );
+  assert.ok(
+    Math.abs(anchoredMenu.top - expectedMenuTop) <= 1.5,
+    `keyboard ContextMenu must anchor vertically to the trigger: ${JSON.stringify({ triggerRect, anchoredMenu })}`,
+  );
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  assert.equal(
+    await page.evaluate((selector) => document.activeElement === document.querySelector(selector), moreButton),
+    true,
+    "Escape after keyboard ContextMenu must restore focus to the row menu trigger",
+  );
+  console.log("PASS ContextMenu key anchors to the trigger and restores focus on Escape");
 
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
@@ -1442,7 +1503,7 @@ try {
 
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
-  const profileTriggerForContext = 'header button[aria-haspopup="menu"]:not([aria-label])';
+  const profileTriggerForContext = 'header button[data-shell-menu="profile"]';
   await page.click(profileTriggerForContext);
   await waitRoleFocus("menu");
   await realRightClickRow("overhaul", true);
@@ -1459,7 +1520,7 @@ try {
 
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
-  const staleProfileTrigger = 'header button[aria-haspopup="menu"]:not([aria-label])';
+  const staleProfileTrigger = 'header button[data-shell-menu="profile"]';
   await page.click(staleProfileTrigger);
   await page.waitForSelector('[role="menu"]');
   await waitRoleFocus("menu");
@@ -1584,6 +1645,24 @@ try {
   assert.equal(capped.headingRole, "presentation", "menu heading must be presentational");
   assert.equal(capped.directItems, capped.allItems, "menu items must be direct children of role=menu");
   assert.equal(capped.directSeparators, capped.allSeparators, "separators must be direct children of role=menu");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const menu = document.querySelector('[role="menu"]');
+    const activeId = menu?.getAttribute("aria-activedescendant");
+    const row = activeId ? document.getElementById(activeId) : null;
+    if (!menu || !row) return false;
+    const menuRect = menu.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return rowRect.top >= menuRect.top - 0.5 && rowRect.bottom <= menuRect.bottom + 0.5;
+  });
+  const scrolledActive = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"]');
+    const activeId = menu.getAttribute("aria-activedescendant");
+    const row = document.getElementById(activeId);
+    return { label: row?.textContent.trim() ?? null, scrollTop: menu.scrollTop };
+  });
+  assert.equal(scrolledActive.label, "Remove", "End must activate the last enabled menu item");
+  assert.ok(scrolledActive.scrollTop > 0, "active row scrollIntoView must scroll a capped menu");
   await page.keyboard.press("Escape");
   await menuClosed();
   await page.setViewport({ width: 1320, height: 840 });
@@ -1666,12 +1745,28 @@ try {
   );
   console.log("PASS Select focus, ARIA, toggle/outside/Escape, mouse ring and keyboard-active ring");
 
+  await open("lang=en");
+  await clickNav("Settings");
+  await page.waitForSelector(languageSelect);
+  await focusControl(languageSelect);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector('[role="listbox"]');
+  await waitRoleFocus("listbox");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
+  assert.equal(
+    await page.evaluate((selector) => document.activeElement === document.querySelector(selector), languageSelect),
+    true,
+    "keyboard Enter open and Escape must restore trigger focus",
+  );
+  console.log("PASS Select Enter opens the listbox from a settled focused trigger");
+
   // Select keyboard open/navigation/typeahead/Enter with a real value change.
   await open("lang=en");
   await clickNav("Settings");
   const platformSelect = '[aria-haspopup="listbox"][aria-label="Platform"]';
   await page.waitForSelector(platformSelect);
-  await page.focus(platformSelect);
+  await focusControl(platformSelect);
   await page.keyboard.press("ArrowDown");
   await page.waitForSelector('[role="listbox"]');
   await waitRoleFocus("listbox");
@@ -1700,6 +1795,13 @@ try {
     (await readSelectActive()).activeText,
     "Automatic",
     "ArrowDown must clear the typeahead buffer before later typing",
+  );
+  await delay(1000);
+  await page.keyboard.press("g");
+  assert.equal(
+    (await readSelectActive()).activeText,
+    "Game Pass / Xbox",
+    "typeahead must reset after the timeout instead of extending the old query",
   );
   await page.keyboard.press("Home");
   assert.equal((await readSelectActive()).activeText, "Steam");
@@ -1745,7 +1847,39 @@ try {
     languageSelect,
   );
   assert.equal(await page.$eval(languageSelect, (el) => el.getAttribute("aria-expanded")), "false");
+  await delay(100);
+  assert.equal(await page.$('[role="listbox"]'), null, "listbox must stay closed after the Space keyup");
   console.log("PASS Select hover has no keyboard ring and Space selects once");
+
+  await open("lang=en");
+  await clickNav("Settings");
+  await page.waitForSelector(languageSelect);
+  await page.click(languageSelect);
+  await page.waitForSelector('[role="listbox"]');
+  const englishOption = await page.evaluateHandle(() =>
+    [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "English"),
+  );
+  const englishBox = await englishOption.asElement().boundingBox();
+  assert.ok(englishBox, "English option must be visible for the mouse selection check");
+  await page.mouse.click(englishBox.x + englishBox.width / 2, englishBox.y + englishBox.height / 2);
+  await englishOption.dispose();
+  await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
+  await delay(50);
+  const selectionFocus = await page.evaluate((selector) => {
+    const trigger = document.querySelector(selector);
+    const style = getComputedStyle(trigger);
+    return {
+      focused: document.activeElement === trigger,
+      focusVisible: trigger.matches(":focus-visible"),
+      boxShadow: style.boxShadow,
+      expanded: trigger.getAttribute("aria-expanded"),
+    };
+  }, languageSelect);
+  assert.equal(selectionFocus.focused, true, "mouse option selection must return focus to the trigger");
+  assert.equal(selectionFocus.expanded, "false");
+  assert.equal(selectionFocus.focusVisible, false, "mouse selection focus return must not be focus-visible");
+  assert.equal(selectionFocus.boxShadow, "none", "mouse selection focus return must leave no focus ring");
+  console.log("PASS mouse option selection restores trigger focus without a ring");
 
   await open("lang=en");
   await clickNav("Settings");
@@ -1878,6 +2012,47 @@ try {
     true,
     "Tab at end of list must fall back to the trigger instead of body",
   );
+
+  await open("lang=en");
+  await clickNav("Settings");
+  await page.waitForSelector(languageSelect);
+  await page.evaluate((selector) => {
+    const trigger = document.querySelector(selector);
+    const focusable = [...document.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")].filter(
+      (el) => el !== trigger && !trigger.contains(el) && !el.contains(trigger),
+    );
+    for (const el of focusable) {
+      el.setAttribute("data-test-prev-tabindex", el.getAttribute("tabindex") ?? "");
+      el.setAttribute("tabindex", "-1");
+    }
+  }, languageSelect);
+  await focusControl(languageSelect);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector('[role="listbox"]');
+  await waitRoleFocus("listbox");
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("Tab");
+  await page.keyboard.up("Shift");
+  await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
+  const firstFocusableShiftTab = await page.evaluate((selector) => {
+    const trigger = document.querySelector(selector);
+    return {
+      body: document.activeElement === document.body,
+      inMenu: !!document.activeElement?.closest('[role="listbox"]'),
+      trigger: document.activeElement === trigger,
+    };
+  }, languageSelect);
+  assert.equal(firstFocusableShiftTab.body, false, "first-focusable Shift+Tab must not drop focus to body");
+  assert.equal(firstFocusableShiftTab.inMenu, false);
+  assert.equal(firstFocusableShiftTab.trigger, true, "first-focusable Shift+Tab must fall back to the trigger");
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll("[data-test-prev-tabindex]")) {
+      const previous = el.getAttribute("data-test-prev-tabindex") ?? "";
+      if (previous) el.setAttribute("tabindex", previous);
+      else el.removeAttribute("tabindex");
+      el.removeAttribute("data-test-prev-tabindex");
+    }
+  });
   console.log("PASS Select Tab/Shift+Tab move focus and end-of-list falls back safely");
 
   // Shell profile and run menus: ARIA, focus, keyboard open/navigation,
@@ -1886,10 +2061,8 @@ try {
   await page.waitForSelector("header");
   const shellTriggers = await page.evaluate(() => {
     const menuTriggers = [...document.querySelectorAll('header button[aria-haspopup="menu"]')];
-    const profile = menuTriggers.find((b) => !b.getAttribute("aria-label"));
+    const profile = document.querySelector('header button[data-shell-menu="profile"]');
     const run = menuTriggers.find((b) => b.getAttribute("aria-label") === "Run options");
-    if (profile) profile.setAttribute("data-test-shell-trigger", "profile");
-    if (run) run.setAttribute("data-test-shell-trigger", "run");
     return {
       count: menuTriggers.length,
       profile: profile && { expanded: profile.getAttribute("aria-expanded"), controls: profile.getAttribute("aria-controls") },
@@ -1902,15 +2075,15 @@ try {
   assert.equal(shellTriggers.profile.controls, null);
   assert.equal(shellTriggers.run.expanded, "false");
   assert.equal(shellTriggers.run.controls, null);
-  const profileTrigger = '[data-test-shell-trigger="profile"]';
+  const profileTrigger = 'header button[data-shell-menu="profile"]';
 
-  await page.focus(profileTrigger);
+  await focusControl(profileTrigger);
   await page.keyboard.press("ArrowDown");
   await page.waitForSelector('[role="menu"]');
   await waitRoleFocus("menu");
   const profileOpen = await page.evaluate(() => {
     const menu = document.querySelector('[role="menu"]');
-    const trigger = document.querySelector('[data-test-shell-trigger="profile"]');
+    const trigger = document.querySelector('header button[data-shell-menu="profile"]');
     const activeId = menu.getAttribute("aria-activedescendant");
     const active = document.getElementById(activeId);
     return {
@@ -2036,6 +2209,53 @@ try {
   assert.equal(runShiftTab.inMenu, false);
   assert.equal(runShiftTab.before, true, "run menu Shift+Tab must move to the previous focusable control");
   console.log("PASS run menu focus, ARIA, Escape restore, Tab and Shift+Tab focus movement");
+
+  // Dropdown listbox initial-active fallback coverage for no checked option and
+  // a disabled checked option.
+  for (const [mode, checkedCount] of [
+    ["unchecked", 0],
+    ["checked-disabled", 1],
+  ]) {
+    const fixtureId = await page.evaluate(async (mode) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      return fixture.mountDropdownFixture(mode);
+    }, mode);
+    await page.waitForSelector(`#${fixtureId} button`);
+    await page.$eval(`#${fixtureId} button`, (el) => el.click());
+    await page.waitForSelector(`[role="listbox"][aria-label="Fixture ${mode}"]`);
+    await page.waitForFunction(
+      (mode) => document.activeElement === document.querySelector(`[role="listbox"][aria-label="Fixture ${mode}"]`),
+      {},
+      mode,
+    );
+    const fixtureActive = await page.evaluate((mode) => {
+      const menu = document.querySelector(`[role="listbox"][aria-label="Fixture ${mode}"]`);
+      const activeId = menu?.getAttribute("aria-activedescendant");
+      const row = activeId ? document.getElementById(activeId) : null;
+      const options = [...(menu?.querySelectorAll('[role="option"]') ?? [])];
+      return {
+        activeId,
+        label: row?.textContent.trim() ?? null,
+        disabled: row?.getAttribute("aria-disabled") ?? null,
+        checkedCount: options.filter((el) => el.getAttribute("aria-selected") === "true").length,
+      };
+    }, mode);
+    assert.equal(fixtureActive.checkedCount, checkedCount, `${mode} fixture checked option count`);
+    assert.equal(fixtureActive.label, "Alpha", `${mode} listbox must fall back to the first enabled option`);
+    assert.equal(fixtureActive.activeId?.endsWith("-item-alpha"), true, `${mode} active row must use a keyed DOM id`);
+    assert.equal(fixtureActive.disabled, null, `${mode} active fallback option must be enabled`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      (mode) => !document.querySelector(`[role="listbox"][aria-label="Fixture ${mode}"]`),
+      {},
+      mode,
+    );
+    await page.evaluate(async (id) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      fixture.unmountDropdownFixture(id);
+    }, fixtureId);
+  }
+  console.log("PASS listbox initial active falls back without an enabled checked option");
 
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {

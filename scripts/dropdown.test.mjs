@@ -169,6 +169,7 @@ test("computeSubmenuPosition clamps top near the bottom edge", () => {
 });
 
 test("initialActiveIndex prefers checked enabled items, then the first enabled item", () => {
+  assert.equal(initialActiveIndex([{ label: "a" }, { label: "b" }]), 0);
   assert.equal(initialActiveIndex([{ label: "a" }, { label: "b", checked: true }]), 1);
   assert.equal(
     initialActiveIndex([{ label: "a" }, { label: "b", checked: true, disabled: true }, { label: "c" }]),
@@ -352,6 +353,8 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.match(source, /initialActiveIndex/);
   assert.match(source, /computeDropdownPosition/);
   assert.match(source, /clampDropdownMinWidth/);
+  assert.match(source, /minWidth:\s*rect\.width/);
+  assert.match(source, /align:\s*optionsRef\.current\.align \?\? "start"/);
   assert.match(source, /shouldRestoreFocus\(reason\)/);
   assert.match(source, /\[activeId, menuId\]/);
   assert.doesNotMatch(source, /\[active, menuId\]/);
@@ -398,6 +401,7 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   ]) {
     assert.ok(source.includes(token), `Dropdown.tsx must include ${JSON.stringify(token)}`);
   }
+  assert.doesNotMatch(source, /inset_0_0_0_2px_var\(--color-border-accent\)/);
   assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
 });
 
@@ -491,7 +495,6 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   // Guard the removed trigger-rect helpers without banning unrelated DOM work.
   assert.doesNotMatch(source, /\b(?:trigger|runTrigger)\.current\b/);
   assert.doesNotMatch(source, /\.querySelector<[^>]*>\("button"\)/);
-  assert.doesNotMatch(source, /const\s+box\s*=\s*[^\n]*getBoundingClientRect\(\)/);
   assert.doesNotMatch(source, /\bignore=/);
   assert.doesNotMatch(source, /\breturnFocus=/);
   assert.doesNotMatch(source, /\baria-haspopup\s*=/, "Shell triggers must inherit aria-haspopup from triggerProps");
@@ -603,4 +606,5 @@ test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring
   }
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*outline:\s*none/);
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
+  assert.doesNotMatch(css, /\.select-trigger\b/, "dead select-trigger elevation rules must stay removed");
 });
