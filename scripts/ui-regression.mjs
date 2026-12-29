@@ -2326,6 +2326,13 @@ try {
     return { wrapped: !!box?.closest("label") };
   });
   assert.equal(keybindCheckbox.wrapped, false, "checkbox filter must not be wrapped in a label element");
+  const hasCheckboxLabelSpan = await page.evaluate(() => {
+    const box = document.querySelector('[role="checkbox"][aria-label="Enabled mods only"]');
+    return [...(box?.parentElement?.querySelectorAll("span") ?? [])].some(
+      (node) => node.textContent.trim() === "Enabled mods only",
+    );
+  });
+  assert.ok(hasCheckboxLabelSpan, "checkbox label span must exist");
   await page.evaluate(() => {
     const box = document.querySelector('[role="checkbox"][aria-label="Enabled mods only"]');
     const text = [...(box?.parentElement?.querySelectorAll("span") ?? [])].find(

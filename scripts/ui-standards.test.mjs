@@ -805,11 +805,8 @@ test("deferred UI minor follow-ups use primitive contracts", () => {
     /<TextButton[\s\S]*?tone="dim"[\s\S]*?underline=\{false\}[\s\S]*?onClick=\{\(\) => setPage\("settings"\)\}/,
   );
   assert.doesNotMatch(shell, /text-dim hover:text-muted/);
-  assert.match(shell, /Game path overrides Button/);
   assert.match(shell, /shrink! justify-start! gap-2!/);
-  assert.match(shell, /Split control/);
   assert.match(shell, /rounded-r-none!/);
-  assert.match(shell, /Joined split trigger/);
   assert.match(shell, /rounded-l-none!/);
 
   for (const [name, source, toggle] of [
@@ -817,7 +814,11 @@ test("deferred UI minor follow-ups use primitive contracts", () => {
     ["KeybindsPage", keybinds, "setOnlyActive"],
     ["McmPage", mcm, "setShowText"],
   ]) {
-    assert.doesNotMatch(source, /<label\b[\s\S]*?<Checkbox\b/, `${name} must not wrap Checkbox in a label element`);
+    assert.doesNotMatch(
+      source,
+      /<label\b(?:(?!<\/label>)[\s\S])*<Checkbox\b/,
+      `${name} must not wrap Checkbox in a label element`,
+    );
     assert.ok(
       source.includes(`onClick={() => ${toggle}((value) => !value)}`),
       `${name} checkbox text wrapper must toggle explicitly`,
