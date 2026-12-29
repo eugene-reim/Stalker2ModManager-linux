@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
+  SEPARATOR_COLOR_PRESETS,
   SEPARATOR_STATUS_COLORS,
   SEPARATOR_THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
   markerContrastOutline,
+  readableTextOn,
   resolveThemeColor,
   separatorRowBackground,
   separatorRowForeground,
@@ -421,11 +423,20 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
     "separator-tint.mjs must document theme token constants matching styles.css",
   );
   assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
-  const readable = exportedBlock(ui, "readableTextOn");
-  assert.match(readable, /THEME_COLORS/);
-  assert.match(readable, /relativeLuminance/);
-  assert.match(readable, /contrastRatio/);
-  assert.doesNotMatch(readable, />\s*142/, "contrast must not use the old 0..255 threshold");
+  const readable = exportedBlock(tint, "readableTextOn");
+  assert.match(readable, /SEPARATOR_THEME_COLORS/);
+  assert.match(readable, /readableTextForRgb\(/);
+  const helperStart = tint.indexOf("function readableTextForRgb");
+  assert.notEqual(helperStart, -1, "separator-tint.mjs must define readableTextForRgb");
+  const helperEnd = tint.indexOf("\nexport function separatorRowForeground", helperStart);
+  const readableForRgb = tint.slice(helperStart, helperEnd);
+  assert.match(readableForRgb, /SEPARATOR_THEME_COLORS/);
+  assert.match(readableForRgb, /relativeLuminance/);
+  assert.match(readableForRgb, /contrastRatio/);
+  assert.match(readableForRgb, />=\s*4\.5/, "readable text must enforce WCAG AA contrast");
+  assert.doesNotMatch(readableForRgb, />\s*142/, "contrast must not use the old 0..255 threshold");
+  assert.match(ui, /export function readableTextOn\b/);
+  assert.match(ui, /readableTextOn as readableTextOnTint/);
   for (const value of ["0.03928", "2.4", "0.2126", "0.7152", "0.0722", "0.05"]) {
     assert.ok(tint.includes(value), `separator-tint.mjs must use WCAG contrast value ${value}`);
   }
@@ -533,6 +544,25 @@ test("soft separator tint mixes colors with the panel at 42% and keeps readable 
   const preview = exportedBlock(ui, "ColorModal");
   assert.match(preview, /separatorRowBackground\(/);
   assert.match(preview, /separatorRowForeground\(/);
+});
+
+test("every separator color preset keeps WCAG AA contrast", () => {
+  assert.ok(SEPARATOR_COLOR_PRESETS.length > 0, "separator presets must not be empty");
+  for (const color of SEPARATOR_COLOR_PRESETS) {
+    const background = separatorRowBackground(color);
+    const foreground = separatorRowForeground(color);
+    assert.ok(
+      contrastRatioRgb(parseRgbString(foreground), parseRgbString(background)) >= 4.5,
+      `${color} separator row tint needs WCAG AA foreground contrast`,
+    );
+    const readable = readableTextOn(color);
+    assert.ok(
+      contrastRatioRgb(parseRgbString(readable), parseRgbString(color)) >= 4.5,
+      `${color} readableTextOn needs WCAG AA contrast, got ${readable}`,
+    );
+  }
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  assert.match(ui, /SEPARATOR_COLOR_PRESETS as COLOR_PRESETS/);
 });
 
 test("marker contrast outline guards dark scrollbar markers without changing their fill", () => {

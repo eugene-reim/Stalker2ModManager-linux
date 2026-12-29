@@ -1034,6 +1034,13 @@ export function ModsPage() {
 
   const modById = useMemo(() => new Map(mods.map((m) => [m.id, m])), [mods]);
   const entryById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
+
+  useEffect(() => {
+    if (selectedMod && !modById.has(selectedMod) && !entryById.has(selectedMod)) {
+      setSelectedMod(null);
+      setEditFor(null);
+    }
+  }, [selectedMod, modById, entryById, setSelectedMod, setEditFor]);
   const separatorEntries = useMemo(
     () => entries.filter((entry): entry is SeparatorEntry => entry.kind === "separator"),
     [entries],

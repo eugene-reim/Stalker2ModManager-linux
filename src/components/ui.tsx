@@ -13,11 +13,11 @@ import {
 import { Check, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
 import {
+  SEPARATOR_COLOR_PRESETS as COLOR_PRESETS,
   SEPARATOR_THEME_COLORS as THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
-  contrastRatio,
   markerContrastOutline as markerContrastOutlineTint,
-  relativeLuminance,
+  readableTextOn as readableTextOnTint,
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
@@ -579,21 +579,6 @@ export function Modal({
   );
 }
 
-const COLOR_PRESETS = [
-  "#c0392b",
-  "#d35400",
-  "#e67e22",
-  "#f1c40f",
-  "#27ae60",
-  "#16a085",
-  "#2980b9",
-  "#2c3e50",
-  "#7f8c8d",
-  "#8e44ad",
-  "#c2185b",
-  "#5d4037",
-];
-
 export function normalizeHexColor(value: string): string | null {
   const raw = value.trim();
   if (!raw) return null;
@@ -602,31 +587,8 @@ export function normalizeHexColor(value: string): string | null {
   return withHash.toLowerCase();
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  return [
-    parseInt(hex.slice(1, 3), 16),
-    parseInt(hex.slice(3, 5), 16),
-    parseInt(hex.slice(5, 7), 16),
-  ];
-}
-
 export function readableTextOn(color: string | null | undefined): string {
-  const hex = color ? normalizeHexColor(color) : null;
-  if (!hex) return "var(--color-text)";
-  const [red, green, blue] = hexToRgb(hex);
-  const alpha = hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1;
-  const panel = hexToRgb(THEME_COLORS.panel);
-  const blended: [number, number, number] = [
-    red * alpha + panel[0] * (1 - alpha),
-    green * alpha + panel[1] * (1 - alpha),
-    blue * alpha + panel[2] * (1 - alpha),
-  ];
-  const background = relativeLuminance(blended);
-  const dark = relativeLuminance(hexToRgb(THEME_COLORS.bg));
-  const light = relativeLuminance(hexToRgb(THEME_COLORS.text));
-  return contrastRatio(light, background) >= contrastRatio(dark, background)
-    ? THEME_COLORS.text
-    : THEME_COLORS.bg;
+  return readableTextOnTint(color);
 }
 
 /** Soft separator surface: chosen color mixed over the panel at 42%. */
