@@ -38,6 +38,8 @@ export function computeDropdownPosition({
 // its top by that inset aligns the first submenu row with the anchor row.
 const SUBMENU_TOP_INSET = 4;
 
+// `offset` controls only the horizontal gap between anchor and submenu; the
+// vertical top uses SUBMENU_TOP_INSET.
 export function computeSubmenuPosition({
   anchor,
   menuHeight,

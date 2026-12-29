@@ -547,9 +547,9 @@ test("marker contrast outline guards dark scrollbar markers without changing the
     "CSS variable marker fills resolve before measuring contrast",
   );
   assert.equal(
-    markerContrastOutline("var(--color-danger)"),
-    markerContrastOutline("#d9654a"),
-    "status markers are evaluated through their resolved theme token",
+    markerContrastOutline("var(--color-danger)", "#121311", 10),
+    "#e9e5d8",
+    "resolved status tokens participate in the marker contrast threshold",
   );
   assert.equal(markerContrastOutline("var(--color-unknown)"), null, "unknown runtime colors keep their fill");
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");

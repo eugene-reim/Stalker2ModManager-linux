@@ -1003,22 +1003,6 @@ try {
   await realLeftClickRow("overhaul", true);
   await menuClosed();
 
-  // Scrolling the root menu closes an open submenu instead of leaving a stale anchor.
-  await sepMenu("Alpha_separator");
-  await page.waitForSelector('[role="menu"]');
-  await waitRoleFocus("menu");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowRight");
-  await page.waitForSelector('[role="menu"][data-parent-item]');
-  await page.$eval('[role="menu"]:not([data-parent-item])', (el) => el.dispatchEvent(new Event("scroll")));
-  await page.waitForFunction(
-    () =>
-      !document.querySelector('[role="menu"][data-parent-item]') &&
-      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
-  );
-  await page.keyboard.press("Escape");
-  await menuClosed();
-
   // Hovering the same submenu trigger returns focus to the root menu without closing the submenu.
   await sepMenu("Alpha_separator");
   await page.waitForSelector('[role="menu"]');
@@ -2351,6 +2335,88 @@ try {
     }, fixtureId);
   }
   console.log("PASS listbox initial active falls back without an enabled checked option");
+
+  // Submenu item removal or key changes while keyboard focus is inside the
+  // submenu must return focus to the root menu instead of document.body.
+  for (const variant of ["remove-parent", "rename-parent"]) {
+    const fixtureId = await page.evaluate(async (variant) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      return fixture.mountSubmenuFocusFixture(variant);
+    }, variant);
+    await page.waitForSelector(`#${fixtureId} button`);
+    await page.$eval(`#${fixtureId} button`, (el) => el.click());
+    await page.waitForSelector('[role="menu"][aria-label="Submenu focus fixture"]');
+    await page.waitForFunction(
+      () => document.activeElement === document.querySelector('[role="menu"][aria-label="Submenu focus fixture"]'),
+    );
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute("role") === "menu" &&
+        document.activeElement?.hasAttribute("data-parent-item"),
+    );
+    await page.evaluate(
+      async ({ id, next }) => {
+        const fixture = await import("/scripts/ui-regression-fixture.tsx");
+        fixture.updateSubmenuFocusFixture(id, next);
+      },
+      { id: fixtureId, next: variant },
+    );
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('[role="menu"][data-parent-item]') &&
+        document.activeElement === document.querySelector('[role="menu"][aria-label="Submenu focus fixture"]'),
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      () => !document.querySelector('[role="menu"][aria-label="Submenu focus fixture"]'),
+    );
+    await page.evaluate(async (id) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      fixture.unmountSubmenuFocusFixture(id);
+    }, fixtureId);
+  }
+  console.log("PASS submenu item removal and key change return focus to the root menu");
+
+  // A real overflowing root menu scroll closes the open submenu instead of
+  // leaving it anchored to its previous row.
+  const overflowFixtureId = await page.evaluate(async () => {
+    const fixture = await import("/scripts/ui-regression-fixture.tsx");
+    return fixture.mountOverflowMenuFixture();
+  });
+  await page.waitForSelector(`#${overflowFixtureId} button`);
+  await page.$eval(`#${overflowFixtureId} button`, (el) => el.click());
+  await page.waitForSelector('[role="menu"][aria-label="Overflow menu fixture"]');
+  await page.waitForFunction(
+    () => document.activeElement === document.querySelector('[role="menu"][aria-label="Overflow menu fixture"]'),
+  );
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("role") === "menu" &&
+      document.activeElement?.hasAttribute("data-parent-item"),
+  );
+  const overflowScroll = await page.$eval('[role="menu"][aria-label="Overflow menu fixture"]', (el) => {
+    const scrollable = el.scrollHeight > el.clientHeight;
+    el.scrollTop = 200;
+    return { scrollable, scrollTop: el.scrollTop };
+  });
+  assert.equal(overflowScroll.scrollable, true, "overflow fixture root menu must scroll");
+  assert.ok(overflowScroll.scrollTop > 0, "overflow fixture root menu must accept a real scroll position");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"][aria-label="Overflow menu fixture"]'),
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () => !document.querySelector('[role="menu"][aria-label="Overflow menu fixture"]'),
+  );
+  await page.evaluate(async (id) => {
+    const fixture = await import("/scripts/ui-regression-fixture.tsx");
+    fixture.unmountDropdownFixture(id);
+  }, overflowFixtureId);
+  console.log("PASS overflowing root menu scroll closes an open submenu");
 
   // Options step headings stay below the modal title; checkbox filters use
   // non-label wrappers with explicit click-to-toggle.

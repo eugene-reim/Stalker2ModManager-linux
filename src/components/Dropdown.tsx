@@ -518,8 +518,10 @@ function DropdownSurface({
     const current = submenuStateRef.current;
     if (!current) return;
     const activeNode = document.activeElement;
+    // `focus` records keyboard ownership even if the submenu unmounted with
+    // the items change that triggered closeSubmenu, before this effect ran.
     const focusWasInSubmenu =
-      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
+      current.focus || (activeNode instanceof Node && !!submenuRef.current?.contains(activeNode));
     setSubmenuState(null);
     if (focusParent) {
       setActive(current.index);

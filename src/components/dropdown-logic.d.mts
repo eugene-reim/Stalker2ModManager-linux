@@ -38,11 +38,20 @@ export interface DropdownNavItem {
 export function computeDropdownPosition(input: ComputeDropdownPositionInput): DropdownPosition;
 
 export interface ComputeSubmenuPositionInput {
+  /** Bounding box of the root menu row that anchors the submenu. */
   anchor: DropdownAnchor;
+  /** Full height of the submenu surface before viewport capping. */
   menuHeight: number;
+  /** Full width of the submenu surface; required to flip and clamp sides. */
   menuWidth: number;
+  /** Current browser viewport size. */
   viewport: DropdownViewport;
+  /** Minimum gap between the submenu and viewport edges. Defaults to 8. */
   margin?: number;
+  /**
+   * Horizontal gap between the anchor row and the submenu; does not affect
+   * vertical alignment. Defaults to 4.
+   */
   offset?: number;
 }
 
