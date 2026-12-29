@@ -7496,11 +7496,22 @@ mod separator_tests {
             meta: None,
             replace: Some("Mod B".into()),
         };
-        core.downloads = Arc::new(Mutex::new(vec![download.clone()]));
+        let shared_downloads = Arc::new(Mutex::new(vec![download.clone()]));
+        core.downloads = shared_downloads.clone();
         write_json(&root.join("data/downloads.json"), &vec![download]).unwrap();
-        attach_generated_impl(&mut core, "Mod B", "Mod A").unwrap();
+        let app = AppCore {
+            core: Arc::new(Mutex::new(core)),
+            paths: Arc::new(Paths::new(root.join("data"))),
+            downloads: shared_downloads,
+            staging_watch: Arc::new(AtomicBool::new(false)),
+            staging_process: Default::default(),
+        };
+        {
+            let mut core = app.lock();
+            attach_generated_impl(&mut core, "Mod B", "Mod A").unwrap();
+        }
         assert!(root.join("data/mods/Mod A - patch").is_dir());
-        let memory = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+        let memory = app.downloads.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(memory[0].replace.as_deref(), Some("Mod A - patch"));
         drop(memory);
         let downloads: serde_json::Value =

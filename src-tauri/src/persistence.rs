@@ -351,7 +351,7 @@ fn finish_migration_cleanup(
         let path = PathBuf::from(folder);
         if path.exists() {
             if let Err(error) = std::fs::remove_dir_all(&path) {
-                warnings.push(tr!(
+                bail!(tr!(
                     "Could not remove skipped v1 folder {}: {error}",
                     "Не удалось удалить пропущенную папку v1 {}: {error}",
                     path.display()
@@ -1764,6 +1764,35 @@ mod tests {
         );
         assert!(!message.contains("S2MM restored"), "{message}");
         assert!(data.join("layout-migration.json").is_file());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn committed_migration_cleanup_keeps_journal_when_skipped_container_removal_fails() {
+        let data = temp();
+        let blocked = data.join("blocked-container");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let db = Db::default();
+        write_json(&data.join("state.json"), &db).unwrap();
+        let journal = MigrationJournal {
+            version: 1,
+            library: data.join("mods").to_string_lossy().into_owned(),
+            mods: Vec::new(),
+            created_profiles: Vec::new(),
+            archived: Vec::new(),
+            skipped_containers: vec![blocked.to_string_lossy().into_owned()],
+        };
+        write_json(&data.join("layout-migration.json"), &journal).unwrap();
+        let error = load(&data, &data.join("mods")).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Could not remove skipped v1 folder"),
+            "{error:#}"
+        );
+        assert!(
+            data.join("layout-migration.json").is_file(),
+            "journal must remain for cleanup retry"
+        );
+        assert!(blocked.is_file());
         std::fs::remove_dir_all(data).unwrap();
     }
 
