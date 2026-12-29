@@ -188,8 +188,10 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function resolveLockTimeoutMs(value) {
-  const parsed = Number(value);
+export function resolveLockTimeoutMs(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return DEFAULT_LOCK_TIMEOUT_MS;
+  const parsed = Number(text);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_LOCK_TIMEOUT_MS;
 }
 

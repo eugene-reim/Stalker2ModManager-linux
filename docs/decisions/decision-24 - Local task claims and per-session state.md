@@ -20,7 +20,10 @@ directory but not their worktree files.
 - Local claims and session state live under `<git-common-dir>/s2mm/`, shared
   by all worktrees of one clone and never committed. `S2MM_CLAIM_DIR`
   overrides the location for tests and local runs. Claims are
-  `claims/<issue>.json`; session state is `sessions/<sessionId>.md`.
+  `claims/<issue>.json`; session state is `sessions/<sessionId>.md`. Claim,
+  release and transfer mutations hold a transient `claims/.lock-<issue>` lock
+  file while they run, removed on success or failure; status and listClaims
+  ignore lock files, and preflight never locks.
 - `scripts/s2mm-claim.mjs` provides `claim`, `status`, `release`, `transfer`
   and read-only `preflight`. `claim` requires a non-empty
   `OPENCODE_SESSION_ID`, creates the claim atomically, refuses another
@@ -30,7 +33,12 @@ directory but not their worktree files.
   remote-tracking branches, worktrees and the active local claim without
   mutating anything. Preflight warnings from unavailable `gh` or `git`
   commands make the preflight incomplete and exit non-zero instead of
-  reporting success.
+  reporting success. Claim lock acquisition uses a bounded wait of 5000 ms by
+  default, overridable through `S2MM_CLAIM_LOCK_TIMEOUT_MS`; an empty,
+  whitespace or invalid value falls back to the default. If a process exits
+  uncleanly and leaves a stale lock, contention fails with a clear error until
+  the lock file is manually removed after confirming no claim operation is
+  running.
 - Each session writes and reads only its own
   `sessions/<sessionId>.md` with issue, branch/HEAD, phase, pending workers,
   worktree paths, scratch artifacts and next action. A session state file is

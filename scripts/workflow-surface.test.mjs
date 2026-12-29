@@ -459,6 +459,8 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.match(agents, /no TTL/i);
   v2Assert.match(agents, /feat\/<issue>-slug/);
   v2Assert.match(agents, /sessions\/<sessionId>\.md/);
+  v2Assert.match(agents, /\.lock-<issue>/);
+  v2Assert.match(agents, /S2MM_CLAIM_LOCK_TIMEOUT_MS/);
   v2Assert.match(start, /node scripts\/s2mm-claim\.mjs status/);
   v2Assert.match(start, /preflight <issue>/);
   v2Assert.match(start, /never claim/i);
@@ -478,6 +480,7 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.match(orchestrator, /resource: "\.git\/s2mm\/\*\*"\s+effect: allow/);
   v2Assert.match(orchestrator, /per-session state/);
   v2Assert.match(readme, /sessions\/<sessionId>\.md/);
+  v2Assert.match(readme, /\.lock-<issue>/);
   v2Assert.match(readme, /docs\/STATE\.md[\s\S]*[Ll]egacy/);
   v2Assert.ok(existsSync(DECISION_24), `missing decision record: ${DECISION_24}`);
   const decision = v2File(DECISION_24);
@@ -485,6 +488,10 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.match(decision, /^status: accepted$/m);
   v2Assert.match(decision, /<git-common-dir>\/s2mm/);
   v2Assert.match(decision, /S2MM_CLAIM_DIR/);
+  v2Assert.match(decision, /\.lock-<issue>/);
+  v2Assert.match(decision, /S2MM_CLAIM_LOCK_TIMEOUT_MS/);
+  v2Assert.match(decision, /5000/);
+  v2Assert.match(decision, /stale lock/i);
   v2Assert.match(decision, /claimed locally; branch <branch>/);
   v2Assert.match(decision, /no TTL/i);
   v2Assert.match(decision, /release <issue> --force/);

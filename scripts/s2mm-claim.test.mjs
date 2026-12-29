@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { claimTask, releaseClaim, resolveClaimDir, runCli } from "./s2mm-claim.mjs";
+import { claimTask, releaseClaim, resolveClaimDir, resolveLockTimeoutMs, runCli } from "./s2mm-claim.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./s2mm-claim.mjs", import.meta.url));
 
@@ -649,6 +649,17 @@ test("resolveClaimDir uses S2MM_CLAIM_DIR override or git common dir plus s2mm",
     }),
     "/tmp/claims",
   );
+});
+
+test("resolveLockTimeoutMs defaults for empty, whitespace and invalid values", () => {
+  assert.equal(resolveLockTimeoutMs(undefined), 5000);
+  assert.equal(resolveLockTimeoutMs(""), 5000);
+  assert.equal(resolveLockTimeoutMs("   "), 5000);
+  assert.equal(resolveLockTimeoutMs("abc"), 5000);
+  assert.equal(resolveLockTimeoutMs("-1"), 5000);
+  assert.equal(resolveLockTimeoutMs("Infinity"), 5000);
+  assert.equal(resolveLockTimeoutMs("250"), 250);
+  assert.equal(resolveLockTimeoutMs("0"), 0);
 });
 
 test("preflight passes on a clean fixture and reports json shape", () => {

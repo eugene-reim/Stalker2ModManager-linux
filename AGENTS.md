@@ -65,8 +65,11 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 ## Concurrent sessions and task claims
 
 - Local claims in `<git-common-dir>/s2mm/claims/<issue>.json` are shared by all
-  worktrees and never committed; `S2MM_CLAIM_DIR` overrides the location. Each
-  session writes only its own
+  worktrees and never committed; `S2MM_CLAIM_DIR` overrides the location.
+  Claim, release and transfer mutations hold a transient `claims/.lock-<issue>`
+  file with a bounded wait (5000 ms default, `S2MM_CLAIM_LOCK_TIMEOUT_MS`
+  override); remove a stale lock manually after an unclean exit once no claim
+  operation is running. Each session writes only its own
   `<git-common-dir>/s2mm/sessions/<sessionId>.md`; never overwrite another
   session's file and never publish session IDs, paths or machine details.
 - A session state file is only for same-session recovery after compaction or
