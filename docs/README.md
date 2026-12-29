@@ -11,7 +11,8 @@
 | docs/decisions/ | Durable architecture and workflow rationale |
 | docs/design-system.md | Design system rules, components, contrast and token sync workflow |
 | design/tokens.json | Tracked snapshot of Doop design tokens |
-| docs/STATE.md (ignored) | Short-lived local recovery snapshot |
+| `<git-common-dir>/s2mm/` (ignored) | Local task claims (`claims/<issue>.json`) and per-session state (`sessions/<sessionId>.md`) |
+| docs/STATE.md (ignored) | Legacy local snapshot; not shared mutable state |
 | .superpowers/sdd/ (ignored) | Temporary SDD plan projections, briefs and reports |
 | .opencode/tools/s2mm, scripts/s2mm-cli.sh (ignored) | Optional local helpers |
 

@@ -18,6 +18,9 @@ permissions:
   - action: edit
     resource: ".superpowers/sdd/**"
     effect: allow
+  - action: edit
+    resource: ".git/s2mm/**"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny
@@ -105,6 +108,14 @@ Follow AGENTS.md and the approved GitHub issue plan.
 
 ## Execution
 
+Claim the task locally before dispatch: run
+`node scripts/s2mm-claim.mjs preflight <issue>` and
+`node scripts/s2mm-claim.mjs claim <issue> --branch <branch> --worktree <path>`
+when this session does not own the claim, then post `claimed locally; branch
+<branch>` on the issue. Implementers never change local claims; only the
+primary session creates, releases or forces claims. Release with
+`node scripts/s2mm-claim.mjs release <issue>` after handoff, merge or
+completion and post a short release comment.
 Use subagent-driven-development for approved implementation.
 Preserve independent specification and code review.
 
@@ -150,13 +161,18 @@ quota-based routing.
 
 Record active package identity and base before dispatch.
 As worker IDs become available, preserve their session IDs,
-worktrees and pending operations in the local STATE snapshot.
+worktrees and pending operations in your own per-session state file at
+`<git-common-dir>/s2mm/sessions/<sessionId>.md`; never write another
+session's file and never use shell redirection to bypass edit permissions.
 
 Record completed package ranges, review status and evidence
 in the GitHub issue before starting the next package.
 
-After compaction or session interruption, reconcile STATE,
+After compaction or session interruption, reconcile your per-session state,
 issue progress, Git and available worker status before dispatch.
+Check `node scripts/s2mm-claim.mjs status` and never take over another
+session's claim; takeover or `release <issue> --force` requires explicit
+maintainer confirmation recorded in the issue.
 
 Within the original parent session, resume worker sessions
 using their sessionID when the SDD fix-loop calls for resuming. A fresh parent session cannot
@@ -191,8 +207,10 @@ Never silently switch to inline implementation.
 
 Runtime-enforced rules:
 
-- Edits are allowed only for `docs/STATE.md`, `AGENTS.md`, `docs/decisions/**`
-  and `.superpowers/sdd/**`; all other edits are denied.
+- Edits are allowed only for `docs/STATE.md`, `AGENTS.md`, `docs/decisions/**`,
+  `.superpowers/sdd/**` and `.git/s2mm/**` (own per-session state only, never
+  another session's file); all other edits are denied. Never use shell
+  redirection to write around an edit restriction.
 - Subagents are allowed only for `explore`, `implementer`, `reviewer` and
   `verifier`.
 - Shell is allowed except `scripts/rebuild-restart-rpm.sh*`; only

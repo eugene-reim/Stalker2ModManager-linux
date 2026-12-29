@@ -243,7 +243,7 @@ v2Test("V3: GitHub issue ownership and package evidence", () => {
   v2Assert.match(skill, /Only the primary agent updates issues/);
   v2Assert.match(skill, /At each package boundary record commit range, changed paths/);
   v2Assert.match(skill, /Preserve existing/);
-  v2Assert.match(skill, /pending operations in local STATE/);
+  v2Assert.match(skill, /pending operations in per-session state/);
   v2Assert.match(skill, /Close the issue and mark/);
 });
 
@@ -436,4 +436,69 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
     verifier,
     /Instruction-only boundaries:[\s\S]*Do not update GitHub issue, commit, push or merge\./,
   );
+});
+const DECISION_24 = "docs/decisions/decision-24 - Local task claims and per-session state.md";
+v2Test("V4: concurrent sessions claim tasks before activation", () => {
+  const agents = v2File(AGENTS);
+  const start = v2File(".opencode/commands/start.md");
+  const handoff = v2File(".opencode/commands/handoff.md");
+  const skill = v2File(".opencode/skills/s2mm-task/SKILL.md");
+  const orchestrator = v2Agent("orchestrator");
+  const readme = v2File(README);
+  v2Assert.match(agents, /node scripts\/s2mm-claim\.mjs/);
+  v2Assert.match(agents, /preflight/);
+  v2Assert.match(agents, /claimed locally; branch <branch>/);
+  v2Assert.match(agents, /release <issue> --force/);
+  v2Assert.match(agents, /no TTL/i);
+  v2Assert.match(agents, /feat\/<issue>-slug/);
+  v2Assert.match(agents, /sessions\/<sessionId>\.md/);
+  v2Assert.match(start, /node scripts\/s2mm-claim\.mjs status/);
+  v2Assert.match(start, /never claim/i);
+  v2Assert.match(handoff, /sessions\/<sessionId>\.md/);
+  v2Assert.match(handoff, /release comment/);
+  v2Assert.match(handoff, /node scripts\/s2mm-claim\.mjs release <issue>/);
+  v2Assert.match(handoff, /own session ID/);
+  v2Assert.match(skill, /preflight <issue>/);
+  v2Assert.match(skill, /claim <issue>/);
+  v2Assert.match(skill, /claimed locally; branch <branch>/);
+  v2Assert.match(skill, /sessions\/<sessionId>\.md/);
+  v2Assert.match(skill, /release <issue> --force/);
+  v2Assert.match(skill, /explicit maintainer confirmation/);
+  v2Assert.match(orchestrator, /claim.*before dispatch/i);
+  v2Assert.match(orchestrator, /Implementers never change local claims/i);
+  v2Assert.match(orchestrator, /resource: "\.git\/s2mm\/\*\*"\s+effect: allow/);
+  v2Assert.match(orchestrator, /per-session state/);
+  v2Assert.match(readme, /sessions\/<sessionId>\.md/);
+  v2Assert.match(readme, /docs\/STATE\.md[\s\S]*[Ll]egacy/);
+  v2Assert.ok(existsSync(DECISION_24), `missing decision record: ${DECISION_24}`);
+  const decision = v2File(DECISION_24);
+  v2Assert.match(decision, /^id: decision-24$/m);
+  v2Assert.match(decision, /^status: accepted$/m);
+  v2Assert.match(decision, /<git-common-dir>\/s2mm/);
+  v2Assert.match(decision, /S2MM_CLAIM_DIR/);
+  v2Assert.match(decision, /claimed locally; branch <branch>/);
+  v2Assert.match(decision, /no TTL/i);
+  v2Assert.match(decision, /release <issue> --force/);
+  v2Assert.match(decision, /feat\/<issue>-slug/);
+});
+v2Test("V4: shared mutable STATE instruction is gone", () => {
+  const stale = [
+    "Update ignored docs/STATE.md",
+    "Local, ignored recovery snapshot: `docs/STATE.md`",
+    "pending operations in local STATE",
+    "local STATE snapshot",
+  ];
+  for (const path of [
+    AGENTS,
+    ".opencode/commands/start.md",
+    ".opencode/commands/handoff.md",
+    ".opencode/skills/s2mm-task/SKILL.md",
+    ".opencode/agents/orchestrator.md",
+    README,
+  ]) {
+    const text = v2File(path);
+    for (const phrase of stale) {
+      v2Assert.equal(text.includes(phrase), false, `${path} still has stale STATE instruction: ${phrase}`);
+    }
+  }
 });

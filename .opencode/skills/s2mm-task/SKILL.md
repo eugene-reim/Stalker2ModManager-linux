@@ -31,6 +31,14 @@ Use pinned Superpowers v7.0.2 (22f0b46) as written except these project adaptati
 
 ## Issue lifecycle
 
+0. Before Status In Progress, branch or worktree creation, or code: run
+   `node scripts/s2mm-claim.mjs preflight <issue>` and
+   `node scripts/s2mm-claim.mjs claim <issue> --branch <branch> --worktree
+   <path>` with your own `OPENCODE_SESSION_ID`, then post the issue comment
+   `claimed locally; branch <branch>`. Stop on preflight or claim conflicts.
+   New branches use `feat/<issue>-slug`, `fix/<issue>-slug`,
+   `chore/<issue>-slug`, `docs/<issue>-slug` or `release/<issue>-slug`;
+   worktree directories contain `<issue>-slug`.
 1. Search for duplicates with `gh issue list --state all --search "<query>"`.
    View the issue with `gh issue view <number>`. Check native dependencies with
    `gh api repos/eugene-reim/Stalker2ModManager-linux/issues/<number>/dependencies/blocked_by`.
@@ -47,7 +55,9 @@ Use pinned Superpowers v7.0.2 (22f0b46) as written except these project adaptati
    acceptance criteria, metadata and history; record changes in comments.
 5. At each package boundary record commit range, changed paths, review
    verdicts, exact test evidence, blockers and next action in an issue comment.
-   Keep session IDs, scratch paths and pending operations in local STATE.
+   Keep session IDs, scratch paths and pending operations in per-session state
+   at `<git-common-dir>/s2mm/sessions/<sessionId>.md`; never write a shared
+   snapshot or another session's file.
 6. Move to Verification after implementation. Check only acceptance criteria
    supported by evidence; reconcile plan deviations. Close the issue and mark
    Done only after applicable /check, runtime checks and reviewed PR merge.
@@ -56,6 +66,13 @@ Use pinned Superpowers v7.0.2 (22f0b46) as written except these project adaptati
 ## Recovery
 
 Reconcile live Git, issue progress and worker status before dispatch.
+Check `node scripts/s2mm-claim.mjs status` and any claim for the active issue
+before resuming; do not claim another session's issue automatically.
+Takeover or `node scripts/s2mm-claim.mjs release <issue> --force` is manual
+only on explicit maintainer confirmation recorded in the issue; there is no
+TTL or auto-expiry. Local claims under `<git-common-dir>/s2mm/` and the
+per-session state files `sessions/<sessionId>.md` are local coordination only;
+never publish session IDs, personal paths or machine details to GitHub.
 Use /handoff if interrupted; preserve unfinished worktrees and the exact next
 action. Durable decisions are in docs/decisions/. A recorded decision is not
 authorization. Never publish credentials, personal paths or raw logs.
