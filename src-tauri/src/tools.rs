@@ -717,7 +717,7 @@ mod tests {
     }
 
     fn library_fixture(f: &ToolFixture, mod_id: &str) -> LibraryFixture {
-        let files_dir = f.mods_root.join(mod_id).join("files");
+        let files_dir = f.mods_root.join(mod_id);
         let program = files_dir.join("sub/tool.exe");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::write(&program, b"MZ").unwrap();
@@ -1329,7 +1329,7 @@ mod tests {
         std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let target = "Stalker2/Improving Stashes Loot/ISL Configurator.exe";
-        let source = f.base.join("mods/isl/files/ISL Configurator.exe");
+        let source = f.base.join("mods/isl/ISL Configurator.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let plan = plan_file(target, &source);
@@ -1464,7 +1464,7 @@ mod tests {
         std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let target = "Improving Stashes Loot/Tools/ISL Configurator.exe";
-        let source = f.base.join("mods/isl/files/ISL Configurator.exe");
+        let source = f.base.join("mods/isl/ISL Configurator.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let plan = plan_file(target, &source);
@@ -1674,10 +1674,10 @@ mod tests {
     #[test]
     fn command_rejects_mod_library_program_absent_from_active_plan() {
         let f = fixture("library-inactive-program");
-        let source = f.mods_root.join("Disabled/files/tool.exe");
+        let source = f.mods_root.join("Disabled/tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
-        let winner = f.mods_root.join("Winner/files/tool.exe");
+        let winner = f.mods_root.join("Winner/tool.exe");
         std::fs::create_dir_all(winner.parent().unwrap()).unwrap();
         std::fs::write(&winner, b"MZ").unwrap();
         let covered = plan_file("Stalker2/Content/Paks/~mods/Disabled/sub/tool.exe", &winner);
@@ -1797,7 +1797,7 @@ mod tests {
     #[test]
     fn mapped_virtual_dir_matches_ascii_case_insensitive_suffix_and_allows_game_root_prefix() {
         let f = fixture("library-workdir-mapping");
-        let files_dir = f.mods_root.join("isl/files");
+        let files_dir = f.mods_root.join("isl");
         let source = files_dir.join("Sub/Tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
@@ -1808,7 +1808,7 @@ mod tests {
             "suffix matching must be ASCII case-insensitive and preserve target prefix casing"
         );
 
-        let root_files = f.mods_root.join("root/files");
+        let root_files = f.mods_root.join("root");
         let root_source = root_files.join("Sub/Tool.exe");
         std::fs::create_dir_all(root_source.parent().unwrap()).unwrap();
         std::fs::write(&root_source, b"MZ").unwrap();
@@ -1854,10 +1854,10 @@ mod tests {
             work_dir: Some(work_dir.to_string_lossy().into_owned()),
         };
 
-        let empty_dir = f.mods_root.join("Empty/files");
+        let empty_dir = f.mods_root.join("Empty");
         std::fs::create_dir_all(&empty_dir).unwrap();
 
-        let ambiguous = f.mods_root.join("Ambiguous/files");
+        let ambiguous = f.mods_root.join("Ambiguous");
         let first = ambiguous.join("one/one.exe");
         let second = ambiguous.join("two/two.exe");
         for file in [&first, &second] {
@@ -1875,7 +1875,7 @@ mod tests {
             mtime: 0,
         });
 
-        let mismatched = f.mods_root.join("Mismatched/files");
+        let mismatched = f.mods_root.join("Mismatched");
         let mismatched_file = mismatched.join("sub/tool.exe");
         std::fs::create_dir_all(mismatched_file.parent().unwrap()).unwrap();
         std::fs::write(&mismatched_file, b"MZ").unwrap();

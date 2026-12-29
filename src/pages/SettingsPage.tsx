@@ -350,6 +350,47 @@ export function SettingsPage() {
         </section>
 
         <section className="mt-8">
+          <SectionTitle>{t("settings.section.modList")}</SectionTitle>
+          <Panel className="space-y-5 px-5! py-5!">
+            <Row label={t("settings.modList.collapsible")} desc={t("settings.modList.collapsibleHint")}>
+              <Toggle
+                label={t("settings.modList.collapsibleToggle")}
+                checked={s.collapsibleSeparators}
+                onChange={(v) => save({ collapsibleSeparators: v })}
+              />
+            </Row>
+            <Row label={t("settings.modList.summary")} desc={t("settings.modList.summaryHint")}>
+              <Toggle
+                label={t("settings.modList.summaryToggle")}
+                checked={s.separatorSummary}
+                onChange={(v) => save({ separatorSummary: v })}
+              />
+            </Row>
+            <Row label={t("settings.modList.highlight")} desc={t("settings.modList.highlightHint")}>
+              <Toggle
+                label={t("settings.modList.highlightToggle")}
+                checked={s.separatorHighlightGroup}
+                onChange={(v) => save({ separatorHighlightGroup: v })}
+              />
+            </Row>
+            <Row label={t("settings.modList.scrollbarColors")} desc={t("settings.modList.scrollbarColorsHint")}>
+              <Toggle
+                label={t("settings.modList.scrollbarColorsToggle")}
+                checked={s.separatorScrollbarColors}
+                onChange={(v) => save({ separatorScrollbarColors: v })}
+              />
+            </Row>
+            <Row label={t("settings.modList.scrollbarMarks")} desc={t("settings.modList.scrollbarMarksHint")}>
+              <Toggle
+                label={t("settings.modList.scrollbarMarksToggle")}
+                checked={s.modScrollbarMarks}
+                onChange={(v) => save({ modScrollbarMarks: v })}
+              />
+            </Row>
+          </Panel>
+        </section>
+
+        <section className="mt-8">
           <SectionTitle>{t("settings.section.nexus")}</SectionTitle>
           <Panel className="space-y-5 px-5! py-5!">
             {!state.nexusEnabled ? (

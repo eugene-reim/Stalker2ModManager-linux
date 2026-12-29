@@ -1270,7 +1270,8 @@ mod tests {
             "missing runner error: {error}"
         );
         assert_eq!(serde_json::to_value(&db.settings).unwrap(), before);
-        assert_eq!(db.profiles.len(), 1);
+        assert_eq!(db.version, 2);
+        assert_eq!(db.active_profile, "Default");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1281,7 +1282,6 @@ mod tests {
         let prefix = steam_prefix(&root);
         let runner = runner(&root, "GE-Proton11-12", Some("1712345678"));
         let mut db = Db::default();
-        db.profiles.clear();
         db.settings.launch_args = "--keep".into();
 
         setup_steam_install(&mut db, &game_root, &[runner.clone()]).unwrap();
@@ -1302,10 +1302,8 @@ mod tests {
         );
         assert_eq!(PathBuf::from(&profile.prefix), prefix);
         assert_eq!(PathBuf::from(&profile.runner), runner);
-        assert_eq!(db.profiles.len(), 1);
-        assert_eq!(db.profiles[0].id, "default");
-        assert_eq!(db.profiles[0].name, "Default");
-        assert_eq!(db.active_profile, "default");
+        assert_eq!(db.version, 2);
+        assert_eq!(db.active_profile, "Default");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

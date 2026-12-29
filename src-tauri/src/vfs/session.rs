@@ -180,7 +180,7 @@ mod tests {
             files: vec![
                 PlannedFile {
                     mod_id: "m".into(),
-                    src: PathBuf::from("/mods/m/files/Stalker2/Config/engine.ini"),
+                    src: PathBuf::from("/mods/m/Stalker2/Config/engine.ini"),
                     logical: "Stalker2/Config/engine.ini".into(),
                     target: "Stalker2/Config/engine.ini".into(),
                     kind: TargetKind::GameFile,
@@ -210,7 +210,7 @@ mod tests {
         let root = temp("vfs-finish");
         let data = root.join("data");
         let upper = root.join("overwrite");
-        let source = root.join("mods/m/files/Stalker2/Config/engine.ini");
+        let source = root.join("mods/m/Stalker2/Config/engine.ini");
         let work = crate::staging::farm::make_work(&data, "session").unwrap();
         write(
             &upper.join("GameRoot/Stalker2/Config/engine.ini"),

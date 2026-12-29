@@ -12,11 +12,16 @@ mod layout;
 mod lutris;
 mod mangohud;
 mod model;
+// Public primitives are consumed by Tasks 2-5 (profiles, library, migration, separators).
+#[allow(dead_code)]
+mod mo2;
 mod nexus;
 pub mod vfs;
 mod pak;
 mod persistence;
 mod plan;
+mod profiles;
+mod library;
 pub mod roots;
 // Per-run staging state for VFS launches.
 pub mod staging;
@@ -29,7 +34,8 @@ mod util;
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, ModEntry, NexusRef, Platform, Profile, ProfileMod, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
+use model::{Db, ModEntry, NexusRef, Platform, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
+use profiles::{ProfileData, ProfileEntry};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
 use serde::{Deserialize, Serialize};
@@ -67,6 +73,7 @@ impl Paths {
 pub struct Core {
     paths: Arc<Paths>,
     db: Db,
+    profile: ProfileData,
     cache: PakCache,
     nexus_user: Option<NexusUser>,
     recovery_warnings: Vec<String>,
@@ -145,7 +152,29 @@ impl Core {
     fn save(&self) -> Result<()> {
         persistence::save(&self.paths.data, &self.db)
     }
-
+    fn profiles_root(&self) -> PathBuf {
+        profiles::profiles_root(&self.paths.data)
+    }
+    fn known_folders(&self) -> BTreeSet<String> {
+        let mut names = library::existing_directory_names(&self.mods_dir());
+        names.retain(|name| {
+            mo2::is_modlist_name_valid(name) && !name.to_ascii_lowercase().starts_with(".s2mm-")
+        });
+        for entry in &self.db.mods {
+            names.insert(entry.id.clone());
+        }
+        names
+    }
+    fn load_active_profile(&mut self) -> Result<()> {
+        let root = self.profiles_root();
+        let name = self.db.active_profile.clone();
+        let known = self.known_folders();
+        self.profile = profiles::load_profile(&root, &name, &known)?;
+        Ok(())
+    }
+    fn save_active_profile(&self) -> Result<()> {
+        profiles::save_profile(&self.profiles_root(), &self.db.active_profile, &self.profile)
+    }
     /// Configured mod library, or the default `<data>/mods`.
     fn mods_dir(&self) -> PathBuf {
         self.db
@@ -250,7 +279,13 @@ impl Core {
         let mut asi_loader = None;
         let mut asi_plugins = 0;
         if let Some(g) = game.as_ref().filter(|g| g.valid) {
-            let plan = plan::build_with_overwrite(&self.db, g, &library, Some(&self.paths.overwrite));
+            let plan = plan::build_with_overwrite(
+                &self.db,
+                &self.profile,
+                g,
+                &library,
+                Some(&self.paths.overwrite),
+            );
             asi_loader = plan::find_asi_loader(g, &plan);
             asi_plugins = plan.files.iter().filter(|file| crate::util::ext_lower(&file.target) == "asi").count();
             conflicts = plan::conflicts(&plan, &mut self.cache);
@@ -269,22 +304,38 @@ impl Core {
                 })
                 .collect();
         }
-        let profile = self.db.profile().clone();
-        let mods = profile
-            .mods
-            .iter()
-            .enumerate()
-            .filter_map(|(i, pm)| {
-                let entry = self.db.find_mod(&pm.id)?.clone();
-                Some(ModView {
-                    plan: per_mod.get(&pm.id).cloned().unwrap_or_default(),
-                    conflicts: conflicts.per_mod.get(&pm.id).cloned().unwrap_or_default(),
-                    enabled: pm.enabled,
-                    priority: i + 1,
-                    entry,
-                })
-            })
-            .collect();
+        let mut priority = 0usize;
+        let mut mods = Vec::new();
+        let mut entries = Vec::new();
+        for profile_entry in &self.profile.entries {
+            match profile_entry {
+                ProfileEntry::Mod { id, enabled } => {
+                    let Some(mod_entry) = self.db.find_mod(id).cloned() else {
+                        continue;
+                    };
+                    priority += 1;
+                    mods.push(ModView {
+                        plan: per_mod.get(id).cloned().unwrap_or_default(),
+                        conflicts: conflicts.per_mod.get(id).cloned().unwrap_or_default(),
+                        enabled: *enabled,
+                        priority,
+                        entry: mod_entry,
+                    });
+                    entries.push(ListEntry::Mod { id: id.clone() });
+                }
+                ProfileEntry::Separator { id } => {
+                    let name = mo2::separator_display_name(id).to_string();
+                    let color = library::separator_color(&library, id).map(mo2::argb_to_hex_color);
+                    let collapsed = self.profile.collapsed.contains(&name);
+                    entries.push(ListEntry::Separator {
+                        id: id.clone(),
+                        name,
+                        color,
+                        collapsed,
+                    });
+                }
+            }
+        }
         let launch_issue = game.as_ref().filter(|game| game.valid).and_then(|game| {
             launcher::target(game, &self.db.settings).err().map(|error| error.to_string())
         });
@@ -297,7 +348,14 @@ impl Core {
             settings: self.db.settings.clone(),
             game,
             mods,
-            profiles: self.db.profiles.iter().map(|p| ProfileInfo { id: p.id.clone(), name: p.name.clone() }).collect(),
+            entries,
+            profiles: profiles::scan_profiles(&self.profiles_root())
+                .into_iter()
+                .map(|name| ProfileInfo {
+                    id: name.clone(),
+                    name,
+                })
+                .collect(),
             active_profile: self.db.active_profile.clone(),
             unmanaged,
             overwrite: self.overwrite_files(),
@@ -339,7 +397,9 @@ impl Core {
         match entry {
             Some(e) => ToolMod {
                 mod_id: Some(e.id.clone()),
-                enabled: self.db.profile().mods.iter().any(|p| p.id == e.id && p.enabled),
+                enabled: self.profile.entries.iter().any(|entry| {
+                    matches!(entry, ProfileEntry::Mod { id, enabled } if id == &e.id && *enabled)
+                }),
                 version: e.version.clone(),
             },
             None => ToolMod { mod_id: None, enabled: false, version: None },
@@ -350,18 +410,39 @@ impl Core {
         ToolsView { mcm: self.tool_mod(None, "mod configuration menu") }
     }
 
-    fn insert_mod(&mut self, entry: ModEntry, enable: bool) {
+    fn insert_mod(&mut self, entry: ModEntry, enable: bool) -> Result<()> {
         let id = entry.id.clone();
-        match self.db.find_mod_mut(&id) {
-            Some(existing) => *existing = entry,
-            None => {
-                self.db.mods.push(entry);
-                let active = self.db.active_profile.clone();
-                for p in &mut self.db.profiles {
-                    p.mods.push(ProfileMod { id: id.clone(), enabled: enable && p.id == active });
+        if let Some(existing) = self.db.find_mod_mut(&id) {
+            *existing = entry;
+            return Ok(());
+        }
+        self.db.mods.push(entry);
+        let root = self.profiles_root();
+        let mut names = profiles::scan_profiles(&root);
+        if names.is_empty() {
+            std::fs::create_dir_all(&root)?;
+            profiles::save_profile(&root, &self.db.active_profile, &self.profile)?;
+            names = profiles::scan_profiles(&root);
+        }
+        let known = self.known_folders();
+        let active = self.db.active_profile.clone();
+        for name in &names {
+            let mut data = profiles::load_profile(&root, name, &known)?;
+            if name == &active {
+                if enable {
+                    for profile_entry in &mut data.entries {
+                        if let ProfileEntry::Mod { id: entry_id, enabled } = profile_entry {
+                            if entry_id == &id {
+                                *enabled = true;
+                            }
+                        }
+                    }
+                    profiles::save_profile(&root, name, &data)?;
                 }
+                self.profile = data;
             }
         }
+        Ok(())
     }
 }
 
@@ -398,6 +479,18 @@ struct ProfileInfo {
     name: String,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ListEntry {
+    Mod { id: String },
+    Separator {
+        id: String,
+        name: String,
+        color: Option<String>,
+        collapsed: bool,
+    },
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StateView {
@@ -405,6 +498,7 @@ struct StateView {
     game: Option<GameInfo>,
     detected: Vec<DetectedInstall>,
     mods: Vec<ModView>,
+    entries: Vec<ListEntry>,
     profiles: Vec<ProfileInfo>,
     active_profile: String,
     unmanaged: Vec<String>,
@@ -784,7 +878,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
     let app_core = core.inner().clone();
     with_core(&core, move |c| {
         let g = c.require_game()?;
-        let plan = plan::build_with_overwrite(&c.db, &g, &c.mods_dir(), Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let spec = game_launch_spec(c, &g, &plan)?;
         mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
@@ -883,9 +977,9 @@ fn begin_vfs_run(
     staging.begin_vfs(Path::new(&game.path))?;
     let attempt = (|| -> Result<()> {
         std::fs::create_dir_all(&c.paths.overwrite)?;
-        let plan = plan::build_with_overwrite(&c.db, game, &c.mods_dir(), Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, game, &c.mods_dir(), Some(&c.paths.overwrite));
         let layers = staging::farm::build_layers(
-            &staging::farm::specs_from_plan(&plan, &c.db),
+            &staging::farm::specs_from_plan(&plan, &c.profile),
             &staging::farm::layers_root(&c.paths.data),
         )?;
         staging::farm::reap_work(&c.paths.data, None);
@@ -1000,7 +1094,7 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             .cloned()
             .ok_or_else(|| anyhow!(tr!("Tool not found", "Инструмент не найден")))?;
         let mods_root = c.mods_dir();
-        let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &game, &mods_root, Some(&c.paths.overwrite));
         let command = tools::command(
             &tool,
             &game,
@@ -1283,7 +1377,7 @@ fn save_tool_paths(c: &Core, tool: &Tool) -> Result<(PathBuf, Option<PathBuf>)> 
         return Ok((path, work_dir));
     };
     let mods_root = c.mods_dir();
-    let plan = plan::build_with_overwrite(&c.db, &game, &mods_root, Some(&c.paths.overwrite));
+    let plan = plan::build_with_overwrite(&c.db, &c.profile, &game, &mods_root, Some(&c.paths.overwrite));
     let resolved = tools::resolve_paths(tool, &game, &plan, &c.paths.overwrite, &mods_root)?;
     Ok((resolved.program, resolved.work_dir))
 }
@@ -1423,22 +1517,29 @@ fn migrate_library(c: &Core, target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn set_mod_library_impl(c: &mut Core, path: Option<String>) -> Result<PathBuf> {
+    let chosen = path
+        .as_ref()
+        .map(|path| path.trim())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let target = chosen.clone().unwrap_or_else(|| c.paths.mods.clone());
+    ensure_no_active_run(c)?;
+    migrate_library(c, &target)?;
+    c.db.settings.library_dir = chosen.map(|path| path.to_string_lossy().into_owned());
+    c.save()?;
+    Ok(target)
+}
+
 #[tauri::command]
 async fn set_mod_library(app: AppHandle, core: State<'_, AppCore>, path: Option<String>) -> Res<StateView> {
-    with_core(&core, move |c| {
-        let chosen = path
-            .as_ref()
-            .map(|path| path.trim())
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
-        let target = chosen.clone().unwrap_or_else(|| c.paths.mods.clone());
-        migrate_library(c, &target)?;
-        c.db.settings.library_dir = chosen.map(|path| path.to_string_lossy().into_owned());
-        c.save()?;
-        let _ = app.asset_protocol_scope().allow_directory(&target, true);
-        Ok(c.state_view())
+    let (state, target) = with_core(&core, move |c| {
+        let target = set_mod_library_impl(c, path)?;
+        Ok((c.state_view(), target))
     })
-    .await
+    .await?;
+    let _ = app.asset_protocol_scope().allow_directory(&target, true);
+    Ok(state)
 }
 
 #[tauri::command]
@@ -1465,7 +1566,7 @@ async fn open_location(_app: AppHandle, core: State<'_, AppCore>, what: String) 
             other => match other.strip_prefix("mod:") {
                 Some(id) => {
                     let e = c.db.find_mod(id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-                    util::join_rel(&plan::mod_files_dir(&c.mods_dir(), id), &e.layout.root)
+                    util::join_rel(&library::mod_content_dir(&c.mods_dir(), id), &e.layout.root)
                 }
                 None => bail!(tr!("Unknown location", "Неизвестное расположение")),
             },
@@ -1495,13 +1596,119 @@ struct AddResult {
     errors: Vec<String>,
 }
 
+fn ensure_no_active_run_with(c: &Core, is_game_running: impl Fn() -> bool) -> Result<()> {
+    let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
+    if staging.status()?.running || is_game_running() {
+        bail!(tr!(
+            "Stop the running game or tool before changing the mod library or separators.",
+            "Остановите запущенную игру или инструмент перед изменением библиотеки модов или разделителей."
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_no_active_run(c: &Core) -> Result<()> {
+    ensure_no_active_run_with(c, || game::is_running())
+}
+
+fn rewrite_downloads_replace(c: &Core, old_id: &str, new_id: &str) -> Result<()> {
+    let path = c.paths.data.join("downloads.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let Some(list) = value.as_array_mut() else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for item in list {
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
+            object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
+            changed = true;
+        }
+    }
+    if changed {
+        write_json(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn rename_mod_core(c: &mut Core, id: &str, display_name: &str) -> Result<String> {
+    if c.db.find_mod(id).is_none() {
+        bail!(tr!("Mod not found", "Мод не найден"));
+    }
+    let base = library::safe_mod_folder_name(display_name);
+    let mut taken = library::existing_folder_names(&c.mods_dir());
+    taken.remove(id);
+    let new_name = mo2::unique_folder_name(&base, &taken);
+    if new_name == id {
+        return Ok(id.to_string());
+    }
+    ensure_no_active_run(c)?;
+    library::rename_mod_folder(&c.mods_dir(), id, &new_name)?;
+    let old = id.to_string();
+    let new = new_name.clone();
+    let profile_update = |from: &str, to: &str| -> Result<()> {
+        profiles::update_all_modlists(&c.profiles_root(), |entries| {
+            let mut changed = false;
+            for entry in entries.iter_mut() {
+                if let ProfileEntry::Mod { id, .. } = entry {
+                    if id == from {
+                        *id = to.to_string();
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        })
+    };
+    if let Err(error) = profile_update(&old, &new) {
+        let _ = profile_update(&new, &old);
+        let _ = library::rename_mod_folder(&c.mods_dir(), &new, &old);
+        return Err(error);
+    }
+    if let Err(error) = rewrite_downloads_replace(c, &old, &new) {
+        let _ = profile_update(&new, &old);
+        let _ = library::rename_mod_folder(&c.mods_dir(), &new, &old);
+        return Err(error);
+    }
+    for entry in &mut c.db.mods {
+        if entry.id == old {
+            entry.id = new.clone();
+            entry.name = new.clone();
+        }
+        if entry.generated_from.as_deref() == Some(old.as_str()) {
+            entry.generated_from = Some(new.clone());
+        }
+    }
+    for entry in &mut c.profile.entries {
+        if let ProfileEntry::Mod { id, .. } = entry {
+            if id == &old {
+                *id = new.clone();
+            }
+        }
+    }
+    Ok(new_name)
+}
+
 fn install_one(core: &AppCore, src: &Path, meta: InstallMeta, replace: Option<String>, enable: bool) -> Result<ModEntry> {
     let existing = replace.and_then(|id| core.lock().db.find_mod(&id).cloned());
     let library = core.lock().mods_dir();
     std::fs::create_dir_all(&library)?;
-    let entry = install::stage(&library, src, meta, existing.as_ref())?;
+    let backup_dir = core.paths.data.join("meta-ini-backups");
+    let (entry, warnings) = install::stage_with_report(
+        &library,
+        src,
+        meta,
+        existing.as_ref(),
+        Some(&backup_dir),
+    )?;
     let mut c = core.lock();
-    c.insert_mod(entry.clone(), enable);
+    c.recovery_warnings.extend(warnings);
+    c.insert_mod(entry.clone(), enable)?;
     c.save()?;
     Ok(entry)
 }
@@ -1587,25 +1794,22 @@ async fn reinstall_from_download(app: AppHandle, core: State<'_, AppCore>, id: S
 
 fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
     let library = c.mods_dir();
-    let mut removed: Vec<(String, String)> = Vec::new();
+    let mut candidates: Vec<(String, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for id in ids {
         if !seen.insert(id.as_str()) {
             continue;
         }
         if let Some(entry) = c.db.mods.iter().find(|entry| &entry.id == id) {
-            removed.push((entry.id.clone(), entry.name.clone()));
+            candidates.push((entry.id.clone(), entry.name.clone()));
         }
     }
-    if removed.is_empty() {
+    if candidates.is_empty() {
         return Ok(());
     }
-    for (id, _) in &removed {
-        c.db.mods.retain(|entry| &entry.id != id);
-    }
-    c.db.normalize();
-    c.save()?;
-    for (id, name) in removed {
+    ensure_no_active_run(c)?;
+    let mut removed: Vec<String> = Vec::new();
+    for (id, name) in candidates {
         let dir = library.join(&id);
         if dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&dir) {
@@ -1615,12 +1819,39 @@ fn remove_mods_impl(c: &mut Core, ids: &[String]) -> Result<()> {
                     name = name,
                     e = e
                 ));
+                continue;
             }
         }
+        removed.push(id);
     }
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let removed_ids: BTreeSet<String> = removed.iter().cloned().collect();
+    c.db.mods.retain(|entry| !removed_ids.contains(&entry.id));
+    for entry in &mut c.db.mods {
+        if entry
+            .generated_from
+            .as_ref()
+            .is_some_and(|generated| removed_ids.contains(generated))
+        {
+            entry.generated_from = None;
+        }
+    }
+    let ids_for_profiles = removed_ids.clone();
+    profiles::update_all_modlists(&c.profiles_root(), |entries| {
+        let before = entries.len();
+        entries.retain(|entry| match entry {
+            ProfileEntry::Mod { id, .. } | ProfileEntry::Separator { id } => {
+                !ids_for_profiles.contains(id)
+            }
+        });
+        before != entries.len()
+    })?;
+    c.load_active_profile()?;
+    c.save()?;
     Ok(())
 }
-
 #[tauri::command]
 async fn remove_mod(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
@@ -1642,35 +1873,508 @@ async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVie
 #[tauri::command]
 async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        for pm in c.db.profile_mut().mods.iter_mut().filter(|pm| ids.contains(&pm.id)) {
-            pm.enabled = enabled;
+        for entry in &mut c.profile.entries {
+            if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
+                if ids.contains(id) {
+                    *entry_enabled = enabled;
+                }
+            }
         }
+        c.save_active_profile()?;
         c.save()?;
+        Ok(c.state_view())
+    })
+    .await
+}
+fn profile_entry_id(entry: &ProfileEntry) -> &str {
+    match entry {
+        ProfileEntry::Mod { id, .. } | ProfileEntry::Separator { id } => id,
+    }
+}
+
+fn reorder_entries_impl(c: &mut Core, ids: &[String]) -> Result<()> {
+    let mut ordered: Vec<ProfileEntry> = Vec::with_capacity(c.profile.entries.len());
+    for id in ids {
+        if let Some(entry) = c.profile.entries.iter().find(|entry| profile_entry_id(entry) == id)
+        {
+            if !ordered
+                .iter()
+                .any(|existing| profile_entry_id(existing) == id)
+            {
+                ordered.push(entry.clone());
+            }
+        }
+    }
+    for entry in &c.profile.entries {
+        if !ordered
+            .iter()
+            .any(|existing| profile_entry_id(existing) == profile_entry_id(entry))
+        {
+            ordered.push(entry.clone());
+        }
+    }
+    c.profile.entries = ordered;
+    c.save_active_profile()?;
+    c.save()?;
+    Ok(())
+}
+
+fn send_mods_to_separator_impl(
+    c: &mut Core,
+    ids: &[String],
+    separator_id: &str,
+) -> Result<()> {
+    let target_exists = c.profile.entries.iter().any(|entry| {
+        matches!(entry, ProfileEntry::Separator { id } if id == separator_id)
+    });
+    if !target_exists {
+        bail!(tr!(
+            "Separator not found: {separator_id}",
+            "Разделитель не найден: {separator_id}",
+            separator_id = separator_id
+        ));
+    }
+    let selected: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let moved: Vec<ProfileEntry> = c
+        .profile
+        .entries
+        .iter()
+        .filter(|entry| match entry {
+            ProfileEntry::Mod { id, .. } => selected.contains(id.as_str()),
+            ProfileEntry::Separator { .. } => false,
+        })
+        .cloned()
+        .collect();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let moved_ids: BTreeSet<&str> = moved
+        .iter()
+        .filter_map(|entry| match entry {
+            ProfileEntry::Mod { id, .. } => Some(id.as_str()),
+            ProfileEntry::Separator { .. } => None,
+        })
+        .collect();
+    let mut remaining: Vec<ProfileEntry> = c
+        .profile
+        .entries
+        .iter()
+        .filter(|entry| match entry {
+            ProfileEntry::Mod { id, .. } => !moved_ids.contains(id.as_str()),
+            ProfileEntry::Separator { .. } => true,
+        })
+        .cloned()
+        .collect();
+    let target_index = remaining
+        .iter()
+        .position(|entry| matches!(entry, ProfileEntry::Separator { id } if id == separator_id))
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "Separator not found: {separator_id}",
+                "Разделитель не найден: {separator_id}",
+                separator_id = separator_id
+            ))
+        })?;
+    let insert_at = remaining[target_index + 1..]
+        .iter()
+        .position(|entry| matches!(entry, ProfileEntry::Separator { .. }))
+        .map(|offset| target_index + 1 + offset)
+        .unwrap_or(remaining.len());
+    remaining.splice(insert_at..insert_at, moved);
+    c.profile.entries = remaining;
+    c.save_active_profile()?;
+    c.save()?;
+    Ok(())
+}
+
+fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Result<()> {
+    let display = name.trim();
+    if display.is_empty() {
+        bail!(tr!(
+            "Separator name must not be empty",
+            "Имя разделителя не должно быть пустым"
+        ));
+    }
+    let folder = mo2::separator_folder_name(display);
+    if !mo2::is_modlist_name_valid(&folder)
+        || folder.to_ascii_lowercase().starts_with(".s2mm-")
+    {
+        bail!(tr!(
+            "Invalid separator name: {name}",
+            "Недопустимое имя разделителя: {name}",
+            name = display
+        ));
+    }
+    let mods_dir = c.mods_dir();
+    let existing = library::existing_folder_names(&mods_dir);
+    if existing.iter().any(|entry| entry.eq_ignore_ascii_case(&folder))
+        || c.db.mods.iter().any(|m| m.id.eq_ignore_ascii_case(&folder))
+    {
+        bail!(tr!(
+            "A library folder named “{folder}” already exists",
+            "Папка библиотеки с именем «{folder}» уже существует",
+            folder = folder
+        ));
+    }
+    let color = c
+        .db
+        .settings
+        .last_separator_color
+        .as_deref()
+        .and_then(mo2::hex_color_to_argb);
+    let backup_dir = c.paths.data.join("meta-ini-backups");
+    if let Err(error) = library::create_separator_folder(&mods_dir, &folder, color, Some(&backup_dir))
+    {
+        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
+        return Err(error);
+    }
+    let root = c.profiles_root();
+    let old_entries = c.profile.entries.clone();
+    let insert_at = above_id
+        .and_then(|target| {
+            c.profile
+                .entries
+                .iter()
+                .position(|entry| profile_entry_id(entry) == target)
+        })
+        .unwrap_or(c.profile.entries.len());
+    c.profile
+        .entries
+        .insert(insert_at, ProfileEntry::Separator { id: folder.clone() });
+    if let Err(error) = c.save_active_profile() {
+        c.profile.entries = old_entries;
+        let _ = c.save_active_profile();
+        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
+        return Err(error);
+    }
+    let known = c.known_folders();
+    let active = c.db.active_profile.clone();
+    for profile_name in profiles::scan_profiles(&root) {
+        if profile_name == active {
+            continue;
+        }
+        if let Err(error) = profiles::load_profile(&root, &profile_name, &known) {
+            let _ = profiles::update_all_modlists(&root, |entries| {
+                let before = entries.len();
+                entries.retain(|entry| {
+                    !matches!(entry, ProfileEntry::Separator { id } if id == &folder)
+                });
+                before != entries.len()
+            });
+            c.profile.entries = old_entries;
+            let _ = c.save_active_profile();
+            let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn resolve_separator_dir(mods_dir: &Path, id: &str) -> Result<PathBuf> {
+    if !mo2::is_modlist_name_valid(id) || !mo2::is_separator_folder(id) {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    let not_found = || {
+        anyhow!(tr!(
+            "Separator not found: {id}",
+            "Разделитель не найден: {id}",
+            id = id
+        ))
+    };
+    let root = std::fs::canonicalize(mods_dir).map_err(|_| not_found())?;
+    let dir = mods_dir.join(id);
+    if !dir.is_dir() {
+        return Err(not_found());
+    }
+    let resolved = std::fs::canonicalize(&dir).map_err(|_| not_found())?;
+    if resolved == root || !resolved.starts_with(&root) {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    Ok(resolved)
+}
+
+fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
+    ensure_no_active_run(c)?;
+    let mods_dir = c.mods_dir();
+    resolve_separator_dir(&mods_dir, id)?;
+    let display = name.trim();
+    if display.is_empty() {
+        bail!(tr!(
+            "Separator name must not be empty",
+            "Имя разделителя не должно быть пустым"
+        ));
+    }
+    let new_folder = mo2::separator_folder_name(display);
+    if !mo2::is_modlist_name_valid(&new_folder)
+        || new_folder.to_ascii_lowercase().starts_with(".s2mm-")
+    {
+        bail!(tr!(
+            "Invalid separator name: {name}",
+            "Недопустимое имя разделителя: {name}",
+            name = display
+        ));
+    }
+    let existing = library::existing_folder_names(&mods_dir);
+    if existing
+        .iter()
+        .any(|entry| !entry.eq_ignore_ascii_case(id) && entry.eq_ignore_ascii_case(&new_folder))
+        || c.db
+            .mods
+            .iter()
+            .any(|m| m.id != id && m.id.eq_ignore_ascii_case(&new_folder))
+    {
+        bail!(tr!(
+            "A library folder named “{new_folder}” already exists",
+            "Папка библиотеки с именем «{new_folder}» уже существует",
+            new_folder = new_folder
+        ));
+    }
+    if new_folder == id {
+        return Ok(());
+    }
+    let old_display = mo2::separator_display_name(id).to_string();
+    let new_display = mo2::separator_display_name(&new_folder).to_string();
+    let old_id = id.to_string();
+    library::rename_separator_folder(&mods_dir, &old_id, &new_folder)?;
+    let root = c.profiles_root();
+    let update_modlists = |from: &str, to: &str| -> Result<()> {
+        profiles::update_all_modlists(&root, |entries| {
+            let mut changed = false;
+            for entry in entries.iter_mut() {
+                if let ProfileEntry::Separator { id } = entry {
+                    if id == from {
+                        *id = to.to_string();
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        })
+    };
+    if let Err(error) = update_modlists(&old_id, &new_folder) {
+        let _ = update_modlists(&new_folder, &old_id);
+        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
+        return Err(error);
+    }
+    let update_collapsed = |from: &str, to: &str| -> Result<()> {
+        profiles::update_all_collapsed(&root, |set| {
+            if set.remove(from) {
+                set.insert(to.to_string());
+                true
+            } else {
+                false
+            }
+        })
+    };
+    if old_display != new_display {
+        if let Err(error) = update_collapsed(&old_display, &new_display) {
+            let _ = update_collapsed(&new_display, &old_display);
+            let _ = update_modlists(&new_folder, &old_id);
+            let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
+            return Err(error);
+        }
+    }
+    if let Err(error) = c.load_active_profile() {
+        if old_display != new_display {
+            let _ = update_collapsed(&new_display, &old_display);
+        }
+        let _ = update_modlists(&new_folder, &old_id);
+        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
+        let _ = c.load_active_profile();
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
+    ensure_no_active_run(c)?;
+    let mods_dir = c.mods_dir();
+    resolve_separator_dir(&mods_dir, id)?;
+    let display = mo2::separator_display_name(id).to_string();
+    library::remove_separator_folder(&mods_dir, id)?;
+    let root = c.profiles_root();
+    profiles::update_all_modlists(&root, |entries| {
+        let before = entries.len();
+        entries.retain(|entry| {
+            !matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id)
+        });
+        before != entries.len()
+    })?;
+    profiles::update_all_collapsed(&root, |set| set.remove(&display))?;
+    c.load_active_profile()?;
+    Ok(())
+}
+
+fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Result<()> {
+    let mods_dir = c.mods_dir();
+    let separator_dir = resolve_separator_dir(&mods_dir, id)?;
+    let argb = match color {
+        Some(value) => Some(mo2::hex_color_to_argb(value.trim()).ok_or_else(|| {
+            anyhow!(tr!(
+                "Invalid separator color: {color}",
+                "Недопустимый цвет разделителя: {color}",
+                color = value
+            ))
+        })?),
+        None => None,
+    };
+    let meta_path = separator_dir.join("meta.ini");
+    let backup_dir = c.paths.data.join("meta-ini-backups");
+    if let Some(warning) =
+        library::write_separator_color(&meta_path, argb, Some(&backup_dir))?
+    {
+        c.recovery_warnings.push(warning);
+    }
+    c.db.settings.last_separator_color = argb.map(mo2::argb_to_hex_color);
+    c.save()?;
+    Ok(())
+}
+
+fn set_collapsed_impl(c: &mut Core, ids: &[String], collapsed: bool) -> Result<()> {
+    let mut next = c.profile.collapsed.clone();
+    for id in ids {
+        if !mo2::is_separator_folder(id) {
+            continue;
+        }
+        let exists = c
+            .profile
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id));
+        if !exists {
+            continue;
+        }
+        let display = mo2::separator_display_name(id).to_string();
+        if collapsed {
+            next.insert(display);
+        } else {
+            next.remove(&display);
+        }
+    }
+    c.profile.collapsed = next;
+    profiles::save_collapsed(
+        &c.profiles_root(),
+        &c.db.active_profile,
+        &c.profile.collapsed,
+    )?;
+    Ok(())
+}
+
+fn rescan_state_impl(c: &mut Core) -> Result<()> {
+    ensure_no_active_run(c)?;
+    let library_dir = c.mods_dir();
+    let backup_dir = c.paths.data.join("meta-ini-backups");
+    let scan = library::scan_with_backup(&library_dir, &c.db.mods, Some(&backup_dir))?;
+    let known = library::all_folder_names(&scan);
+    c.recovery_warnings.extend(scan.warnings);
+    c.db.mods = scan.mods;
+    let root = c.profiles_root();
+    profiles::ensure_default_profile(&root)?;
+    let names = profiles::scan_profiles(&root);
+    if !names.is_empty() && !names.iter().any(|name| name == &c.db.active_profile) {
+        c.db.active_profile = names[0].clone();
+    }
+    for name in &names {
+        profiles::load_profile(&root, name, &known)?;
+    }
+    c.load_active_profile()?;
+    c.save()?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn reorder_entries(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        reorder_entries_impl(c, &ids)?;
         Ok(c.state_view())
     })
     .await
 }
 
 #[tauri::command]
-async fn reorder_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateView> {
+async fn create_separator(
+    core: State<'_, AppCore>,
+    name: String,
+    above_id: Option<String>,
+) -> Res<StateView> {
     with_core(&core, move |c| {
-        let profile = c.db.profile_mut();
-        let mut next: Vec<ProfileMod> = ids
-            .iter()
-            .filter_map(|id| profile.mods.iter().find(|m| &m.id == id).cloned())
-            .collect();
-        for m in &profile.mods {
-            if !next.iter().any(|n| n.id == m.id) {
-                next.push(m.clone());
-            }
-        }
-        profile.mods = next;
-        c.save()?;
+        create_separator_impl(c, &name, above_id.as_deref())?;
         Ok(c.state_view())
     })
     .await
 }
 
+#[tauri::command]
+async fn rename_separator(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        rename_separator_impl(c, &id, &name)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_separator(core: State<'_, AppCore>, id: String) -> Res<StateView> {
+    with_core(&core, move |c| {
+        remove_separator_impl(c, &id)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_separator_color(
+    core: State<'_, AppCore>,
+    id: String,
+    color: Option<String>,
+) -> Res<StateView> {
+    with_core(&core, move |c| {
+        set_separator_color_impl(c, &id, color.as_deref())?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_collapsed(
+    core: State<'_, AppCore>,
+    ids: Vec<String>,
+    collapsed: bool,
+) -> Res<StateView> {
+    with_core(&core, move |c| {
+        set_collapsed_impl(c, &ids, collapsed)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn send_mods_to_separator(
+    core: State<'_, AppCore>,
+    ids: Vec<String>,
+    separator_id: String,
+) -> Res<StateView> {
+    with_core(&core, move |c| {
+        send_mods_to_separator_impl(c, &ids, &separator_id)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rescan_state(core: State<'_, AppCore>) -> Res<StateView> {
+    with_core(&core, move |c| {
+        rescan_state_impl(c)?;
+        Ok(c.state_view())
+    })
+    .await
+}
 #[tauri::command]
 async fn set_selection(core: State<'_, AppCore>, id: String, selection: BTreeMap<String, Vec<String>>) -> Res<StateView> {
     with_core(&core, move |c| {
@@ -1697,83 +2401,65 @@ struct ModPatch {
     forced_dirs: Option<BTreeMap<String, String>>,
 }
 
-#[tauri::command]
-async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
-    with_core(&core, move |c| {
-        let forced_clean: Option<BTreeMap<String, String>> = patch
-            .forced_files
-            .map(|files| {
-                let mut clean = BTreeMap::new();
-                for (logical, target) in files {
-                    let logical = logical.trim().to_string();
-                    if logical.is_empty() {
-                        continue;
-                    }
-                    let target = target.trim();
-                    if target.is_empty() {
-                        clean.insert(logical, String::new());
-                        continue;
-                    }
-                    let Some(target) = plan::normalize_forced_target(target) else {
-                        bail!(tr!(
-                            "Invalid target path: {target}",
-                            "Недопустимый целевой путь: {target}",
-                            target = target
-                        ));
-                    };
-                    clean.insert(logical, target);
+fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView, String)> {
+    let ModPatch {
+        name,
+        version,
+        notes,
+        category,
+        nexus_mod_id,
+        excluded_files,
+        dll_targets,
+        forced_files,
+        forced_dirs,
+    } = patch;
+    let forced_clean: Option<BTreeMap<String, String>> = forced_files
+        .map(|files| {
+            let mut clean = BTreeMap::new();
+            for (logical, target) in files {
+                let logical = logical.trim().to_string();
+                if logical.is_empty() {
+                    continue;
                 }
-                Ok(clean)
-            })
-            .transpose()?;
-        let forced_dirs_clean: Option<BTreeMap<String, String>> = patch
-            .forced_dirs
-            .map(|dirs| {
-                let mut clean = BTreeMap::new();
-                for (logical, target) in dirs {
-                    let logical = logical.trim().to_string();
-                    if logical.is_empty() {
-                        continue;
-                    }
-                    let Some(target) = plan::normalize_forced_target(&target) else {
-                        bail!(tr!(
-                            "Invalid target folder: {target}",
-                            "Недопустимая целевая папка: {target}",
-                            target = target
-                        ));
-                    };
-                    clean.insert(logical, target);
+                let target = target.trim();
+                if target.is_empty() {
+                    clean.insert(logical, String::new());
+                    continue;
                 }
-                Ok(clean)
-            })
-            .transpose()?;
-        let m = c.db.find_mod_mut(&id).ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
-        if let Some(n) = patch.name.filter(|n| !n.trim().is_empty()) {
-            m.name = n.trim().to_string();
-        }
-        if let Some(v) = patch.version {
-            m.version = Some(v).filter(|v| !v.trim().is_empty());
-        }
-        if let Some(n) = patch.notes {
-            m.notes = n;
-        }
-        if let Some(cat) = patch.category {
-            m.category = Some(cat).filter(|c| !c.trim().is_empty());
-        }
-        if let Some(nid) = patch.nexus_mod_id {
-            m.nexus = (nid > 0).then(|| NexusRef { game_domain: game::NEXUS_DOMAIN.into(), mod_id: nid, file_id: None });
-            m.update = None;
-        }
-        if let Some(files) = patch.excluded_files {
-            m.excluded_files = files.into_iter().filter(|path| !path.trim().is_empty()).collect();
-        }
-        if let Some(clean) = forced_clean {
-            m.forced_files = clean;
-        }
-        if let Some(clean) = forced_dirs_clean {
-            m.forced_dirs = clean;
-        }
-        if let Some(targets) = patch.dll_targets {
+                let Some(target) = plan::normalize_forced_target(target) else {
+                    bail!(tr!(
+                        "Invalid target path: {target}",
+                        "Недопустимый целевой путь: {target}",
+                        target = target
+                    ));
+                };
+                clean.insert(logical, target);
+            }
+            Ok(clean)
+        })
+        .transpose()?;
+    let forced_dirs_clean: Option<BTreeMap<String, String>> = forced_dirs
+        .map(|dirs| {
+            let mut clean = BTreeMap::new();
+            for (logical, target) in dirs {
+                let logical = logical.trim().to_string();
+                if logical.is_empty() {
+                    continue;
+                }
+                let Some(target) = plan::normalize_forced_target(&target) else {
+                    bail!(tr!(
+                        "Invalid target folder: {target}",
+                        "Недопустимая целевая папка: {target}",
+                        target = target
+                    ));
+                };
+                clean.insert(logical, target);
+            }
+            Ok(clean)
+        })
+        .transpose()?;
+    let dll_clean: Option<BTreeMap<String, String>> = dll_targets
+        .map(|targets| {
             let mut clean = BTreeMap::new();
             for (logical, name) in targets {
                 let logical = logical.trim().to_string();
@@ -1806,12 +2492,140 @@ async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Re
                     ));
                 }
             }
+            Ok(clean)
+        })
+        .transpose()?;
+    if c.db.find_mod(id).is_none() {
+        bail!(tr!("Mod not found", "Мод не найден"));
+    }
+    let original_db = c.db.clone();
+    let original_profile = c.profile.clone();
+    let original_meta_path = library::mod_content_dir(&c.mods_dir(), id).join("meta.ini");
+    let original_meta = std::fs::read(&original_meta_path).ok();
+    let mut renamed_to: Option<String> = None;
+    let target_id = if let Some(display) = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|display| !display.is_empty())
+    {
+        let renamed = rename_mod_core(c, id, display)?;
+        if renamed != id {
+            renamed_to = Some(renamed.clone());
+        }
+        renamed
+    } else {
+        id.to_string()
+    };
+    let step = (move |c: &mut Core, target_id: &str| -> Result<StateView> {
+        let m = c
+            .db
+            .find_mod_mut(target_id)
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+        if let Some(v) = version {
+            m.version = Some(v).filter(|v| !v.trim().is_empty());
+        }
+        if let Some(n) = notes {
+            m.notes = n;
+        }
+        if let Some(cat) = category {
+            m.category = Some(cat).filter(|c| !c.trim().is_empty());
+        }
+        if let Some(nid) = nexus_mod_id {
+            m.nexus = (nid > 0).then(|| NexusRef {
+                game_domain: game::NEXUS_DOMAIN.into(),
+                mod_id: nid,
+                file_id: None,
+            });
+            m.update = None;
+        }
+        if let Some(files) = excluded_files {
+            m.excluded_files = files
+                .into_iter()
+                .filter(|path| !path.trim().is_empty())
+                .collect();
+        }
+        if let Some(clean) = forced_clean {
+            m.forced_files = clean;
+        }
+        if let Some(clean) = forced_dirs_clean {
+            m.forced_dirs = clean;
+        }
+        if let Some(clean) = dll_clean {
             m.dll_targets = clean;
+        }
+        let entry = c
+            .db
+            .find_mod(target_id)
+            .cloned()
+            .ok_or_else(|| anyhow!(tr!("Mod not found", "Мод не найден")))?;
+        let meta_path = library::mod_content_dir(&c.mods_dir(), target_id).join("meta.ini");
+        let backup_dir = c.paths.data.join("meta-ini-backups");
+        if let Some(warning) =
+            library::write_meta_with_backup(&meta_path, &entry, Some(&backup_dir))?
+        {
+            c.recovery_warnings.push(warning);
         }
         c.save()?;
         Ok(c.state_view())
-    })
-    .await
+    })(c, &target_id);
+    match step {
+        Ok(state) => Ok((state, target_id)),
+        Err(error) => {
+            if let Some(new_id) = renamed_to.as_deref() {
+                let old_id = id.to_string();
+                let new_id_owned = new_id.to_string();
+                let _ = profiles::update_all_modlists(&c.profiles_root(), |entries| {
+                    let mut changed = false;
+                    for entry in entries.iter_mut() {
+                        if let ProfileEntry::Mod { id, .. } = entry {
+                            if id == &new_id_owned {
+                                *id = old_id.clone();
+                                changed = true;
+                            }
+                        }
+                    }
+                    changed
+                });
+                let _ = rewrite_downloads_replace(c, &new_id_owned, &old_id);
+                let _ = library::rename_mod_folder(&c.mods_dir(), &new_id_owned, &old_id);
+            }
+            let restore_meta_path = library::mod_content_dir(&c.mods_dir(), id).join("meta.ini");
+            match &original_meta {
+                Some(bytes) => {
+                    let _ = crate::util::write_bytes(&restore_meta_path, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&restore_meta_path);
+                }
+            }
+            c.db = original_db.clone();
+            c.profile = original_profile;
+            if let Err(restore_error) = persistence::write_recovery(&c.paths.data, &original_db) {
+                let message = tr!(
+                    "Restoring the previous recovery snapshot failed: {restore_error:#}",
+                    "Не удалось восстановить предыдущий снимок восстановления: {restore_error:#}"
+                );
+                return Err(error.context(message));
+            }
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
+    let downloads = core.inner().downloads.clone();
+    let original_id = id.clone();
+    let (state, target_id) = with_core(&core, move |c| update_mod_impl(c, &id, patch)).await?;
+    if target_id != original_id {
+        let mut list = downloads.lock().unwrap_or_else(|p| p.into_inner());
+        for download in list.iter_mut() {
+            if download.replace.as_deref() == Some(original_id.as_str()) {
+                download.replace = Some(target_id.clone());
+            }
+        }
+    }
+    Ok(state)
 }
 
 fn target_basename(path: &str) -> String {
@@ -1820,8 +2634,26 @@ fn target_basename(path: &str) -> String {
 
 /// Targets of a mod keyed by file name. Used to give a generated patch the same
 /// game path as the mod it patches.
-fn targets_by_name(db: &Db, g: &GameInfo, library: &Path, id: &str) -> BTreeMap<String, String> {
-    let prio = db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+fn dense_priority(profile: &ProfileData, id: &str) -> usize {
+    let mut prio = 0usize;
+    for entry in &profile.entries {
+        if let ProfileEntry::Mod { id: entry_id, .. } = entry {
+            prio += 1;
+            if entry_id == id {
+                return prio;
+            }
+        }
+    }
+    1
+}
+fn targets_by_name(
+    db: &Db,
+    profile: &ProfileData,
+    g: &GameInfo,
+    library: &Path,
+    id: &str,
+) -> BTreeMap<String, String> {
+    let prio = dense_priority(profile, id);
     let (files, _) = plan::plan_mod(db, g, library, id, prio);
     let mut map = BTreeMap::new();
     for f in files {
@@ -1830,8 +2662,15 @@ fn targets_by_name(db: &Db, g: &GameInfo, library: &Path, id: &str) -> BTreeMap<
     map
 }
 
-fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_id: &str, base_id: &str) -> Result<BTreeMap<String, String>> {
-    let base = targets_by_name(db, g, library, base_id);
+fn fixed_targets_for_generated(
+    db: &Db,
+    profile: &ProfileData,
+    g: &GameInfo,
+    library: &Path,
+    generated_id: &str,
+    base_id: &str,
+) -> Result<BTreeMap<String, String>> {
+    let base = targets_by_name(db, profile, g, library, base_id);
     let (files, _) = plan::plan_mod(db, g, library, generated_id, 1);
     let mut fixed = BTreeMap::new();
     for f in files {
@@ -1849,20 +2688,27 @@ fn fixed_targets_for_generated(db: &Db, g: &GameInfo, library: &Path, generated_
     Ok(fixed)
 }
 
-fn move_after_base(db: &mut Db, generated_id: &str, base_id: &str) {
-    for profile in &mut db.profiles {
-        let Some(pos) = profile.mods.iter().position(|m| m.id == generated_id) else { continue };
-        let enabled = profile.mods[pos].enabled;
-        profile.mods.remove(pos);
-        let item = ProfileMod { id: generated_id.to_string(), enabled };
-        if let Some(base) = profile.mods.iter().position(|m| m.id == base_id) {
-            profile.mods.insert(base + 1, item);
-        } else {
-            profile.mods.push(item);
-        }
-    }
+fn move_after_base(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
+    let generated = generated_id.to_string();
+    let base = base_id.to_string();
+    profiles::update_all_modlists(&c.profiles_root(), |entries| {
+        let Some(pos) = entries.iter().position(
+            |entry| matches!(entry, ProfileEntry::Mod { id, .. } if id == &generated),
+        ) else {
+            return false;
+        };
+        let item = entries.remove(pos);
+        let insert = entries
+            .iter()
+            .position(|entry| matches!(entry, ProfileEntry::Mod { id, .. } if id == &base))
+            .map(|index| index + 1)
+            .unwrap_or(entries.len());
+        entries.insert(insert, item);
+        true
+    })?;
+    c.load_active_profile()?;
+    Ok(())
 }
-
 fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Result<()> {
     if generated_id == base_id {
         bail!(tr!("A mod cannot be its own patch.", "Мод не может быть патчем самого себя."));
@@ -1872,20 +2718,22 @@ fn attach_generated_impl(c: &mut Core, generated_id: &str, base_id: &str) -> Res
     if c.db.find_mod(base_id).is_none() || c.db.find_mod(generated_id).is_none() {
         bail!(tr!("Mod not found", "Мод не найден"));
     }
-    let fixed = fixed_targets_for_generated(&c.db, &g, &library, generated_id, base_id)?;
+    let fixed = fixed_targets_for_generated(&c.db, &c.profile, &g, &library, generated_id, base_id)?;
     let base_name = c.db.find_mod(base_id).map(|m| m.name.clone()).unwrap_or_default();
-    if let Some(entry) = c.db.find_mod_mut(generated_id) {
+    let current_name = c.db.find_mod(generated_id).map(|m| m.name.clone()).unwrap_or_default();
+    let generated_id = if !current_name.to_lowercase().contains("patch") {
+        rename_mod_core(c, generated_id, &format!("{base_name} - patch"))?
+    } else {
+        generated_id.to_string()
+    };
+    if let Some(entry) = c.db.find_mod_mut(&generated_id) {
         entry.generated_from = Some(base_id.to_string());
         entry.fixed_targets = fixed;
         entry.updated_at = now();
-        if !entry.name.to_lowercase().contains("patch") {
-            entry.name = format!("{base_name} — patch");
-        }
     }
-    move_after_base(&mut c.db, generated_id, base_id);
+    move_after_base(c, &generated_id, base_id)?;
     c.save()
 }
-
 fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<String> {
     let g = c.require_game()?;
     let library = c.mods_dir();
@@ -1902,31 +2750,39 @@ fn adopt_generated_impl(c: &mut Core, path: &str, base_id: &str) -> Result<Strin
         .find_mod(base_id)
         .map(|m| m.name.clone())
         .ok_or_else(|| anyhow!(tr!("Base mod not found", "Базовый мод не найден")))?;
-    let entry = install::stage(
+    let backup_dir = c.paths.data.join("meta-ini-backups");
+    let (entry, warnings) = install::stage_with_report(
         &library,
         &abs,
-        InstallMeta { name: Some(format!("{base_name} — patch")), ..Default::default() },
+        InstallMeta {
+            name: Some(format!("{base_name} - patch")),
+            ..Default::default()
+        },
         None,
+        Some(&backup_dir),
     )?;
-    let fixed = match fixed_targets_for_generated(&c.db, &g, &library, &entry.id, base_id) {
+    c.recovery_warnings.extend(warnings);
+    let id = entry.id.clone();
+    c.db.mods.push(entry.clone());
+    let fixed = match fixed_targets_for_generated(&c.db, &c.profile, &g, &library, &id, base_id) {
         Ok(v) => v,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(library.join(&entry.id));
+            c.db.mods.pop();
+            let _ = std::fs::remove_dir_all(library.join(&id));
             return Err(e);
         }
     };
-    let id = entry.id.clone();
+    c.db.mods.pop();
     let mut entry = entry;
     entry.generated_from = Some(base_id.to_string());
     entry.fixed_targets = fixed;
     entry.updated_at = now();
-    c.insert_mod(entry, true);
-    move_after_base(&mut c.db, &id, base_id);
+    c.insert_mod(entry, true)?;
+    move_after_base(c, &id, base_id)?;
     let _ = std::fs::remove_file(&abs);
     c.save()?;
     Ok(id)
 }
-
 fn overwrite_relative(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches('/').to_string()
 }
@@ -1980,7 +2836,7 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
     let g = c.require_game()?;
     let library = c.mods_dir();
     let root_layout = c.db.find_mod(mod_id).is_some_and(|entry| entry.root_layout);
-    let prio = c.db.profile().mods.iter().position(|m| m.id == mod_id).map(|i| i + 1).unwrap_or(1);
+    let prio = dense_priority(&c.profile, mod_id);
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     if !root_layout {
         let (planned, _) = plan::plan_mod(&c.db, &g, &library, mod_id, prio);
@@ -2013,7 +2869,7 @@ fn overwrite_sync_impl(c: &mut Core, mod_id: &str, only: Option<&str>) -> Result
                 .cloned()
                 .unwrap_or_else(|| overwrite_mod_logical(&logical))
         };
-        let dst = plan::mod_files_dir(&library, mod_id).join(&target_rel);
+        let dst = library::mod_content_dir(&library, mod_id).join(&target_rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -2081,20 +2937,21 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
     std::fs::create_dir_all(&library).with_context(|| {
         tr!("Creating the mod library folder {}", "Создание папки библиотеки модов {}", library.display())
     })?;
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let tmp = library.join(format!("{id}.new"));
-    let final_dir = library.join(&id);
+    let taken = library::existing_folder_names(&library);
+    let base = library::safe_mod_folder_name(name);
+    let folder_name = mo2::unique_folder_name(&base, &taken);
+    let tmp = library.join(format!(".s2mm-tmp-{}", uuid::Uuid::new_v4().simple()));
+    let final_dir = library.join(&folder_name);
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
-    let tmp_files = tmp.join("files");
-    std::fs::create_dir_all(&tmp_files).with_context(|| {
+    std::fs::create_dir_all(&tmp).with_context(|| {
         tr!("Creating the new mod folder", "Создание папки нового мода")
     })?;
     let t = now();
     let entry = ModEntry {
-        id: id.clone(),
-        name: name.to_string(),
+        id: folder_name.clone(),
+        name: folder_name.clone(),
         version: None,
         author: None,
         summary: None,
@@ -2118,10 +2975,11 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
         update: None,
     };
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let backup_dir = c.paths.data.join("meta-ini-backups");
     let result = (|| -> Result<()> {
         for (rel, root_rel) in &transfers {
             let src = overwrite_root.join(rel);
-            let dst = tmp_files.join(root_rel);
+            let dst = tmp.join(root_rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).with_context(|| {
                     tr!("Creating the new mod folder", "Создание папки нового мода")
@@ -2132,9 +2990,11 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
             })?;
             moved.push((src, dst));
         }
-        crate::util::write_json(&tmp.join("mod.json"), &entry).with_context(|| {
-            tr!("Writing mod metadata", "Запись метаданных мода")
-        })?;
+        if let Some(warning) =
+            library::write_meta_with_backup(&tmp.join("meta.ini"), &entry, Some(&backup_dir))?
+        {
+            c.recovery_warnings.push(warning);
+        }
         crate::util::move_path(&tmp, &final_dir).with_context(|| {
             tr!("Moving the new mod into the library", "Перемещение нового мода в библиотеку")
         })?;
@@ -2153,11 +3013,10 @@ fn overwrite_create_mod_impl(c: &mut Core, name: &str) -> Result<String> {
         return Err(e);
     }
     c.clear_overwrite()?;
-    c.insert_mod(entry, true);
+    c.insert_mod(entry, true)?;
     c.save()?;
-    Ok(id)
+    Ok(folder_name)
 }
-
 fn desired_dll_overrides(game: &GameInfo, plan: &plan::Plan) -> BTreeMap<String, String> {
     let prefix = format!("{}/", game.binaries_dir);
     let mut desired = BTreeMap::new();
@@ -2268,7 +3127,7 @@ async fn get_conflicts(core: State<'_, AppCore>) -> Res<ConflictReport> {
     with_core(&core, |c| {
         let g = c.require_game()?;
         let library = c.mods_dir();
-        let plan = plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite));
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &library, Some(&c.paths.overwrite));
         Ok(plan::conflicts(&plan, &mut c.cache))
     })
     .await
@@ -2323,7 +3182,7 @@ struct ModDetails {
 async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
     with_core(&core, move |c| {
         let g = c.require_game()?;
-        let prio = c.db.profile().mods.iter().position(|m| m.id == id).map(|i| i + 1).unwrap_or(1);
+        let prio = dense_priority(&c.profile, &id);
         let library = c.mods_dir();
         let entry = c.db.find_mod(&id).cloned();
         let excluded = entry.as_ref().map(|entry| entry.excluded_files.clone()).unwrap_or_default();
@@ -2402,14 +3261,14 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
                     .collect()
             })
             .unwrap_or_default();
-        for f in plan::build_with_overwrite(&c.db, &g, &library, Some(&c.paths.overwrite)).files {
+        for f in plan::build_with_overwrite(&c.db, &c.profile, &g, &library, Some(&c.paths.overwrite)).files {
             if let Some(rest) = f.target.strip_prefix(&prefix) {
                 if !rest.contains('/') && rest.to_lowercase().ends_with(".dll") {
                     occupied.insert(rest.to_lowercase());
                 }
             }
         }
-        let files_dir = plan::mod_files_dir(&library, &id);
+        let files_dir = library::mod_content_dir(&library, &id);
         let mut paks = Vec::new();
         let mut config_files = Vec::new();
         for f in &files {
@@ -2472,7 +3331,7 @@ async fn mod_details(core: State<'_, AppCore>, id: String) -> Res<ModDetails> {
 
 fn safe_mod_path(c: &Core, id: &str, rel: &str) -> Result<PathBuf> {
     let library = c.mods_dir();
-    let base = plan::mod_files_dir(&library, id).canonicalize()?;
+    let base = library::mod_content_dir(&library, id).canonicalize()?;
     let p = util::join_rel(&base, rel).canonicalize().context(tr!("File not found", "Файл не найден"))?;
     if !p.starts_with(&base) {
         bail!(tr!("Invalid path", "Недопустимый путь"));
@@ -2549,58 +3408,86 @@ async fn import_unmanaged(core: State<'_, AppCore>, files: Vec<String>) -> Res<A
 #[tauri::command]
 async fn create_profile(core: State<'_, AppCore>, name: String, copy_current: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        let mods = if copy_current {
-            c.db.profile().mods.clone()
+        let name = name.trim().to_string();
+        let root = c.profiles_root();
+        if copy_current {
+            profiles::create_profile(&root, &name, Vec::new(), Some(&c.db.active_profile))?;
+            c.db.active_profile = name;
+            c.load_active_profile()?;
         } else {
-            c.db.profile().mods.iter().map(|m| ProfileMod { id: m.id.clone(), enabled: false }).collect()
-        };
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        c.db.profiles.push(Profile { id: id.clone(), name: name.trim().to_string(), mods });
-        c.db.active_profile = id;
+            let entries = c
+                .profile
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    ProfileEntry::Mod { id, .. } => ProfileEntry::Mod {
+                        id: id.clone(),
+                        enabled: false,
+                    },
+                    ProfileEntry::Separator { id } => ProfileEntry::Separator { id: id.clone() },
+                })
+                .collect();
+            profiles::create_profile(&root, &name, entries, None)?;
+            c.db.active_profile = name;
+            c.load_active_profile()?;
+        }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn rename_profile(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if let Some(p) = c.db.profiles.iter_mut().find(|p| p.id == id) {
-            p.name = name.trim().to_string();
+        let name = name.trim().to_string();
+        let root = c.profiles_root();
+        profiles::rename_profile(&root, &id, &name)?;
+        if c.db.active_profile == id {
+            c.db.active_profile = name;
         }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn delete_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if c.db.profiles.len() <= 1 {
+        let root = c.profiles_root();
+        let names = profiles::scan_profiles(&root);
+        if names.len() <= 1 {
             bail!(tr!("The last remaining profile cannot be deleted", "Нельзя удалить последний оставшийся профиль"));
         }
-        c.db.profiles.retain(|p| p.id != id);
-        c.db.normalize();
+        if !names.iter().any(|name| name == &id) {
+            bail!(tr!("Profile not found", "Профиль не найден"));
+        }
+        let was_active = c.db.active_profile == id;
+        profiles::remove_profile(&root, &id)?;
+        if was_active {
+            let remaining = profiles::scan_profiles(&root);
+            if let Some(next) = remaining.first() {
+                c.db.active_profile = next.clone();
+                c.load_active_profile()?;
+            }
+        }
         c.save()?;
         Ok(c.state_view())
     })
     .await
 }
-
 #[tauri::command]
 async fn switch_profile(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        if c.db.profiles.iter().any(|p| p.id == id) {
+        let root = c.profiles_root();
+        if profiles::scan_profiles(&root).iter().any(|name| name == &id) {
             c.db.active_profile = id;
+            c.load_active_profile()?;
             c.save()?;
         }
         Ok(c.state_view())
     })
     .await
 }
-
 // ---------------------------------------------------------------- tweaks
 
 fn config_dir(c: &Core) -> Option<PathBuf> {
@@ -3009,9 +3896,14 @@ async fn set_tool_enabled(core: State<'_, AppCore>, tool: String, enabled: bool)
             _ => None,
         }
         .ok_or_else(|| anyhow!(tr!("Not installed", "Не установлено")))?;
-        if let Some(pm) = c.db.profile_mut().mods.iter_mut().find(|m| m.id == id) {
-            pm.enabled = enabled;
+        for entry in &mut c.profile.entries {
+            if let ProfileEntry::Mod { id: entry_id, enabled: entry_enabled } = entry {
+                if entry_id == &id {
+                    *entry_enabled = enabled;
+                }
+            }
         }
+        c.save_active_profile()?;
         c.save()?;
         Ok(c.state_view())
     })
@@ -3080,11 +3972,13 @@ async fn restore_save(path: String) -> Res<gvas::SaveView> {
 
 fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
     let mut out = keybinds::game_defaults();
-    let profile = c.db.profile().clone();
     let library = c.mods_dir();
-    for pm in &profile.mods {
-        let Some(entry) = c.db.find_mod(&pm.id) else { continue };
-        let files_dir = plan::mod_files_dir(&library, &pm.id);
+    for profile_entry in &c.profile.entries {
+        let ProfileEntry::Mod { id, enabled } = profile_entry else {
+            continue;
+        };
+        let Some(entry) = c.db.find_mod(id) else { continue };
+        let files_dir = library::mod_content_dir(&library, id);
         for f in plan::resolve_mod_files(&files_dir, entry, false) {
             let ext = util::ext_lower(&f.logical);
             if !matches!(ext.as_str(), "lua" | "ini" | "cfg" | "txt" | "json" | "toml") || util::file_meta(&f.src).0 > 1_000_000 {
@@ -3096,7 +3990,7 @@ fn collect_keybinds(c: &Core) -> Result<Vec<keybinds::Binding>> {
             }
             if let Ok(text) = std::fs::read_to_string(&f.src) {
                 let rel = util::rel_path(&files_dir, &f.src);
-                keybinds::scan_file(&text, &rel, &pm.id, &entry.name, pm.enabled, &mut out);
+                keybinds::scan_file(&text, &rel, id, &entry.name, *enabled, &mut out);
             }
         }
     }
@@ -3205,15 +4099,30 @@ pub(crate) fn portable_data_dir() -> PathBuf {
 
 fn load_headless_core(read_only: bool) -> Result<Core> {
     let paths = Arc::new(Paths::new(portable_data_dir()));
-    if !read_only {
+    let (mut db, warnings, profile) = if read_only {
+        let (db, profile, warnings) = persistence::load_read_only(&paths.data, &paths.mods)?;
+        (db, warnings, Some(profile))
+    } else {
         std::fs::create_dir_all(&paths.data)?;
-    }
-    let (mut db, warnings) = persistence::load(&paths.data, &paths.mods)?;
+        let (db, warnings) = persistence::load(&paths.data, &paths.mods)?;
+        (db, warnings, None)
+    };
     db.normalize();
     if db.settings.language != "auto" {
         i18n::set(&db.settings.language);
     }
-    Ok(Core { paths, db, cache: PakCache::default(), nexus_user: None, recovery_warnings: warnings })
+    let mut core = Core {
+        paths,
+        db,
+        profile: profile.unwrap_or_default(),
+        cache: PakCache::default(),
+        nexus_user: None,
+        recovery_warnings: warnings,
+    };
+    if !read_only {
+        core.load_active_profile()?;
+    }
+    Ok(core)
 }
 
 pub fn is_cli_invocation() -> bool {
@@ -3693,15 +4602,20 @@ pub fn run_cli() -> Result<()> {
     }
     match command {
         "state" => {
-            let profile = core.db.profile().clone();
-            let enabled = profile.mods.iter().filter(|m| m.enabled).count();
+            let profile_name = core.db.active_profile.clone();
+            let enabled = core
+                .profile
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry, ProfileEntry::Mod { enabled: true, .. }))
+                .count();
             let unmanaged = core.game().map(|g| unmanaged_files(&g).len()).unwrap_or(0);
             let value = serde_json::json!({
                 "dataDir": core.paths.data,
                 "game": core.db.settings.game_path,
                 "platform": core.db.settings.platform,
-                "profile": profile.id,
-                "profileName": profile.name,
+                "profile": profile_name,
+                "profileName": profile_name,
                 "mods": core.db.mods.len(),
                 "enabled": enabled,
                 "unmanaged": unmanaged,
@@ -3710,7 +4624,7 @@ pub fn run_cli() -> Result<()> {
                 println!("data:      {}", core.paths.data.display());
                 println!("game:      {}", core.db.settings.game_path.as_deref().unwrap_or("-"));
                 println!("platform:  {:?}", core.db.settings.platform);
-                println!("profile:   {} ({})", profile.name, profile.id);
+                println!("profile:   {profile_name}");
                 println!("mods:      {} total, {} enabled", core.db.mods.len(), enabled);
                 println!("unmanaged: {unmanaged}");
             });
@@ -3718,7 +4632,7 @@ pub fn run_cli() -> Result<()> {
         "plan" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &g, &library, Some(&core.paths.overwrite));
             let mod_filter = args.iter().position(|a| a == "--mod").and_then(|i| args.get(i + 1)).cloned();
             let limit = args
                 .iter()
@@ -3772,7 +4686,7 @@ pub fn run_cli() -> Result<()> {
         "doctor" => {
             let g = core.require_game()?;
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &g, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &g, &library, Some(&core.paths.overwrite));
             let conflicts = plan::conflicts(&plan, &mut core.cache);
             let unmanaged = unmanaged_files(&g);
             let obsolete: Vec<_> = plan
@@ -3781,8 +4695,13 @@ pub fn run_cli() -> Result<()> {
                 .filter(|(_, info)| info.fully_overwritten)
                 .map(|(id, _)| core.db.find_mod(id).map(|m| m.name.clone()).unwrap_or_else(|| id.clone()))
                 .collect();
-            let s2mm = core.db.mods.iter().any(|m| m.name.starts_with("S2MM (Stalker 2 Mod Menu)") && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
-            let mcm = core.db.mods.iter().any(|m| m.name == "Mod Configuration Menu" && core.db.profile().mods.iter().any(|p| p.id == m.id && p.enabled));
+            let is_enabled = |id: &str| {
+                core.profile.entries.iter().any(|entry| {
+                    matches!(entry, ProfileEntry::Mod { id: enabled_id, enabled: true } if enabled_id == id)
+                })
+            };
+            let s2mm = core.db.mods.iter().any(|m| m.name.starts_with("S2MM (Stalker 2 Mod Menu)") && is_enabled(&m.id));
+            let mcm = core.db.mods.iter().any(|m| m.name == "Mod Configuration Menu" && is_enabled(&m.id));
             let mr_log = g.abs(&format!("{}/ue4ss/Mods/MagazinesRechamberedNative/MagazinesRechambered.log", g.binaries_dir));
             let mr_problems: Vec<String> = std::fs::read_to_string(&mr_log)
                 .unwrap_or_default()
@@ -3872,19 +4791,29 @@ pub fn run_cli() -> Result<()> {
             match sub {
                 "list" => {
                     let mut rows = Vec::new();
-                    for pm in &core.db.profile().mods {
-                        if let Some(entry) = core.db.find_mod(&pm.id) {
+                    for entry in &core.profile.entries {
+                        let ProfileEntry::Mod { id, enabled } = entry else {
+                            continue;
+                        };
+                        if let Some(mod_entry) = core.db.find_mod(id) {
                             rows.push(serde_json::json!({
-                                "id": entry.id,
-                                "name": entry.name,
-                                "enabled": pm.enabled,
+                                "id": mod_entry.id,
+                                "name": mod_entry.name,
+                                "enabled": enabled,
                             }));
                         }
                     }
                     json_or(json, serde_json::json!({ "mods": rows }), || {
-                        for pm in &core.db.profile().mods {
-                            if let Some(entry) = core.db.find_mod(&pm.id) {
-                                println!("{} {:5} {}", if pm.enabled { "+" } else { "-" }, &entry.id[..entry.id.len().min(8)], entry.name);
+                        for entry in &core.profile.entries {
+                            let ProfileEntry::Mod { id, enabled } = entry else {
+                                continue;
+                            };
+                            if let Some(mod_entry) = core.db.find_mod(id) {
+                                println!(
+                                    "{} {}",
+                                    if *enabled { "+" } else { "-" },
+                                    mod_entry.id
+                                );
                             }
                         }
                     });
@@ -3894,10 +4823,19 @@ pub fn run_cli() -> Result<()> {
                         bail!("usage: mod enable|disable <mod-id>");
                     };
                     let enabled = sub == "enable";
-                    let Some(pm) = core.db.profile_mut().mods.iter_mut().find(|m| &m.id == id) else {
+                    let mut found = false;
+                    for entry in &mut core.profile.entries {
+                        if let ProfileEntry::Mod { id: entry_id, enabled: entry_enabled } = entry {
+                            if entry_id == id {
+                                *entry_enabled = enabled;
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
                         bail!("mod not in active profile: {id}");
-                    };
-                    pm.enabled = enabled;
+                    }
+                    core.save_active_profile()?;
                     core.save()?;
                     println!("{} {}", if enabled { "enabled" } else { "disabled" }, id);
                 }
@@ -3977,7 +4915,7 @@ pub fn run_cli() -> Result<()> {
                 bail!("usage: s2mm launch --dry-run");
             }
             let game = core.require_game()?;
-            let plan = plan::build_with_overwrite(&core.db, &game, &core.mods_dir(), Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &game, &core.mods_dir(), Some(&core.paths.overwrite));
             let spec = game_launch_spec(&core, &game, &plan)?;
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
@@ -3994,7 +4932,7 @@ pub fn run_cli() -> Result<()> {
                 return Ok(());
             }
             let library = core.mods_dir();
-            let plan = plan::build_with_overwrite(&core.db, &game, &library, Some(&core.paths.overwrite));
+            let plan = plan::build_with_overwrite(&core.db, &core.profile, &game, &library, Some(&core.paths.overwrite));
             if sub == "launch" {
                 let spec = game_launch_spec(&core, &game, &plan)?;
                 if launch_dry_run {
@@ -4025,7 +4963,7 @@ pub fn run_cli() -> Result<()> {
                 "farm" => {
                     let _operation = staging.lock_operation()?;
                     staging.ensure_run_stopped()?;
-                    let specs = staging::farm::specs_from_plan(&plan, &core.db);
+                    let specs = staging::farm::specs_from_plan(&plan, &core.profile);
                     let layers = staging::farm::build_layers(&specs, &staging::farm::layers_root(&core.paths.data))?;
                     let value = serde_json::json!({
                         "game": game.path,
@@ -4250,7 +5188,15 @@ pub fn run() {
                 }
             }
             let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
-            let core = Core { paths: paths.clone(), db, cache: PakCache::default(), nexus_user: None, recovery_warnings };
+            let mut core = Core {
+                paths: paths.clone(),
+                db,
+                profile: ProfileData::default(),
+                cache: PakCache::default(),
+                nexus_user: None,
+                recovery_warnings,
+            };
+            core.load_active_profile()?;
             let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
             core.save()?;
             let app_core = AppCore {
@@ -4303,7 +5249,14 @@ pub fn run() {
             remove_mod,
             remove_mods,
             set_enabled,
-            reorder_mods,
+            reorder_entries,
+            create_separator,
+            rename_separator,
+            remove_separator,
+            set_separator_color,
+            set_collapsed,
+            send_mods_to_separator,
+            rescan_state,
             set_selection,
             update_mod,
             attach_generated,
@@ -4374,6 +5327,7 @@ mod library_tests {
         Core {
             paths: Arc::new(Paths::new(data.to_path_buf())),
             db: Db::default(),
+            profile: ProfileData::default(),
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
@@ -4515,7 +5469,7 @@ mod library_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let tmp = root.join("mod.new");
-        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        let tmp_file = tmp.join("GameRoot/file.txt");
         std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
         std::fs::write(&tmp_file, b"content").unwrap();
         let src = root.join("overwrite/GameRoot/Stalker2/file.txt");
@@ -4532,7 +5486,7 @@ mod library_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let tmp = root.join("mod.new");
-        let tmp_file = tmp.join("files/GameRoot/file.txt");
+        let tmp_file = tmp.join("GameRoot/file.txt");
         std::fs::create_dir_all(tmp_file.parent().unwrap()).unwrap();
         std::fs::write(&tmp_file, b"content").unwrap();
         let blocked = root.join("overwrite-blocker");
@@ -4888,12 +5842,12 @@ esac
     #[test]
     fn moves_library_to_new_folder() {
         let data = std::env::temp_dir().join(format!("s2mm-library-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
-        std::fs::write(data.join("mods/mod1/files/Mod_P.pak"), b"content").unwrap();
+        std::fs::create_dir_all(data.join("mods/mod1")).unwrap();
+        std::fs::write(data.join("mods/mod1/Mod_P.pak"), b"content").unwrap();
         let core = core_with_library(&data);
         let target = data.join("new-library");
         migrate_library(&core, &target).unwrap();
-        assert_eq!(std::fs::read(target.join("mod1/files/Mod_P.pak")).unwrap(), b"content");
+        assert_eq!(std::fs::read(target.join("mod1/Mod_P.pak")).unwrap(), b"content");
         assert!(!data.join("mods/mod1").exists());
         std::fs::remove_dir_all(data).unwrap();
     }
@@ -4901,7 +5855,7 @@ esac
     #[test]
     fn rejects_non_empty_target() {
         let data = std::env::temp_dir().join(format!("s2mm-library-full-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(data.join("mods/mod1/files")).unwrap();
+        std::fs::create_dir_all(data.join("mods/mod1")).unwrap();
         std::fs::create_dir_all(data.join("target")).unwrap();
         std::fs::write(data.join("target/existing.txt"), b"x").unwrap();
         let core = core_with_library(&data);
@@ -5563,14 +6517,14 @@ exit 0
         let game_root = root.join("game");
         std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
         let library = data.join("mods");
-        let source = library.join("isl/files/sub/tool.exe");
+        let source = library.join("isl/sub/tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let mut core = core_with_library(&data);
         core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
             "id": "isl",
-            "name": "ISL",
+            "name": "isl",
             "installedAt": 0,
             "updatedAt": 0,
             "layout": {
@@ -5585,7 +6539,9 @@ exit 0
         }))
         .unwrap();
         core.db.mods.push(entry);
-        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        core.profile
+            .entries
+            .push(ProfileEntry::Mod { id: "isl".into(), enabled: true });
         let tool = Tool {
             id: "isl".into(),
             name: "ISL".into(),
@@ -5605,13 +6561,13 @@ exit 0
             program.display()
         );
 
-        core.db
-            .profile_mut()
-            .mods
-            .iter_mut()
-            .find(|mod_entry| mod_entry.id == "isl")
-            .unwrap()
-            .enabled = false;
+        for entry in &mut core.profile.entries {
+            if let ProfileEntry::Mod { id, enabled } = entry {
+                if id == "isl" {
+                    *enabled = false;
+                }
+            }
+        }
         let error = save_tool_paths(&core, &tool)
             .err()
             .expect("disabled mod must not save a physical library tool path");
@@ -5635,7 +6591,7 @@ exit 0
         let game_root = root.join("game");
         std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
         let custom_library = root.join("custom-library");
-        let source = custom_library.join("isl/files/sub/tool.exe");
+        let source = custom_library.join("isl/sub/tool.exe");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"MZ").unwrap();
         let mut core = core_with_library(&data);
@@ -5643,7 +6599,7 @@ exit 0
         core.db.settings.library_dir = Some(custom_library.to_string_lossy().into_owned());
         let entry: ModEntry = serde_json::from_value(serde_json::json!({
             "id": "isl",
-            "name": "ISL",
+            "name": "isl",
             "installedAt": 0,
             "updatedAt": 0,
             "layout": {
@@ -5658,7 +6614,9 @@ exit 0
         }))
         .unwrap();
         core.db.mods.push(entry);
-        core.db.profile_mut().mods.push(ProfileMod { id: "isl".into(), enabled: true });
+        core.profile
+            .entries
+            .push(ProfileEntry::Mod { id: "isl".into(), enabled: true });
         let tool = Tool {
             id: "isl".into(),
             name: "ISL".into(),
@@ -5677,13 +6635,13 @@ exit 0
             program.display()
         );
 
-        core.db
-            .profile_mut()
-            .mods
-            .iter_mut()
-            .find(|mod_entry| mod_entry.id == "isl")
-            .unwrap()
-            .enabled = false;
+        for entry in &mut core.profile.entries {
+            if let ProfileEntry::Mod { id, enabled } = entry {
+                if id == "isl" {
+                    *enabled = false;
+                }
+            }
+        }
         let error = save_tool_paths(&core, &tool)
             .err()
             .expect("disabled mod in a custom library must not save a physical path");
@@ -5773,5 +6731,976 @@ exit 0
                 "a background S2MM process must leave the terminal foreground group unchanged"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::*;
+    use crate::profiles::{ProfileData, ProfileEntry};
+
+    fn entry(id: &str) -> ModEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": id,
+            "installedAt": 0,
+            "updatedAt": 0,
+            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
+        }))
+        .unwrap()
+    }
+
+    fn mod_entry(id: &str, enabled: bool) -> ProfileEntry {
+        ProfileEntry::Mod {
+            id: id.into(),
+            enabled,
+        }
+    }
+
+    fn sep_entry(id: &str) -> ProfileEntry {
+        ProfileEntry::Separator { id: id.into() }
+    }
+
+    fn fixture(label: &str) -> (PathBuf, Core) {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-separators-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let game = root.join("game");
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks")).unwrap();
+        let mods = data.join("mods");
+        for id in ["Mod A", "Mod B", "Mod C", "Mod D", "Mod E"] {
+            let dir = mods.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("content.txt"), b"x").unwrap();
+        }
+        let mut core = Core {
+            paths: Arc::new(Paths::new(data.clone())),
+            db: Db::default(),
+            profile: ProfileData::default(),
+            cache: PakCache::default(),
+            nexus_user: None,
+            recovery_warnings: Vec::new(),
+        };
+        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
+        core.db.settings.platform = Platform::Steam;
+        for id in ["Mod A", "Mod B", "Mod C", "Mod D", "Mod E"] {
+            core.db.mods.push(entry(id));
+        }
+        let profiles = crate::profiles::profiles_root(&data);
+        crate::profiles::create_profile(&profiles, "Default", Vec::new(), None).unwrap();
+        crate::profiles::save_profile(
+            &profiles,
+            "Default",
+            &ProfileData {
+                entries: vec![
+                    mod_entry("Mod A", true),
+                    mod_entry("Mod B", true),
+                    mod_entry("Mod C", false),
+                    mod_entry("Mod D", true),
+                    mod_entry("Mod E", true),
+                ],
+                collapsed: Default::default(),
+            },
+        )
+        .unwrap();
+        core.db.active_profile = "Default".into();
+        core.load_active_profile().unwrap();
+        (root, core)
+    }
+
+    fn add_separator_folder(root: &Path, id: &str, color: Option<u32>) {
+        let mods = root.join("data/mods");
+        crate::library::create_separator_folder(&mods, id, color, None).unwrap();
+    }
+
+    fn save_active(
+        core: &mut Core,
+        root: &Path,
+        entries: Vec<ProfileEntry>,
+        collapsed: BTreeSet<String>,
+    ) {
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        crate::profiles::save_profile(
+            &profiles,
+            "Default",
+            &ProfileData {
+                entries,
+                collapsed,
+            },
+        )
+        .unwrap();
+        core.load_active_profile().unwrap();
+    }
+
+    fn read_profile(core: &Core, root: &Path, name: &str) -> ProfileData {
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        let known = core.known_folders();
+        crate::profiles::load_profile(&profiles, name, &known).unwrap()
+    }
+
+    #[test]
+    fn create_separator_places_entry_and_normalizes_other_profiles() {
+        let (root, mut core) = fixture("create");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        crate::profiles::create_profile(&profiles, "Other", Vec::new(), None).unwrap();
+        crate::profiles::save_profile(
+            &profiles,
+            "Other",
+            &ProfileData {
+                entries: vec![
+                    mod_entry("Mod A", true),
+                    mod_entry("Mod B", false),
+                    mod_entry("Mod C", true),
+                    mod_entry("Mod D", true),
+                    mod_entry("Mod E", false),
+                ],
+                collapsed: Default::default(),
+            },
+        )
+        .unwrap();
+        core.db.settings.last_separator_color = Some("#112233".into());
+
+        create_separator_impl(&mut core, "Group", Some("Mod B")).unwrap();
+        let meta_path = root.join("data/mods/Group_separator/meta.ini");
+        assert!(meta_path.is_file());
+        let meta = std::fs::read_to_string(&meta_path).unwrap();
+        assert!(meta.contains("[General]"), "{meta}");
+        let color_line = meta.lines().find(|l| l.starts_with("color=")).unwrap();
+        assert!(color_line.starts_with("color=@Variant("), "{meta}");
+        assert!(!color_line.starts_with("color=@@"), "{meta}");
+        assert_eq!(
+            crate::library::separator_color(&root.join("data/mods"), "Group_separator"),
+            Some(0xFF112233)
+        );
+
+        let expected_active = vec![
+            mod_entry("Mod A", true),
+            sep_entry("Group_separator"),
+            mod_entry("Mod B", true),
+            mod_entry("Mod C", false),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected_active);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected_active);
+        assert_eq!(
+            read_profile(&core, &root, "Other").entries,
+            vec![
+                mod_entry("Mod A", true),
+                mod_entry("Mod B", false),
+                mod_entry("Mod C", true),
+                mod_entry("Mod D", true),
+                mod_entry("Mod E", false),
+                sep_entry("Group_separator"),
+            ]
+        );
+
+        // Above id missing appends at the S2MM list end; other profiles get
+        // the normalized separator appended too.
+        create_separator_impl(&mut core, "Tail", Some("Missing")).unwrap();
+        assert_eq!(core.profile.entries.last(), Some(&sep_entry("Tail_separator")));
+        assert_eq!(
+            read_profile(&core, &root, "Other").entries.last(),
+            Some(&sep_entry("Tail_separator"))
+        );
+
+        assert!(create_separator_impl(&mut core, "   ", None).is_err());
+        assert!(create_separator_impl(&mut core, "group", None).is_err());
+        assert!(create_separator_impl(&mut core, ".s2mm-hidden", None).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_and_remove_separator_update_all_profiles_modlists_and_collapsed_lists() {
+        let (root, mut core) = fixture("rename");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", Some(0xFF123456));
+        std::fs::write(
+            root.join("data/mods/Group_separator/meta.ini"),
+            "[General]\r\nkeep=1\r\n",
+        )
+        .unwrap();
+        crate::library::write_separator_color(
+            &root.join("data/mods/Group_separator/meta.ini"),
+            Some(0xFF123456),
+            None,
+        )
+        .unwrap();
+        crate::profiles::create_profile(&profiles, "Other", Vec::new(), None).unwrap();
+        std::fs::write(
+            profiles.join("Default/settings.ini"),
+            "[Other]\r\nx=1\r\n[UserInterface]\r\ncollapsed_separators=Group\r\nkeep=yes\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("Other/settings.ini"),
+            "[UserInterface]\r\ncollapsed_separators=Group, Solo\r\nkeep=other\r\n",
+        )
+        .unwrap();
+        let default_entries = vec![
+            mod_entry("Mod D", true),
+            mod_entry("Mod A", true),
+            sep_entry("Group_separator"),
+            mod_entry("Mod B", false),
+            mod_entry("Mod C", true),
+            mod_entry("Mod E", true),
+        ];
+        let other_entries = vec![
+            mod_entry("Mod E", true),
+            sep_entry("Group_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod A", false),
+            mod_entry("Mod B", true),
+            mod_entry("Mod C", true),
+        ];
+        crate::profiles::save_profile(
+            &profiles,
+            "Default",
+            &ProfileData {
+                entries: default_entries.clone(),
+                collapsed: BTreeSet::from(["Group".to_string()]),
+            },
+        )
+        .unwrap();
+        crate::profiles::save_profile(
+            &profiles,
+            "Other",
+            &ProfileData {
+                entries: other_entries.clone(),
+                collapsed: BTreeSet::from(["Group".to_string(), "Solo".to_string()]),
+            },
+        )
+        .unwrap();
+        core.load_active_profile().unwrap();
+
+        rename_separator_impl(&mut core, "Group_separator", "Renamed Group").unwrap();
+        assert!(!root.join("data/mods/Group_separator").exists());
+        assert!(root
+            .join("data/mods/Renamed Group_separator/meta.ini")
+            .is_file());
+        assert_eq!(
+            crate::library::separator_color(&root.join("data/mods"), "Renamed Group_separator"),
+            Some(0xFF123456)
+        );
+        let meta = std::fs::read_to_string(
+            root.join("data/mods/Renamed Group_separator/meta.ini"),
+        )
+        .unwrap();
+        assert!(meta.contains("keep=1"), "{meta}");
+        assert_eq!(
+            read_profile(&core, &root, "Default").entries,
+            vec![
+                mod_entry("Mod D", true),
+                mod_entry("Mod A", true),
+                sep_entry("Renamed Group_separator"),
+                mod_entry("Mod B", false),
+                mod_entry("Mod C", true),
+                mod_entry("Mod E", true),
+            ]
+        );
+        assert_eq!(
+            read_profile(&core, &root, "Other").entries,
+            vec![
+                mod_entry("Mod E", true),
+                sep_entry("Renamed Group_separator"),
+                mod_entry("Mod D", true),
+                mod_entry("Mod A", false),
+                mod_entry("Mod B", true),
+                mod_entry("Mod C", true),
+            ]
+        );
+        let default_settings =
+            std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
+        assert!(default_settings.contains("keep=yes"), "{default_settings}");
+        assert!(default_settings.contains("[Other]\r\nx=1"), "{default_settings}");
+        assert_eq!(
+            mo2::ini_get_list(&default_settings, "UserInterface", "collapsed_separators"),
+            vec!["Renamed Group".to_string()]
+        );
+        let other_settings =
+            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
+        assert!(other_settings.contains("keep=other"), "{other_settings}");
+        assert_eq!(
+            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            vec!["Renamed Group".to_string(), "Solo".to_string()]
+        );
+
+        // Case-only rename works and updates collapsed display names in every profile.
+        rename_separator_impl(&mut core, "Renamed Group_separator", "renamed group").unwrap();
+        assert!(root.join("data/mods/renamed group_separator").is_dir());
+        assert!(!root.join("data/mods/Renamed Group_separator").exists());
+        assert_eq!(
+            read_profile(&core, &root, "Other").entries[1],
+            sep_entry("renamed group_separator")
+        );
+        let other_settings =
+            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
+        assert_eq!(
+            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            vec!["Solo".to_string(), "renamed group".to_string()]
+        );
+
+        // Duplicate separator names are case-insensitively rejected.
+        add_separator_folder(&root, "Other_separator", None);
+        assert!(rename_separator_impl(&mut core, "renamed group_separator", "other").is_err());
+        assert!(root.join("data/mods/renamed group_separator").is_dir());
+        assert!(rename_separator_impl(&mut core, "Mod A", "Nope").is_err());
+        assert!(rename_separator_impl(&mut core, "Missing_separator", "Nope").is_err());
+        std::fs::remove_dir_all(root.join("data/mods/Other_separator")).unwrap();
+
+        remove_separator_impl(&mut core, "renamed group_separator").unwrap();
+        assert!(!root.join("data/mods/renamed group_separator").exists());
+        assert_eq!(
+            read_profile(&core, &root, "Default").entries,
+            vec![
+                mod_entry("Mod D", true),
+                mod_entry("Mod A", true),
+                mod_entry("Mod B", false),
+                mod_entry("Mod C", true),
+                mod_entry("Mod E", true),
+            ]
+        );
+        assert_eq!(
+            read_profile(&core, &root, "Other").entries,
+            vec![
+                mod_entry("Mod E", true),
+                mod_entry("Mod D", true),
+                mod_entry("Mod A", false),
+                mod_entry("Mod B", true),
+                mod_entry("Mod C", true),
+            ]
+        );
+        let default_settings =
+            std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
+        assert!(default_settings.contains("keep=yes"), "{default_settings}");
+        assert!(
+            !mo2::ini_get_list(&default_settings, "UserInterface", "collapsed_separators")
+                .contains(&"renamed group".to_string()),
+            "{default_settings}"
+        );
+        let other_settings =
+            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
+        assert_eq!(
+            mo2::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
+            vec!["Solo".to_string()]
+        );
+        assert!(other_settings.contains("keep=other"), "{other_settings}");
+        assert!(remove_separator_impl(&mut core, "Mod A").is_err());
+        assert!(remove_separator_impl(&mut core, "Missing_separator").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn set_separator_color_roundtrips_hex_preserves_meta_and_tracks_last_color() {
+        let (root, mut core) = fixture("color");
+        let meta_path = root.join("data/mods/Group_separator/meta.ini");
+        std::fs::create_dir_all(meta_path.parent().unwrap()).unwrap();
+        std::fs::write(&meta_path, "[General]\r\nkeep=1\r\n[Other]\r\nx=1\r\n").unwrap();
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", true),
+            ],
+            Default::default(),
+        );
+
+        set_separator_color_impl(&mut core, "Group_separator", Some("#112233")).unwrap();
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        assert!(text.contains("keep=1"), "{text}");
+        assert!(text.contains("[Other]\r\nx=1"), "{text}");
+        let color_line = text.lines().find(|l| l.starts_with("color=")).unwrap();
+        assert!(color_line.starts_with("color=@Variant("), "{color_line}");
+        assert!(!color_line.starts_with("color=@@"), "{color_line}");
+        assert_eq!(
+            crate::library::read_meta(&meta_path).color,
+            Some(0xFF112233)
+        );
+        assert_eq!(
+            core.db.settings.last_separator_color.as_deref(),
+            Some("#112233")
+        );
+        let state = core.state_view();
+        let separator = state
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                ListEntry::Separator { color, .. } => Some(color.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(separator.as_deref(), Some("#112233"));
+
+        set_separator_color_impl(&mut core, "Group_separator", Some("#11223380")).unwrap();
+        assert_eq!(
+            crate::library::read_meta(&meta_path).color,
+            Some(0x80112233)
+        );
+        assert_eq!(
+            core.db.settings.last_separator_color.as_deref(),
+            Some("#11223380")
+        );
+
+        let before_invalid = std::fs::read(&meta_path).unwrap();
+        assert!(set_separator_color_impl(&mut core, "Group_separator", Some("red")).is_err());
+        assert_eq!(std::fs::read(&meta_path).unwrap(), before_invalid);
+        assert_eq!(
+            core.db.settings.last_separator_color.as_deref(),
+            Some("#11223380")
+        );
+        assert!(set_separator_color_impl(&mut core, "Missing_separator", Some("#112233")).is_err());
+
+        set_separator_color_impl(&mut core, "Group_separator", None).unwrap();
+        let reset = std::fs::read_to_string(&meta_path).unwrap();
+        assert!(!reset.contains("color="), "{reset}");
+        assert!(reset.contains("keep=1"), "{reset}");
+        assert_eq!(core.db.settings.last_separator_color, None);
+        let state = core.state_view();
+        let separator = state
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                ListEntry::Separator { color, .. } => Some(color.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(separator, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn set_collapsed_writes_settings_ini_only_and_ignores_non_separator_ids() {
+        let (root, mut core) = fixture("collapsed");
+        let profiles = crate::profiles::profiles_root(&root.join("data"));
+        add_separator_folder(&root, "Group_separator", None);
+        add_separator_folder(&root, "Second_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", true),
+                sep_entry("Second_separator"),
+                mod_entry("Mod C", false),
+            ],
+            Default::default(),
+        );
+        std::fs::write(
+            profiles.join("Default/settings.ini"),
+            "[Other]\r\nx=1\r\n[UserInterface]\r\nkeep=yes\r\n",
+        )
+        .unwrap();
+        let modlist_before = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
+
+        set_collapsed_impl(
+            &mut core,
+            &[
+                "Group_separator".into(),
+                "Second_separator".into(),
+                "Mod A".into(),
+                "Unknown_separator".into(),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(core.profile.collapsed, BTreeSet::from(["Group".to_string(), "Second".to_string()]));
+        assert_eq!(
+            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
+            modlist_before,
+            "set_collapsed must not rewrite modlist.txt"
+        );
+        let settings = std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
+        assert!(settings.contains("[Other]\r\nx=1"), "{settings}");
+        assert!(settings.contains("keep=yes"), "{settings}");
+        assert_eq!(
+            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            vec!["Group".to_string(), "Second".to_string()]
+        );
+        let state = core.state_view();
+        let collapsed: Vec<bool> = state
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Separator { collapsed, .. } => Some(*collapsed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(collapsed, vec![true, true]);
+
+        set_collapsed_impl(&mut core, &["Group_separator".into()], false).unwrap();
+        assert_eq!(core.profile.collapsed, BTreeSet::from(["Second".to_string()]));
+        assert_eq!(
+            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
+            modlist_before
+        );
+        let settings = std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
+        assert_eq!(
+            mo2::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
+            vec!["Second".to_string()]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn send_mods_to_separator_appends_to_group_end_preserving_relative_order() {
+        let (root, mut core) = fixture("send");
+        add_separator_folder(&root, "Group One_separator", None);
+        add_separator_folder(&root, "Group Two_separator", None);
+        let entries = vec![
+            mod_entry("Mod A", true),
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", false),
+            mod_entry("Mod C", true),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        save_active(&mut core, &root, entries, Default::default());
+
+        send_mods_to_separator_impl(
+            &mut core,
+            &["Mod C".into(), "Mod A".into()],
+            "Group One_separator",
+        )
+        .unwrap();
+        let expected = vec![
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", false),
+            mod_entry("Mod A", true),
+            mod_entry("Mod C", true),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+
+        send_mods_to_separator_impl(
+            &mut core,
+            &[
+                "Mod E".into(),
+                "Mod A".into(),
+                "Group One_separator".into(),
+                "Unknown".into(),
+            ],
+            "Group Two_separator",
+        )
+        .unwrap();
+        let expected = vec![
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", false),
+            mod_entry("Mod C", true),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod A", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+
+        assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Mod A").is_err());
+        assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Missing_separator").is_err());
+        assert_eq!(core.profile.entries, expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reorder_entries_reorders_mods_and_separators_and_appends_missing() {
+        let (root, mut core) = fixture("reorder");
+        add_separator_folder(&root, "Group One_separator", None);
+        add_separator_folder(&root, "Group Two_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group One_separator"),
+                mod_entry("Mod B", false),
+                sep_entry("Group Two_separator"),
+                mod_entry("Mod C", true),
+                mod_entry("Mod D", true),
+                mod_entry("Mod E", true),
+            ],
+            Default::default(),
+        );
+
+        reorder_entries_impl(
+            &mut core,
+            &[
+                "Mod C".into(),
+                "Unknown".into(),
+                "Group Two_separator".into(),
+                "Mod A".into(),
+                "Mod A".into(),
+            ],
+        )
+        .unwrap();
+        let expected = vec![
+            mod_entry("Mod C", true),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod A", true),
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", false),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+        let modlist = std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt")).unwrap();
+        assert!(modlist.ends_with("+Mod C\r\n"), "{modlist}");
+        assert!(modlist.contains("-Mod B\r\n"), "{modlist}");
+        assert!(modlist.contains("+Group Two_separator\r\n"), "{modlist}");
+
+        let state = core.state_view();
+        let priorities: Vec<(String, usize, bool)> = state
+            .mods
+            .iter()
+            .map(|view| (view.entry.id.clone(), view.priority, view.enabled))
+            .collect();
+        assert_eq!(
+            priorities,
+            vec![
+                ("Mod C".to_string(), 1, true),
+                ("Mod A".to_string(), 2, true),
+                ("Mod B".to_string(), 3, false),
+                ("Mod D".to_string(), 4, true),
+                ("Mod E".to_string(), 5, true),
+            ]
+        );
+        assert_eq!(state.entries, vec![
+            ListEntry::Mod { id: "Mod C".into() },
+            ListEntry::Separator {
+                id: "Group Two_separator".into(),
+                name: "Group Two".into(),
+                color: None,
+                collapsed: false,
+            },
+            ListEntry::Mod { id: "Mod A".into() },
+            ListEntry::Separator {
+                id: "Group One_separator".into(),
+                name: "Group One".into(),
+                color: None,
+                collapsed: false,
+            },
+            ListEntry::Mod { id: "Mod B".into() },
+            ListEntry::Mod { id: "Mod D".into() },
+            ListEntry::Mod { id: "Mod E".into() },
+        ]);
+
+        reorder_entries_impl(&mut core, &["Only Unknown".into()]).unwrap();
+        assert_eq!(core.profile.entries, expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rescan_state_adopts_folders_separators_and_normalizes_profiles() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-separators-rescan-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let game = root.join("game");
+        std::fs::create_dir_all(game.join("Stalker2/Content/Paks")).unwrap();
+        let mods = data.join("mods");
+        let adopted = mods.join("Adopted Mod");
+        std::fs::create_dir_all(&adopted).unwrap();
+        std::fs::write(adopted.join("Adopted_P.pak"), b"pak").unwrap();
+        std::fs::write(
+            adopted.join("meta.ini"),
+            "[General]\r\nmodid=55\r\nversion=2.0\r\nauthor=Jane\r\nnotes=Note\r\ninstallationFile=A.zip\r\n",
+        )
+        .unwrap();
+        crate::library::create_separator_folder(&mods, "Fresh_separator", Some(0xFF00AA00), None)
+            .unwrap();
+        let mut core = Core {
+            paths: Arc::new(Paths::new(data.clone())),
+            db: Db::default(),
+            profile: ProfileData::default(),
+            cache: PakCache::default(),
+            nexus_user: None,
+            recovery_warnings: Vec::new(),
+        };
+        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
+        core.db.settings.platform = Platform::Steam;
+        let profiles = crate::profiles::profiles_root(&data);
+        for name in ["Default", "Other"] {
+            crate::profiles::create_profile(&profiles, name, Vec::new(), None).unwrap();
+        }
+        std::fs::write(
+            profiles.join("Default/modlist.txt"),
+            format!("{}\n+Unknown\n-Also Gone\n", mo2::MODLIST_HEADER),
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("Other/modlist.txt"),
+            format!("{}\n", mo2::MODLIST_HEADER),
+        )
+        .unwrap();
+        core.db.active_profile = "Default".into();
+        core.load_active_profile().unwrap();
+
+        rescan_state_impl(&mut core).unwrap();
+        assert_eq!(core.db.mods.len(), 1);
+        let adopted_entry = &core.db.mods[0];
+        assert_eq!(adopted_entry.id, "Adopted Mod");
+        assert_eq!(adopted_entry.name, "Adopted Mod");
+        assert_eq!(adopted_entry.version.as_deref(), Some("2.0"));
+        assert_eq!(adopted_entry.author.as_deref(), Some("Jane"));
+        assert_eq!(adopted_entry.notes, "Note");
+        assert_eq!(adopted_entry.archive_name.as_deref(), Some("A.zip"));
+        assert_eq!(adopted_entry.nexus.as_ref().map(|n| n.mod_id), Some(55));
+
+        let expected = vec![mod_entry("Adopted Mod", false), sep_entry("Fresh_separator")];
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+        assert_eq!(read_profile(&core, &root, "Other").entries, expected);
+        let state = core.state_view();
+        assert_eq!(state.entries, vec![
+            ListEntry::Mod { id: "Adopted Mod".into() },
+            ListEntry::Separator {
+                id: "Fresh_separator".into(),
+                name: "Fresh".into(),
+                color: Some("#00aa00".into()),
+                collapsed: false,
+            },
+        ]);
+        assert_eq!(state.mods.len(), 1);
+        assert_eq!(state.mods[0].priority, 1);
+        assert!(!state.mods[0].enabled);
+
+        // A second rescan merges updated meta and keeps normalized profiles unchanged.
+        let modlist_before = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
+        std::fs::write(
+            adopted.join("meta.ini"),
+            "[General]\r\nmodid=55\r\nversion=3.0\r\nauthor=Jane\r\nnotes=Merged\r\ninstallationFile=A.zip\r\n",
+        )
+        .unwrap();
+        rescan_state_impl(&mut core).unwrap();
+        assert_eq!(core.db.mods[0].version.as_deref(), Some("3.0"));
+        assert_eq!(core.db.mods[0].notes, "Merged");
+        assert_eq!(
+            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
+            modlist_before
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn state_view_exposes_ordered_entries_with_color_and_collapsed() {
+        let (root, mut core) = fixture("state-view");
+        add_separator_folder(&root, "Group_separator", Some(0xFF112233));
+        add_separator_folder(&root, "Plain_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", false),
+                sep_entry("Plain_separator"),
+                mod_entry("Mod C", true),
+            ],
+            BTreeSet::from(["Group".to_string()]),
+        );
+        let state = core.state_view();
+        let entries = serde_json::to_value(&state.entries).unwrap();
+        assert_eq!(
+            entries,
+            serde_json::json!([
+                { "kind": "mod", "id": "Mod A" },
+                { "kind": "separator", "id": "Group_separator", "name": "Group", "color": "#112233", "collapsed": true },
+                { "kind": "mod", "id": "Mod B" },
+                { "kind": "separator", "id": "Plain_separator", "name": "Plain", "color": null, "collapsed": false },
+                { "kind": "mod", "id": "Mod C" },
+                { "kind": "mod", "id": "Mod D" },
+                { "kind": "mod", "id": "Mod E" }
+            ])
+        );
+        let mods: Vec<(String, usize, bool)> = state
+            .mods
+            .iter()
+            .map(|view| (view.entry.id.clone(), view.priority, view.enabled))
+            .collect();
+        assert_eq!(
+            mods,
+            vec![
+                ("Mod A".to_string(), 1, true),
+                ("Mod B".to_string(), 2, false),
+                ("Mod C".to_string(), 3, true),
+                ("Mod D".to_string(), 4, false),
+                ("Mod E".to_string(), 5, false),
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separator_path_operations_reject_active_runs_with_localized_error() {
+        let (root, mut core) = fixture("guard");
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![mod_entry("Mod A", true), sep_entry("Group_separator")],
+            Default::default(),
+        );
+        let staging = crate::staging::state::Staging::new(
+            &core.paths.data,
+            &core.paths.overwrite,
+        );
+        staging.begin_vfs(&root.join("game")).unwrap();
+        for error in [
+            rename_separator_impl(&mut core, "Group_separator", "New Group").unwrap_err(),
+            remove_separator_impl(&mut core, "Group_separator").unwrap_err(),
+            rescan_state_impl(&mut core).unwrap_err(),
+        ] {
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("Stop the running game or tool"),
+                "{message}"
+            );
+        }
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        let _ = std::fs::remove_file(&staging.paths.run);
+        let _ = std::fs::remove_file(&staging.paths.lock);
+
+        let error = ensure_no_active_run_with(&core, || true).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Stop the running game or tool"),
+            "{error:#}"
+        );
+        ensure_no_active_run_with(&core, || false).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separator_commands_reject_absolute_traversal_and_non_separator_ids() {
+        let (root, mut core) = fixture("path-validation");
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", true),
+            ],
+            Default::default(),
+        );
+
+        let outside = root.join("outside_separator");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_meta = outside.join("meta.ini");
+        std::fs::write(&outside_meta, "[General]\r\nkeep=outside\r\n").unwrap();
+        let absolute = outside.to_string_lossy().into_owned();
+
+        let traversal_dir = root.join("data/outside_separator");
+        std::fs::create_dir_all(&traversal_dir).unwrap();
+        let traversal_meta = traversal_dir.join("meta.ini");
+        std::fs::write(&traversal_meta, "[General]\r\nkeep=traversal\r\n").unwrap();
+        let traversal = "../outside_separator".to_string();
+
+        let symlink_id = "Link_separator";
+        std::os::unix::fs::symlink(&outside, root.join("data/mods").join(symlink_id)).unwrap();
+
+        for id in [absolute.as_str(), traversal.as_str(), symlink_id, "Mod A", "Group"] {
+            assert!(
+                set_separator_color_impl(&mut core, id, Some("#112233")).is_err(),
+                "set_separator_color accepted invalid id {id}"
+            );
+            assert!(
+                rename_separator_impl(&mut core, id, "Renamed").is_err(),
+                "rename_separator accepted invalid id {id}"
+            );
+            assert!(
+                remove_separator_impl(&mut core, id).is_err(),
+                "remove_separator accepted invalid id {id}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&outside_meta).unwrap(),
+            "[General]\r\nkeep=outside\r\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&traversal_meta).unwrap(),
+            "[General]\r\nkeep=traversal\r\n"
+        );
+        assert!(outside.is_dir());
+        assert!(traversal_dir.is_dir());
+        assert!(root.join("data/mods/Mod A").is_dir());
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        assert!(!root.join("data/mods/Renamed_separator").exists());
+        assert_eq!(core.db.settings.last_separator_color, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_mod_rollback_restores_recovery_snapshot_after_primary_write_failure() {
+        let (root, mut core) = fixture("update-rollback");
+        let data = root.join("data");
+        let library = data.join("mods");
+        let original_meta_path = library.join("Mod A/meta.ini");
+        let original_meta = "[General]\r\nversion=1.0\r\nnotes=old\r\n";
+        std::fs::write(&original_meta_path, original_meta).unwrap();
+        {
+            let mod_a = core.db.mods.iter_mut().find(|m| m.id == "Mod A").unwrap();
+            mod_a.version = Some("1.0".into());
+            mod_a.notes = "old".into();
+            mod_a.summary = Some("original summary".into());
+            mod_a.installed_at = 1234;
+            mod_a.updated_at = 1234;
+        }
+        core.save().unwrap();
+
+        std::fs::remove_file(data.join("state.json")).unwrap();
+        std::fs::create_dir(data.join("state.json")).unwrap();
+
+        let patch = ModPatch {
+            name: Some("Renamed Mod".into()),
+            version: Some("9.9".into()),
+            notes: Some("new".into()),
+            category: Some("New Category".into()),
+            nexus_mod_id: None,
+            excluded_files: None,
+            dll_targets: None,
+            forced_files: None,
+            forced_dirs: None,
+        };
+        assert!(update_mod_impl(&mut core, "Mod A", patch).is_err());
+
+        assert!(library.join("Mod A/content.txt").is_file());
+        assert!(!library.join("Renamed Mod").exists());
+        assert_eq!(
+            std::fs::read_to_string(&original_meta_path).unwrap(),
+            original_meta
+        );
+
+        std::fs::remove_dir(data.join("state.json")).unwrap();
+        let (restored, _) = crate::persistence::load(&data, &library).unwrap();
+        let mod_a = restored
+            .find_mod("Mod A")
+            .expect("original mod ID must survive rollback");
+        assert_eq!(mod_a.name, "Mod A");
+        assert_eq!(mod_a.version.as_deref(), Some("1.0"));
+        assert_eq!(mod_a.notes, "old");
+        assert_eq!(mod_a.summary.as_deref(), Some("original summary"));
+        assert_eq!(mod_a.installed_at, 1234);
+        assert_eq!(mod_a.updated_at, 1234);
+        assert!(restored.find_mod("Renamed Mod").is_none());
+        assert_eq!(std::fs::read(library.join("Mod A/content.txt")).unwrap(), b"x");
+        assert_eq!(
+            std::fs::read_to_string(&original_meta_path).unwrap(),
+            original_meta
+        );
+        let modlist = std::fs::read_to_string(data.join("profiles/Default/modlist.txt")).unwrap();
+        assert!(modlist.contains("+Mod A\r\n"), "{modlist}");
+        assert!(!modlist.contains("Renamed Mod"), "{modlist}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

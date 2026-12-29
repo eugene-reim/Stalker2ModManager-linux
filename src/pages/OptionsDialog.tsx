@@ -71,7 +71,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
     if (!o?.image) return null;
     const library = state.libraryDir.replace(/\\/g, "/").replace(/\/+$/, "");
     const rel = [mod.layout.root, o.image].filter(Boolean).join("/").replace(/\\/g, "/");
-    return convertFileSrc(`${library}/${mod.id}/files/${rel}`);
+    return convertFileSrc(`${library}/${mod.id}/${rel}`);
   };
   const hasImages = mod.layout.groups.some((g) => g.options.some((o) => o.image));
   const preview =

@@ -46,7 +46,16 @@ export const api = {
   removeMod: (id: string) => invoke<AppState>("remove_mod", { id }),
   removeMods: (ids: string[]) => invoke<AppState>("remove_mods", { ids }),
   setEnabled: (ids: string[], enabled: boolean) => invoke<AppState>("set_enabled", { ids, enabled }),
-  reorderMods: (ids: string[]) => invoke<AppState>("reorder_mods", { ids }),
+  reorderEntries: (ids: string[]) => invoke<AppState>("reorder_entries", { ids }),
+  createSeparator: (name: string, aboveId: string | null = null) =>
+    invoke<AppState>("create_separator", { name, aboveId }),
+  renameSeparator: (id: string, name: string) => invoke<AppState>("rename_separator", { id, name }),
+  removeSeparator: (id: string) => invoke<AppState>("remove_separator", { id }),
+  setSeparatorColor: (id: string, color: string | null) => invoke<AppState>("set_separator_color", { id, color }),
+  setCollapsed: (ids: string[], collapsed: boolean) => invoke<AppState>("set_collapsed", { ids, collapsed }),
+  sendModsToSeparator: (ids: string[], separatorId: string) =>
+    invoke<AppState>("send_mods_to_separator", { ids, separatorId }),
+  rescanState: () => invoke<AppState>("rescan_state"),
   setSelection: (id: string, selection: Record<string, string[]>) => invoke<AppState>("set_selection", { id, selection }),
   updateMod: (
     id: string,

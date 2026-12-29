@@ -574,8 +574,8 @@ fn built_layer_writes_modify_winning_source_in_place() {
     let dir = temp("built-layer");
     let root = dir.join("root");
     let upper = dir.join("upper");
-    let low_src = dir.join("mods/low/files/Stalker2/Content/Paks/a.pak");
-    let high_src = dir.join("mods/high/files/Stalker2/Content/Paks/a.pak");
+    let low_src = dir.join("mods/low/Stalker2/Content/Paks/a.pak");
+    let high_src = dir.join("mods/high/Stalker2/Content/Paks/a.pak");
     write(&low_src, "low");
     write(&high_src, "high");
     let layers = build_layers(

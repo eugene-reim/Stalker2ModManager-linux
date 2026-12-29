@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { Button, Empty, IconButton, PageHeader, Panel, SectionTitle, TextButton } from "../components/ui";
 import type { ConflictPair, ConflictReport } from "../types";
 import { t, tp } from "../i18n";
+import { conflictSwapOrder } from "./conflict-swap.mjs";
 
 export function ConflictsPage() {
   const { state, run, setState, setPage, setSelectedMod } = useStore();
@@ -21,10 +22,10 @@ export function ConflictsPage() {
   const prio = (id: string) => state.mods.find((m) => m.id === id)?.priority ?? 0;
 
   const swap = async (p: ConflictPair) => {
-    // Move the loser directly below the winner so it wins instead.
-    const ids = state.mods.map((m) => m.id).filter((id) => id !== p.loser);
-    ids.splice(ids.indexOf(p.winner) + 1, 0, p.loser);
-    const s = await run(() => api.reorderMods(ids));
+    // Move the loser directly after the winner in the full entry order so it
+    // wins instead while separators stay in place.
+    const ids = conflictSwapOrder(state.entries, p.winner, p.loser);
+    const s = await run(() => api.reorderEntries(ids));
     if (s) setState(s);
   };
 
