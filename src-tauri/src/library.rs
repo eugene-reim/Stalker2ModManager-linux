@@ -497,6 +497,16 @@ fn scan_impl(
             .cmp(&b.id.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
+    let present: BTreeSet<String> = result.mods.iter().map(|entry| entry.id.clone()).collect();
+    for entry in &mut result.mods {
+        if entry
+            .generated_from
+            .as_ref()
+            .is_some_and(|source| !present.contains(source))
+        {
+            entry.generated_from = None;
+        }
+    }
     Ok(result)
 }
 
@@ -727,6 +737,28 @@ mod tests {
             !dir.join("files").exists(),
             "mod content root must not gain a files/ wrapper"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_clears_dangling_generated_from_links() {
+        let root = temp("generated-link");
+        let mods = root.join("mods");
+        let patch_dir = mods.join("Patch");
+        std::fs::create_dir_all(&patch_dir).unwrap();
+        std::fs::write(patch_dir.join("Patch_P.pak"), b"patch").unwrap();
+        let mut patch = entry("Patch");
+        patch.generated_from = Some("Missing Base".into());
+        let first = scan(&mods, &[entry("Missing Base"), patch.clone()]).unwrap();
+        assert_eq!(first.mods.len(), 1);
+        assert_eq!(first.mods[0].id, "Patch");
+        assert_eq!(first.mods[0].generated_from, None);
+        // A link to a mod that is still present is kept.
+        std::fs::create_dir_all(mods.join("Missing Base")).unwrap();
+        std::fs::write(mods.join("Missing Base/Base_P.pak"), b"base").unwrap();
+        let valid = scan(&mods, &[entry("Missing Base"), patch]).unwrap();
+        let patch_entry = valid.mods.iter().find(|m| m.id == "Patch").unwrap();
+        assert_eq!(patch_entry.generated_from.as_deref(), Some("Missing Base"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

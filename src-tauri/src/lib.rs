@@ -77,6 +77,7 @@ pub struct Core {
     cache: PakCache,
     nexus_user: Option<NexusUser>,
     recovery_warnings: Vec<String>,
+    downloads: Arc<Mutex<Vec<Download>>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1622,25 +1623,30 @@ fn ensure_no_active_run(c: &Core) -> Result<()> {
 
 fn rewrite_downloads_replace(c: &Core, old_id: &str, new_id: &str) -> Result<()> {
     let path = c.paths.data.join("downloads.json");
-    if !path.is_file() {
-        return Ok(());
-    }
-    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    let Some(list) = value.as_array_mut() else {
-        return Ok(());
-    };
-    let mut changed = false;
-    for item in list {
-        let Some(object) = item.as_object_mut() else {
-            continue;
-        };
-        if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
-            object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
-            changed = true;
+    if path.is_file() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        if let Some(list) = value.as_array_mut() {
+            let mut changed = false;
+            for item in list {
+                let Some(object) = item.as_object_mut() else {
+                    continue;
+                };
+                if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
+                    object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
+                    changed = true;
+                }
+            }
+            if changed {
+                write_json(&path, &value)?;
+            }
         }
     }
-    if changed {
-        write_json(&path, &value)?;
+    let mut downloads = c.downloads.lock().unwrap_or_else(|p| p.into_inner());
+    for download in downloads.iter_mut() {
+        if download.replace.as_deref() == Some(old_id) {
+            download.replace = Some(new_id.to_string());
+        }
     }
     Ok(())
 }
@@ -2614,18 +2620,7 @@ fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView
 
 #[tauri::command]
 async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
-    let downloads = core.inner().downloads.clone();
-    let original_id = id.clone();
-    let (state, target_id) = with_core(&core, move |c| update_mod_impl(c, &id, patch)).await?;
-    if target_id != original_id {
-        let mut list = downloads.lock().unwrap_or_else(|p| p.into_inner());
-        for download in list.iter_mut() {
-            if download.replace.as_deref() == Some(original_id.as_str()) {
-                download.replace = Some(target_id.clone());
-            }
-        }
-    }
-    Ok(state)
+    with_core(&core, move |c| Ok(update_mod_impl(c, &id, patch)?.0)).await
 }
 
 fn target_basename(path: &str) -> String {
@@ -4118,6 +4113,7 @@ fn load_headless_core(read_only: bool) -> Result<Core> {
         cache: PakCache::default(),
         nexus_user: None,
         recovery_warnings: warnings,
+        downloads: Default::default(),
     };
     if !read_only {
         core.load_active_profile()?;
@@ -5188,6 +5184,7 @@ pub fn run() {
                 }
             }
             let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
+            let downloads = Arc::new(Mutex::new(downloads));
             let mut core = Core {
                 paths: paths.clone(),
                 db,
@@ -5195,6 +5192,7 @@ pub fn run() {
                 cache: PakCache::default(),
                 nexus_user: None,
                 recovery_warnings,
+                downloads: downloads.clone(),
             };
             core.load_active_profile()?;
             let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
@@ -5202,7 +5200,7 @@ pub fn run() {
             let app_core = AppCore {
                 core: Arc::new(Mutex::new(core)),
                 paths,
-                downloads: Arc::new(Mutex::new(downloads)),
+                downloads,
                 staging_watch: Arc::new(AtomicBool::new(false)),
                 staging_process: Default::default(),
             };
@@ -5331,6 +5329,7 @@ mod library_tests {
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
+            downloads: Default::default(),
         }
     }
 
@@ -6783,6 +6782,7 @@ mod separator_tests {
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
+            downloads: Default::default(),
         };
         core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
         core.db.settings.platform = Platform::Steam;
@@ -7470,6 +7470,58 @@ mod separator_tests {
     }
 
     #[test]
+    fn attach_generated_rename_updates_pending_download_replace() {
+        let (root, mut core) = fixture("attach-download");
+        let layout_base = crate::model::FileMap {
+            src: "content.txt".into(),
+            dest: "Stalker2/Content/Paks/~mods/Same_P.pak".into(),
+            priority: 0,
+        };
+        for id in ["Mod A", "Mod B"] {
+            core.db.find_mod_mut(id).unwrap().layout.base = vec![layout_base.clone()];
+        }
+        let download = Download {
+            id: "d1".into(),
+            file_name: "x.zip".into(),
+            mod_id: 0,
+            file_id: 0,
+            mod_name: None,
+            version: None,
+            received: 0,
+            total: None,
+            state: "done".into(),
+            error: None,
+            path: "x".into(),
+            started_at: 0,
+            meta: None,
+            replace: Some("Mod B".into()),
+        };
+        core.downloads = Arc::new(Mutex::new(vec![download.clone()]));
+        write_json(&root.join("data/downloads.json"), &vec![download]).unwrap();
+        attach_generated_impl(&mut core, "Mod B", "Mod A").unwrap();
+        assert!(root.join("data/mods/Mod A - patch").is_dir());
+        let memory = core.downloads.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(memory[0].replace.as_deref(), Some("Mod A - patch"));
+        drop(memory);
+        let downloads: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("data/downloads.json")).unwrap())
+                .unwrap();
+        assert_eq!(downloads[0]["replace"], "Mod A - patch");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rescan_clears_generated_from_when_base_mod_is_missing() {
+        let (root, mut core) = fixture("rescan-link");
+        std::fs::remove_dir_all(root.join("data/mods/Mod A")).unwrap();
+        core.db.find_mod_mut("Mod B").unwrap().generated_from = Some("Mod A".into());
+        rescan_state_impl(&mut core).unwrap();
+        assert!(core.db.find_mod("Mod A").is_none());
+        assert_eq!(core.db.find_mod("Mod B").unwrap().generated_from, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rescan_state_adopts_folders_separators_and_normalizes_profiles() {
         let root = std::env::temp_dir().join(format!(
             "s2mm-separators-rescan-{}",
@@ -7497,6 +7549,7 @@ mod separator_tests {
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
+            downloads: Default::default(),
         };
         core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
         core.db.settings.platform = Platform::Steam;

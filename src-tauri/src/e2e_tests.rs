@@ -264,6 +264,7 @@ fn core_for(data: &Path, game_root: &Path) -> crate::Core {
         cache: PakCache::default(),
         nexus_user: None,
         recovery_warnings: Vec::new(),
+        downloads: Default::default(),
     };
     core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
     core.db.settings.platform = Platform::Steam;
