@@ -177,8 +177,6 @@ pub struct Settings {
     #[serde(default = "yes")]
     pub separator_summary: bool,
     #[serde(default = "yes")]
-    pub separator_highlight_group: bool,
-    #[serde(default = "yes")]
     pub separator_scrollbar_colors: bool,
     #[serde(default = "yes")]
     pub mod_scrollbar_marks: bool,
@@ -211,7 +209,6 @@ impl Default for Settings {
             language: auto_language(),
             collapsible_separators: true,
             separator_summary: true,
-            separator_highlight_group: true,
             separator_scrollbar_colors: true,
             mod_scrollbar_marks: true,
             last_separator_color: None,
@@ -486,6 +483,30 @@ mod tests {
                 "legacy useHardlinks must be dropped when saved: {saved}"
             );
             assert_eq!(saved, default, "legacy useHardlinks must not change settings");
+        }
+    }
+
+    #[test]
+    fn legacy_separator_highlight_group_setting_loads_safely_and_is_not_saved() {
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            default.get("separatorHighlightGroup").is_none(),
+            "default settings must not contain separatorHighlightGroup: {default}"
+        );
+        for enabled in [true, false] {
+            let legacy: Settings = serde_json::from_value(serde_json::json!({
+                "separatorHighlightGroup": enabled
+            }))
+            .expect("legacy separatorHighlightGroup must load without error");
+            let saved = serde_json::to_value(legacy).unwrap();
+            assert!(
+                saved.get("separatorHighlightGroup").is_none(),
+                "legacy separatorHighlightGroup must be dropped when saved: {saved}"
+            );
+            assert_eq!(
+                saved, default,
+                "legacy separatorHighlightGroup must not change settings"
+            );
         }
     }
 

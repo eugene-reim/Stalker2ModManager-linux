@@ -1623,7 +1623,6 @@ mod tests {
         let (loaded, _) = load(&data, &library).unwrap();
         assert!(loaded.settings.collapsible_separators);
         assert!(loaded.settings.separator_summary);
-        assert!(loaded.settings.separator_highlight_group);
         assert!(loaded.settings.separator_scrollbar_colors);
         assert!(loaded.settings.mod_scrollbar_marks);
         assert_eq!(loaded.settings.last_separator_color, None);
@@ -1638,12 +1637,16 @@ mod tests {
         assert_eq!(json["settings"]["lastSeparatorColor"], "#aabbcc");
         for key in [
             "separatorSummary",
-            "separatorHighlightGroup",
             "separatorScrollbarColors",
             "modScrollbarMarks",
         ] {
             assert_eq!(json["settings"][key], true, "{key}");
         }
+        assert!(
+            json["settings"].get("separatorHighlightGroup").is_none(),
+            "removed setting must not be serialized: {}",
+            json["settings"]
+        );
         let (reloaded, _) = load(&data, &library).unwrap();
         assert_eq!(reloaded.settings.collapsible_separators, false);
         assert_eq!(
