@@ -53,13 +53,47 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - Product behavior and data paths: `docs/BEHAVIOR.md`.
 - Durable decisions: `docs/decisions/`; supersede obsolete decisions explicitly.
 - Artifact map and language policy: `docs/README.md`.
-- Local, ignored recovery snapshot: `docs/STATE.md`, only when needed.
+- Per-session recovery state: `<git-common-dir>/s2mm/sessions/<sessionId>.md`;
+  `docs/STATE.md` is legacy and not shared mutable state.
 - Navigate with `rg` for literal and source lookup and `mcpls` where structural
   navigation is useful. Use Context Mode for large output and verify results against source.
   Structural links are not proof of runtime behavior.
 - All AI-facing artifacts and code are English; UI is English and Russian.
   Preserve matching i18n placeholders. No third dictionary without asking.
   Use ASCII hyphens and no emoji in code or documentation.
+
+## Concurrent sessions and task claims
+
+- Local claims in `<git-common-dir>/s2mm/claims/<issue>.json` are shared by all
+  worktrees and never committed; `S2MM_CLAIM_DIR` overrides the location.
+  Claim, release and transfer mutations hold a transient `claims/.lock-<issue>`
+  file with a bounded wait (5000 ms default, `S2MM_CLAIM_LOCK_TIMEOUT_MS`
+  override); remove a stale lock manually after an unclean exit once no claim
+  operation is running. Each session writes only its own
+  `<git-common-dir>/s2mm/sessions/<sessionId>.md`; never overwrite another
+  session's file and never publish session IDs, paths or machine details.
+- A session state file is only for same-session recovery after compaction or
+  resume. A fresh parent session after handoff recovers from GitHub issue
+  progress, recorded commits, branches/worktrees and reports.
+- Activation order: after duplicate and dependency checks confirm the issue
+  is eligible and unblocked, run task preflight, local claim and the public
+  claim comment before moving the issue to In Progress, creating a branch or
+  worktree, or editing code. Use
+  `node scripts/s2mm-claim.mjs preflight <issue>` and
+  `node scripts/s2mm-claim.mjs claim <issue> --branch <branch> --worktree
+  <path>`. `/start` is read-only and shows claims from `status` and conflicts
+  from `preflight <issue>`.
+- New task branches include the issue number: `feat/<issue>-slug`,
+  `fix/<issue>-slug`, `chore/<issue>-slug`, `docs/<issue>-slug` or
+  `release/<issue>-slug`; worktree directories contain `<issue>-slug`.
+  Existing branches are not renamed.
+- After a successful claim the primary agent posts
+  `claimed locally; branch <branch>` on the issue. Release on handoff, merge
+  or completion with `node scripts/s2mm-claim.mjs release <issue>` and post a
+  short release comment.
+- There is no TTL and no automatic expiry. A dead session never silently frees
+  an issue; takeover or `release <issue> --force` happens only manually on
+  explicit maintainer confirmation recorded in the issue.
 
 ## Safety and product constraints
 
