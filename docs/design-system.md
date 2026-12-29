@@ -291,6 +291,15 @@ and DropOverlay. Screens compose them through Doop component instances only.
   Button sit on `control`, never canvas. Select triggers share Input/Button
   surface and radius; their menus use `overlay` with matching row height and
   typography, `border-overlay`, radius 8 and the two-layer popover shadow.
+- Checkbox and Radio accept a plain string `label` exposed as `aria-label`;
+  place visible text beside the control and use `aria-describedby` for extra
+  explanation instead of passing rich content as the label.
+- App primitives mirror these surface roles: `Panel` accepts `surface`
+  (`panel`, `inset`, `canvas`, `raised`), `selected` and `as="fieldset"`;
+  `CardButton` accepts `surface` (`panel`, `raised`) and `selected`;
+  `SectionTitle` accepts `as` (`h2`/`h3`), `secondary`, `right`, `truncate`
+  and `className`; `TextButton` accepts `tone` (`accent`, `ok`, `danger`,
+  `muted`, `dim`) and `underline`.
 - Surface context: bordered interactive components other than Menu have an
   `on` prop (`surface` default, `elevated`, `overlay`). Set `on="elevated"` or
   `on="overlay"` when placed there so rest borders use `border-control`

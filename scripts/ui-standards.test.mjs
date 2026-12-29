@@ -215,25 +215,70 @@ test("shared primitives export the standardized component set", () => {
     ["mb-2 flex items-center justify-between gap-3", "label-caps text-xs text-dim"],
     "SubsectionTitle",
   );
-  assertIncludes(exportedBlock(source, "Panel"), ["rounded-lg border border-line bg-panel p-4"], "Panel");
+  assertIncludes(
+    exportedBlock(source, "Panel"),
+    [
+      "rounded-lg border",
+      'as?: "div" | "fieldset"',
+      'surface = "panel"',
+      "selected = false",
+      "border-accent",
+      "border-line",
+      "bg-panel",
+      "bg-bg/40",
+      "bg-bg",
+      "bg-raised",
+      "p-4",
+    ],
+    "Panel",
+  );
   assertIncludes(
     exportedBlock(source, "CardButton"),
-    ["rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40"],
+    [
+      "rounded-lg border",
+      'surface = "panel"',
+      "selected = false",
+      "border-line-strong",
+      "border-accent",
+      "bg-panel",
+      "bg-raised",
+      "px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40",
+    ],
     "CardButton",
   );
   assertIncludes(
     exportedBlock(source, "TextButton"),
     [
       'tone = "accent"',
-      'tone?: "accent" | "ok" | "danger"',
+      'tone?: "accent" | "ok" | "danger" | "muted" | "dim"',
+      "underline = true",
+      "underline?: boolean",
+      'underline ? "hover:underline" : ""',
       "text-accent",
       "text-ok",
       "text-danger",
-      "hover:underline disabled:opacity-40 disabled:no-underline",
+      "text-muted hover:text-text",
+      "text-dim hover:text-muted",
+      "disabled:opacity-40 disabled:no-underline",
       "text-xs",
       "text-sm",
     ],
     "TextButton",
+  );
+  assertIncludes(
+    exportedBlock(source, "SectionTitle"),
+    [
+      'as: Heading = "h2"',
+      'as?: "h2" | "h3"',
+      "secondary",
+      "right",
+      "truncate = false",
+      "min-w-0 truncate",
+      "className",
+      "label-caps text-[15px] text-muted",
+      "font-sans text-xs font-normal normal-case tracking-normal text-dim",
+    ],
+    "SectionTitle",
   );
   const tabs = exportedBlock(source, "Tabs");
   assert.match(tabs, /aria-selected=/);
@@ -275,6 +320,7 @@ test("shared primitives export the standardized component set", () => {
   assert.match(radio, /disabled=\{disabled\}/);
   assert.match(radio, /onChange=\{/);
   assert.match(radio, /label\?: string/);
+  assert.doesNotMatch(radio, /label\?: ReactNode/);
   assert.match(radio, /aria-label=\{label\}/);
   assert.match(radio, /aria-describedby=\{describedBy\}/);
   assert.doesNotMatch(radio, /role="radio"/);
@@ -678,10 +724,9 @@ test("keyboard and overlay contracts preserved", () => {
   assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
 
   const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
-  assert.match(options, /<fieldset\b/);
+  assert.match(options, /<Panel as="fieldset"/);
   assert.match(options, /<label\b[\s\S]*?<Radio\b/);
   assert.doesNotMatch(options, /role="radio"/);
-  assert.match(options, /g\.kind === "atMostOne"/);
   assert.match(options, /g\.kind === "all"/);
   const radioTag = options.match(/<Radio\b[\s\S]*?\/>/)?.[0] ?? "";
   assertIncludes(
@@ -695,6 +740,12 @@ test("keyboard and overlay contracts preserved", () => {
       "onClick={() => {",
     ],
     "OptionsDialog Radio",
+  );
+  const radioClick = radioTag.match(/onClick=\{\(\) => \{([\s\S]*?)\}\}/)?.[1] ?? "";
+  assert.match(
+    radioClick,
+    /if \(checked && g\.kind === "atMostOne"\) toggle\(g, o\);/,
+    "OptionsDialog Radio onClick must keep the atMostOne deselect branch inside the handler",
   );
   const checkboxTag = options.match(/<Checkbox\b[\s\S]*?\/>/)?.[0] ?? "";
   assertIncludes(
@@ -714,8 +765,10 @@ test("confirmation dialogs use the shared in-app alert dialog", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
   assert.doesNotMatch(ui, /@tauri-apps\/plugin-dialog/);
   assert.doesNotMatch(ui, /export function confirmDialog\b/);
-  assert.match(ui, /export const Button = forwardRef/);
-  assert.match(ui, /ref=\{ref\}/);
+  const button = exportedBlock(ui, "Button");
+  assert.match(button, /export const Button = forwardRef/);
+  assert.match(button, /<button\b/);
+  assert.match(button, /ref=\{ref\}/);
   const modal = exportedBlock(ui, "Modal");
   assert.match(modal, /role\?: "dialog" \| "alertdialog"/);
   assert.match(modal, /role = "dialog"/);
@@ -737,6 +790,59 @@ test("confirmation dialogs use the shared in-app alert dialog", () => {
 
   const main = readFileSync("src/main.tsx", "utf8");
   assert.match(main, /<ConfirmHost\s*\/>/);
+});
+
+test("deferred UI minor follow-ups use primitive contracts", () => {
+  const shell = readFileSync("src/components/Shell.tsx", "utf8");
+  const keybinds = readFileSync("src/pages/KeybindsPage.tsx", "utf8");
+  const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
+  const mcm = readFileSync("src/pages/McmPage.tsx", "utf8");
+  const setup = readFileSync("src/pages/SetupScreen.tsx", "utf8");
+  const tweaks = readFileSync("src/pages/TweaksPage.tsx", "utf8");
+
+  assert.match(
+    shell,
+    /<TextButton[\s\S]*?tone="dim"[\s\S]*?underline=\{false\}[\s\S]*?onClick=\{\(\) => setPage\("settings"\)\}/,
+  );
+  assert.doesNotMatch(shell, /text-dim hover:text-muted/);
+  assert.match(shell, /Game path overrides Button/);
+  assert.match(shell, /shrink! justify-start! gap-2!/);
+  assert.match(shell, /Split control/);
+  assert.match(shell, /rounded-r-none!/);
+  assert.match(shell, /Joined split trigger/);
+  assert.match(shell, /rounded-l-none!/);
+
+  for (const [name, source, toggle] of [
+    ["Shell", shell, "setCopy"],
+    ["KeybindsPage", keybinds, "setOnlyActive"],
+    ["McmPage", mcm, "setShowText"],
+  ]) {
+    assert.doesNotMatch(source, /<label\b[\s\S]*?<Checkbox\b/, `${name} must not wrap Checkbox in a label element`);
+    assert.ok(
+      source.includes(`onClick={() => ${toggle}((value) => !value)}`),
+      `${name} checkbox text wrapper must toggle explicitly`,
+    );
+  }
+
+  assert.match(options, /<SectionTitle as="h3" className="mb-0!">/);
+  assert.ok(
+    keybinds.includes('secondary={items[0].source === "game" ? t("keybinds.conflictOnly") : undefined}'),
+    "KeybindsPage must pass the game-only annotation through SectionTitle secondary",
+  );
+  assert.doesNotMatch(keybinds, /font-sans text-xs font-normal normal-case tracking-normal text-dim/);
+  assert.match(mcm, /<SectionTitle truncate>/);
+
+  assert.match(options, /<Panel as="fieldset" surface="inset" key=\{g\.id\} className="p-3!">/);
+  assert.match(
+    options,
+    /<Panel surface="canvas" className="flex aspect-video items-center justify-center overflow-hidden p-0!">/,
+  );
+  assert.match(setup, /<CardButton[\s\S]*?surface=\{active \? "raised" : "panel"\}[\s\S]*?selected=\{active\}/);
+  assert.match(setup, /<Panel[\s\S]*?surface="raised"[\s\S]*?selected[\s\S]*?aria-current="true"/);
+  assert.match(tweaks, /<CardButton[\s\S]*?surface="raised"[\s\S]*?className="hover:border-accent\/60"/);
+  assert.doesNotMatch(tweaks, /bg-raised!/);
+
+  assert.match(mcm, /<span className="block max-w-full truncate font-mono text-xs text-dim" title=\{dir \?\? undefined\}>/);
 });
 
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {

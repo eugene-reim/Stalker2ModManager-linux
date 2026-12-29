@@ -2295,6 +2295,49 @@ try {
   }
   console.log("PASS listbox initial active falls back without an enabled checked option");
 
+  // Options step headings stay below the modal title; checkbox filters use
+  // non-label wrappers with explicit click-to-toggle.
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="hud"]');
+  await rowMenu("hud");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Install options");
+  await page.waitForSelector('[role="dialog"]');
+  const optionHeadings = await page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    return {
+      h2: [...(dialog?.querySelectorAll("h2") ?? [])].map((node) => node.textContent.trim()),
+      h3: [...(dialog?.querySelectorAll("h3") ?? [])].map((node) => node.textContent.trim()),
+    };
+  });
+  assert.equal(optionHeadings.h2.length, 1, "options dialog keeps one modal h2 title");
+  assert.ok(
+    optionHeadings.h3.some((text) => text.includes("Appearance")),
+    `options step heading must use h3: ${JSON.stringify(optionHeadings)}`,
+  );
+  await clickButton("Cancel");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+
+  await open("lang=en");
+  await clickNav("Key bindings");
+  await page.waitForSelector('[role="checkbox"][aria-label="Enabled mods only"]');
+  const keybindCheckbox = await page.evaluate(() => {
+    const box = document.querySelector('[role="checkbox"][aria-label="Enabled mods only"]');
+    return { wrapped: !!box?.closest("label") };
+  });
+  assert.equal(keybindCheckbox.wrapped, false, "checkbox filter must not be wrapped in a label element");
+  await page.evaluate(() => {
+    const box = document.querySelector('[role="checkbox"][aria-label="Enabled mods only"]');
+    const text = [...(box?.parentElement?.querySelectorAll("span") ?? [])].find(
+      (node) => node.textContent.trim() === "Enabled mods only",
+    );
+    text?.click();
+  });
+  await page.waitForFunction(
+    () => document.querySelector('[role="checkbox"][aria-label="Enabled mods only"]')?.getAttribute("aria-checked") === "false",
+  );
+  console.log("PASS options step headings and explicit checkbox label toggles");
+
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();

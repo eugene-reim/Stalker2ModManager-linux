@@ -128,7 +128,13 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
             </span>
           </div>
         ) : (
-          <TextButton size="sm" className="flex items-center gap-2 text-dim hover:text-muted" onClick={() => setPage("settings")}>
+          <TextButton
+            size="sm"
+            tone="dim"
+            underline={false}
+            className="flex items-center gap-2"
+            onClick={() => setPage("settings")}
+          >
             <span className="h-2 w-2 rounded-full bg-dim" />
             {t("shell.nexus.notConnected")}
           </TextButton>
@@ -146,6 +152,7 @@ function ProfileMenu() {
   const [copy, setCopy] = useState(true);
   if (!state) return null;
   const active = state.profiles.find((p) => p.id === state.activeProfile);
+  const copyModsLabel = t("shell.profile.copyMods");
 
   const submit = async () => {
     if (!name.trim()) return;
@@ -242,10 +249,13 @@ function ProfileMenu() {
             placeholder={t("shell.profile.namePlaceholder")}
           />
           {dialog === "new" && (
-            <label className="mt-3 flex items-center gap-2 text-sm text-muted">
-              <Checkbox checked={copy} onChange={setCopy} label={t("shell.profile.copyMods")} />
-              {t("shell.profile.copyMods")}
-            </label>
+            <span
+              className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-muted"
+              onClick={() => setCopy((value) => !value)}
+            >
+              <Checkbox checked={copy} onChange={setCopy} label={copyModsLabel} />
+              <span>{copyModsLabel}</span>
+            </span>
           )}
         </Modal>
       )}
@@ -313,12 +323,13 @@ export function TopBar() {
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-panel/60 px-5">
       <ProfileMenu />
       {game && (
+        // Game path overrides Button's centered, shrink-0 and sm gap defaults explicitly.
         <Button
           variant="ghost"
           size="sm"
           icon={<FolderOpen size={15} className="shrink-0 text-dim" />}
           onClick={() => run(() => api.openLocation("game"))}
-          className="min-w-0 shrink! justify-start gap-2"
+          className="min-w-0 shrink! justify-start! gap-2!"
           title={t("shell.topbar.openGameFolder")}
         >
           <span className="min-w-0 truncate font-mono">{game.path}</span>
@@ -332,9 +343,10 @@ export function TopBar() {
           </Button>
         ) : (
           <div className="relative flex">
+            {/* Split control shares its seam with the adjacent trigger. */}
             <Button
               variant="primary"
-              className="rounded-r-none"
+              className="rounded-r-none!"
               icon={<Play size={16} />}
               onClick={() => start()}
               disabled={!game?.valid || external || !!launchIssue}
@@ -350,13 +362,14 @@ export function TopBar() {
               disabled={runMenuDisabled}
               items={runItems}
               trigger={(triggerProps) => (
+                // Joined split trigger overrides IconButton's radius and accent colors explicitly.
                 <IconButton
                   {...triggerProps}
                   type="button"
                   size="md"
                   label={t("shell.topbar.runMenu")}
                   disabled={runMenuDisabled}
-                  className="rounded-l-none border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
+                  className="rounded-l-none! border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
                 >
                   <ChevronDown size={15} />
                 </IconButton>

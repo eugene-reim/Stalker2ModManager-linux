@@ -251,10 +251,29 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
+export function SectionTitle({
+  children,
+  secondary,
+  right,
+  as: Heading = "h2",
+  truncate = false,
+  className = "",
+}: {
+  children: ReactNode;
+  secondary?: ReactNode;
+  right?: ReactNode;
+  as?: "h2" | "h3";
+  truncate?: boolean;
+  className?: string;
+}) {
   return (
-    <div className="mb-3 flex items-center justify-between gap-3">
-      <h2 className="label-caps text-[15px] text-muted">{children}</h2>
+    <div className={`mb-3 flex items-center justify-between gap-3 ${className}`}>
+      <Heading className={`label-caps text-[15px] text-muted ${truncate ? "min-w-0 truncate" : ""}`}>
+        {children}
+        {secondary && (
+          <span className="ml-2 font-sans text-xs font-normal normal-case tracking-normal text-dim">{secondary}</span>
+        )}
+      </Heading>
       {right}
     </div>
   );
@@ -300,15 +319,46 @@ export function PageHeader({
   );
 }
 
-export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-lg border border-line bg-panel p-4 ${className}`}>{children}</div>;
+export function Panel({
+  children,
+  className = "",
+  as: Tag = "div",
+  surface = "panel",
+  selected = false,
+  ...rest
+}: HTMLAttributes<HTMLElement> & {
+  children: ReactNode;
+  className?: string;
+  as?: "div" | "fieldset";
+  surface?: "panel" | "inset" | "canvas" | "raised";
+  selected?: boolean;
+}) {
+  const surfaceClass =
+    surface === "inset" ? "bg-bg/40" : surface === "canvas" ? "bg-bg" : surface === "raised" ? "bg-raised" : "bg-panel";
+  return (
+    <Tag
+      className={`rounded-lg border ${selected ? "border-accent" : "border-line"} ${surfaceClass} p-4 ${className}`}
+      {...rest}
+    >
+      {children}
+    </Tag>
+  );
 }
 
-export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+export function CardButton({
+  surface = "panel",
+  selected = false,
+  className = "",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { surface?: "panel" | "raised"; selected?: boolean }) {
+  const surfaceClass = surface === "raised" ? "bg-raised" : "bg-panel";
   return (
     <button
       type="button"
-      className={`rounded-lg border border-line-strong bg-panel px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
+      className={`rounded-lg border ${
+        selected ? "border-accent" : "border-line-strong"
+      } ${surfaceClass} px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
       {...rest}
     >
       {children}
@@ -319,15 +369,29 @@ export function CardButton({ className = "", children, ...rest }: ButtonHTMLAttr
 export function TextButton({
   size = "md",
   tone = "accent",
+  underline = true,
   className = "",
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { size?: "sm" | "md"; tone?: "accent" | "ok" | "danger" }) {
-  const toneClass = tone === "danger" ? "text-danger" : tone === "ok" ? "text-ok" : "text-accent";
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  size?: "sm" | "md";
+  tone?: "accent" | "ok" | "danger" | "muted" | "dim";
+  underline?: boolean;
+}) {
+  const toneClass =
+    tone === "danger"
+      ? "text-danger"
+      : tone === "ok"
+        ? "text-ok"
+        : tone === "muted"
+          ? "text-muted hover:text-text"
+          : tone === "dim"
+            ? "text-dim hover:text-muted"
+            : "text-accent";
   return (
     <button
       type="button"
-      className={`${toneClass} hover:underline disabled:opacity-40 disabled:no-underline ${
+      className={`${toneClass} ${underline ? "hover:underline" : ""} disabled:opacity-40 disabled:no-underline ${
         size === "sm" ? "text-xs" : "text-sm"
       } ${className}`}
       {...rest}
@@ -426,6 +490,7 @@ export function Radio({
   onChange: (v: boolean) => void;
   onClick?: () => void;
   disabled?: boolean;
+  // String-only accessible name rendered through aria-label; use aria-describedby for rich descriptions.
   label?: string;
   name?: string;
   value?: string;

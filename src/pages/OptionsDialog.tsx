@@ -3,7 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, Checkbox, Modal, Radio, SectionTitle } from "../components/ui";
+import { Button, Checkbox, Modal, Panel, Radio, SectionTitle } from "../components/ui";
 import type { GroupKind, ModOption, ModView, OptionGroup } from "../types";
 import { t, type MessageKey } from "../i18n";
 
@@ -113,11 +113,15 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
           </p>
           {steps.map(([step, groups]) => (
             <div key={step} className="space-y-4">
-              {step && <SectionTitle>{step}</SectionTitle>}
+              {step && (
+                <SectionTitle as="h3" className="mb-0!">
+                  {step}
+                </SectionTitle>
+              )}
               {groups.map((g) => {
                 const single = g.kind === "exactlyOne" || g.kind === "atMostOne";
                 return (
-                  <fieldset key={g.id} className="rounded-lg border border-line bg-bg/40 p-3">
+                  <Panel as="fieldset" surface="inset" key={g.id} className="p-3!">
                     <legend className="px-1.5">
                       <span className="text-sm font-medium">{g.name}</span>
                       <span className="ml-2 text-xs text-dim">{t(kindHint[g.kind])}</span>
@@ -180,7 +184,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                         );
                       })}
                     </div>
-                  </fieldset>
+                  </Panel>
                 );
               })}
             </div>
@@ -188,13 +192,13 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
         </div>
         {hasImages && (
           <div className="sticky top-0 self-start">
-            <div className="flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-line bg-bg">
+            <Panel surface="canvas" className="flex aspect-video items-center justify-center overflow-hidden p-0!">
               {imageSrc(preview) ? (
                 <img src={imageSrc(preview)!} alt={preview?.name ?? ""} className="h-full w-full object-contain" />
               ) : (
                 <ImageOff size={28} className="text-dim" />
               )}
-            </div>
+            </Panel>
             {preview && <p className="mt-2 text-sm font-medium">{preview.name}</p>}
           </div>
         )}
