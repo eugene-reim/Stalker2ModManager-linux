@@ -16,3 +16,9 @@ export function separatorRowForeground(
   panel?: string,
   opacity?: number,
 ): string;
+
+export function markerContrastOutline(
+  color: string | null | undefined,
+  track?: string,
+  minContrast?: number,
+): string | null;

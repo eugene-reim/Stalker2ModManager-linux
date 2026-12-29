@@ -834,20 +834,148 @@ try {
   await clickButton("Cancel");
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
 
+  // Dropdown uses the ARIA active-descendant pattern: rows stay non-focusable,
+  // the menu surface owns focus and the active row shows the visible inset
+  // focus ring. "Focus-open" is therefore the keyboard-active item:
+  // ArrowRight/Enter/Space opens the submenu; hover also opens it. ArrowLeft,
+  // Escape, outside click and selection close it with focus returning to the
+  // parent menu or trigger.
+  const rootItemPoint = (label) =>
+    page.evaluate((label) => {
+      const root = document.querySelector('[role="menu"]:not([data-parent-item])');
+      const item = [...(root?.querySelectorAll('[role="menuitem"]') ?? [])].find(
+        (node) => node.textContent.trim() === label,
+      );
+      if (!item) return null;
+      const box = item.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    }, label);
+  const rootMenuFocused = () =>
+    page.evaluate(
+      () =>
+        document.activeElement !== null &&
+        document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+    );
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  const activeBeforeOpen = await activeMenuItem();
+  assert.equal(activeBeforeOpen.label, "Create separator");
+  assert.notEqual(activeBeforeOpen.boxShadow, "none", "keyboard-active item shows a visible focus state");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  const submenuActive = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"][data-parent-item]');
+    const id = menu?.getAttribute("aria-activedescendant");
+    const row = id ? document.getElementById(id) : null;
+    return { label: row?.textContent.trim() ?? null, boxShadow: row ? getComputedStyle(row).boxShadow : null };
+  });
+  assert.equal(submenuActive.label, "Above");
+  assert.notEqual(submenuActive.boxShadow, "none", "keyboard-opened submenu shows its active item focus ring");
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  const parentActive = await activeMenuItem();
+  assert.equal(parentActive.label, "Create separator");
+  await page.keyboard.press(" ");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Hover opens the requested submenu; moving to a sibling closes it.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  const movePoint = await rootItemPoint("Move");
+  assert.ok(movePoint, "Move trigger should be present");
+  await page.mouse.move(movePoint.x, movePoint.y);
+  await page.waitForSelector('[role="menu"][data-parent-item]');
+  assert.equal(
+    await page.$eval('[role="menu"][data-parent-item]', (el) => el.getAttribute("aria-label")),
+    "Move",
+    "hover opens the requested submenu",
+  );
+  const colorPoint = await rootItemPoint("Color");
+  await page.mouse.move(colorPoint.x, colorPoint.y);
+  await page.mouse.move(colorPoint.x + 2, colorPoint.y);
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Root arrow navigation closes a hover-opened submenu so active state and submenu stay in sync.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  const movePoint2 = await rootItemPoint("Move");
+  await page.mouse.move(movePoint2.x, movePoint2.y);
+  await page.waitForSelector('[role="menu"][data-parent-item]');
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  const syncedActive = await activeMenuItem();
+  assert.equal(syncedActive.label, "Collapse", "root ArrowDown advances past hovered Move and closes its submenu");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => document.querySelector('[role="menu"][data-parent-item]')?.getAttribute("aria-label") === "Collapse",
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  assert.equal((await activeMenuItem()).label, "Collapse");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Pointer entering a non-submenu root item closes a focused keyboard-opened submenu and returns focus to the root menu.
   await sepMenu("Alpha_separator");
   await page.waitForSelector('[role="menu"]');
   await waitRoleFocus("menu");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowRight");
   await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
-  await page.keyboard.press("ArrowLeft");
+  const colorPoint2 = await rootItemPoint("Color");
+  await page.mouse.move(colorPoint2.x, colorPoint2.y);
+  await page.mouse.move(colorPoint2.x + 2, colorPoint2.y);
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  assert.equal(await rootMenuFocused(), true, "closing a focused submenu with the pointer returns focus to the root menu");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await activeMenuItem()).label, "Move", "root arrow keys keep working after pointer returns focus");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Pointer entering another submenu parent replaces the focused submenu without dropping focus to the page.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  const movePoint3 = await rootItemPoint("Move");
+  await page.mouse.move(movePoint3.x, movePoint3.y);
   await page.waitForFunction(
-    () =>
-      !document.querySelector('[role="menu"][data-parent-item]') &&
-      document.activeElement?.getAttribute("role") === "menu",
+    () => document.querySelector('[role="menu"][data-parent-item]')?.getAttribute("aria-label") === "Move",
   );
-  const parentActive = await activeMenuItem();
-  assert.equal(parentActive.label, "Create separator");
+  assert.equal(await rootMenuFocused(), true, "replacing a focused submenu with the pointer keeps focus on the root menu");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.getAttribute("aria-label") === "Move",
+  );
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await menuClosed();
 
@@ -899,6 +1027,45 @@ try {
   assert.ok(infoText.includes("3 (2 enabled)"), `info modal shows mod and enabled counts: ${infoText}`);
   await clickButton("Close");
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+
+  // No child highlight: hovered or selected separators outline only their own row.
+  await page.mouse.move(10, 10);
+  const childIds = ["weight", "lua", "nightvision"];
+  const childBackgrounds = () =>
+    page.evaluate(
+      (ids) => ids.map((id) => getComputedStyle(document.querySelector(`[data-mod-id="${id}"]`)).backgroundColor),
+      childIds,
+    );
+  const normalChildBackgrounds = await childBackgrounds();
+  const alphaPoint = await page.$eval('[data-separator-id="Alpha_separator"]', (el) => {
+    const box = el.getBoundingClientRect();
+    return { x: box.left + 160, y: box.top + box.height / 2 };
+  });
+  await page.mouse.move(alphaPoint.x, alphaPoint.y);
+  await delay(100);
+  assert.deepEqual(await childBackgrounds(), normalChildBackgrounds, "hovering a separator must not tint child mod rows");
+  const hoveredSeparatorStyle = await page.$eval('[data-separator-id="Alpha_separator"]', (el) => {
+    const style = getComputedStyle(el);
+    return { shadow: style.boxShadow, border: style.borderLeftColor };
+  });
+  assert.notEqual(hoveredSeparatorStyle.shadow, "none", "hovered separator outlines only its own row");
+  await page.mouse.click(alphaPoint.x, alphaPoint.y);
+  await delay(100);
+  assert.deepEqual(await childBackgrounds(), normalChildBackgrounds, "selecting a separator must not tint child mod rows");
+  const selectedSeparatorStyle = await page.evaluate(() => {
+    const separator = document.querySelector('[data-separator-id="Alpha_separator"]');
+    const child = document.querySelector('[data-mod-id="weight"]');
+    const sepStyle = getComputedStyle(separator);
+    const childStyle = getComputedStyle(child);
+    return {
+      shadow: sepStyle.boxShadow,
+      border: sepStyle.borderLeftColor,
+      childShadow: childStyle.boxShadow,
+    };
+  });
+  assert.notEqual(selectedSeparatorStyle.shadow, "none", "selected separator keeps its own outline");
+  assert.equal(selectedSeparatorStyle.border, "rgb(224, 165, 38)", "selected separator uses the accent border");
+  assert.equal(selectedSeparatorStyle.childShadow, "none", "child mods do not receive the separator outline");
 
   await sepMenu("Alpha_separator");
   await page.waitForSelector('[role="menu"]');
@@ -970,9 +1137,37 @@ try {
   await page.click('[role="dialog"] button[aria-label="Use color #f1c40f"]');
   await clickButton("OK");
   await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Bar_separator"]')?.style.backgroundColor));
+  await createBackgroundSeparator("Dark");
+  await sepMenu("Dark_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #2c3e50"]');
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Dark_separator"]')?.style.backgroundColor));
   await page.setViewport({ width: 1320, height: 520 });
   await page.waitForSelector(".mod-list-scrollbar");
   await page.waitForSelector('[aria-label="Separator: Bar"]');
+  await page.waitForSelector('[aria-label="Separator: Dark"]');
+  assert.equal(
+    await page.$('[aria-label="Separator: BelowBar"]'),
+    null,
+    "uncolored separator has no gray marker",
+  );
+  const markerContrast = await page.evaluate(() => {
+    const bright = document.querySelector('[aria-label="Separator: Bar"]');
+    const dark = document.querySelector('[aria-label="Separator: Dark"]');
+    return {
+      brightFill: getComputedStyle(bright).backgroundColor,
+      brightShadow: getComputedStyle(bright).boxShadow,
+      darkFill: getComputedStyle(dark).backgroundColor,
+      darkShadow: getComputedStyle(dark).boxShadow,
+    };
+  });
+  assert.equal(markerContrast.darkFill, "rgb(44, 62, 80)", "dark marker keeps the real fill color");
+  assert.match(markerContrast.darkShadow, /rgb\(233, 229, 216\)/, "dark marker gets a readable contrast outline");
+  assert.equal(markerContrast.brightFill, "rgb(241, 196, 15)", "bright marker keeps the real fill color");
+  assert.equal(markerContrast.brightShadow, "none", "bright marker needs no contrast outline");
   assert.ok(await page.$('[aria-label="Mod: Zone Survival Overhaul"]'), "mod status marker is present");
   const scrollbarAlignment = await page.evaluate(() => {
     const container = document.querySelector(".mod-list-scroll");

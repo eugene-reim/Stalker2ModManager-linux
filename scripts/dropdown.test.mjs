@@ -401,8 +401,14 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
 });
 
+// Active-descendant equivalence: menu rows stay non-focusable, the menu surface
+// owns focus and the keyboard-active row renders the inset focus ring. The
+// behavioral "opens on focus" path is ArrowRight/Enter/Space on that active item
+// (plus hover); ui-regression.mjs exercises those open/close/focus-return flows.
 test("Dropdown supports nested action submenus with ARIA and side positioning", () => {
   const source = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assert.match(source, /ARIA active-descendant pattern/);
+  assert.match(source, /inset focus ring/);
   assert.match(source, /submenu\?: DropdownItem\[\]/);
   assert.match(source, /\bDropdownSubmenu\b/);
   assert.match(source, /aria-haspopup=\{item\.submenu \? "menu" : undefined\}/);

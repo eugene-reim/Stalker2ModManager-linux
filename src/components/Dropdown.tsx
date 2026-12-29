@@ -51,7 +51,15 @@ export interface DropdownItem {
   danger?: boolean;
   /** Draw a divider above this entry. */
   separated?: boolean;
-  /** Nested action submenu for `role="menu"` surfaces. */
+  /**
+   * Nested action submenu for `role="menu"` surfaces. Action menus use the
+   * ARIA active-descendant pattern: rows stay non-focusable, the menu surface
+   * owns focus, and the active row shows the inset focus ring. The submenu
+   * trigger opens on hover or when the keyboard-active item receives
+   * ArrowRight/Enter/Space (the active-descendant equivalent of focus), and
+   * closes on ArrowLeft/Escape/outside click/selection with focus returning to
+   * the parent menu or trigger.
+   */
   submenu?: DropdownItem[];
   onSelect?: () => void | Promise<void>;
 }
@@ -466,8 +474,16 @@ function DropdownSurface({
     const item = items[index];
     if (!item || item.disabled || !item.submenu?.length) return;
     const current = submenuStateRef.current;
+    const activeNode = document.activeElement;
+    const focusWasInSubmenu =
+      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
     if (current && current.index === index && current.key === item.key) {
-      if (focus) submenuRef.current?.focus({ preventScroll: true });
+      if (focus) {
+        setSubmenuState((previous) => (previous ? { ...previous, focus: true } : previous));
+        submenuRef.current?.focus({ preventScroll: true });
+      } else if (focusWasInSubmenu) {
+        menuRef.current?.focus({ preventScroll: true });
+      }
       return;
     }
     const node = document.getElementById(itemDomId(menuId, item.key));
@@ -486,13 +502,22 @@ function DropdownSurface({
         height: rect.height,
       },
     });
+    if (focusWasInSubmenu && !focus) {
+      menuRef.current?.focus({ preventScroll: true });
+    }
   };
 
   const closeSubmenu = (focusParent: boolean) => {
     const current = submenuStateRef.current;
+    if (!current) return;
+    const activeNode = document.activeElement;
+    const focusWasInSubmenu =
+      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
     setSubmenuState(null);
     if (focusParent) {
-      if (current) setActive(current.index);
+      setActive(current.index);
+      menuRef.current?.focus({ preventScroll: true });
+    } else if (focusWasInSubmenu) {
       menuRef.current?.focus({ preventScroll: true });
     }
   };
@@ -660,7 +685,10 @@ function DropdownSurface({
       case "ArrowRight": {
         if (active === null) return;
         const item = items[active];
-        if (!item?.submenu?.length || item.disabled) return;
+        if (!item?.submenu?.length || item.disabled) {
+          if (submenuStateRef.current) closeSubmenu(false);
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         setKeyboard(true);
@@ -677,24 +705,28 @@ function DropdownSurface({
       case "ArrowDown":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive((current) => nextActiveIndex(items, current, 1));
         setKeyboard(true);
         return;
       case "ArrowUp":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive((current) => nextActiveIndex(items, current, -1));
         setKeyboard(true);
         return;
       case "Home":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(edgeActiveIndex(items, false));
         setKeyboard(true);
         return;
       case "End":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(edgeActiveIndex(items, true));
         setKeyboard(true);
         return;
@@ -727,6 +759,7 @@ function DropdownSurface({
       }, TYPEAHEAD_RESET_MS);
       const next = typeaheadIndex(items, step.query, active, step.extend);
       if (next !== null) {
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(next);
         setKeyboard(true);
       }
@@ -870,7 +903,7 @@ function DropdownSubmenu({
 }: DropdownSubmenuProps) {
   const [position, setPosition] = useState<DropdownSubmenuPosition | null>(null);
   const [active, setActive] = useState<number | null>(() => initialActiveIndex(items));
-  const [keyboard, setKeyboard] = useState(false);
+  const [keyboard, setKeyboard] = useState(requestFocus);
   const typeaheadRef = useRef<{ query: string; timer: number | null }>({ query: "", timer: null });
   const activeItem = active !== null ? items[active] : undefined;
   const activeId = activeItem ? itemDomId(menuId, activeItem.key) : undefined;
@@ -900,7 +933,9 @@ function DropdownSubmenu({
   }, [anchor, items, size, surfaceRef]);
 
   useEffect(() => {
-    if (!position || !requestFocus) return;
+    if (!requestFocus) return;
+    setKeyboard(true);
+    if (!position) return;
     const el = surfaceRef.current;
     if (!el) return;
     if (document.activeElement === el || el.contains(document.activeElement)) return;

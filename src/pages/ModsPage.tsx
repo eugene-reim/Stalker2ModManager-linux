@@ -57,6 +57,7 @@ import {
   PillFilter,
   Toggle,
   kindLabel,
+  markerContrastOutline,
   separatorRowBackground,
   separatorRowForeground,
 } from "../components/ui";
@@ -768,6 +769,7 @@ interface ScrollbarMark {
 
 interface ScrollbarMarker extends ScrollbarMark {
   top: number;
+  outline: string | null;
 }
 
 function ModListScrollbar({
@@ -822,6 +824,7 @@ function ModListScrollbar({
         {
           ...mark,
           top: markerTop({ rowTop, rowHeight: rect.height, contentHeight: scrollHeight, trackHeight }),
+          outline: markerContrastOutline(mark.color),
         },
       ];
     });
@@ -833,7 +836,8 @@ function ModListScrollbar({
             marker.id === markers[index].id &&
             marker.top === markers[index].top &&
             marker.color === markers[index].color &&
-            marker.label === markers[index].label,
+            marker.label === markers[index].label &&
+            marker.outline === markers[index].outline,
         );
       if (
         previous.visible &&
@@ -911,7 +915,12 @@ function ModListScrollbar({
             label={mark.label}
             onClick={() => scrollToRow(mark.id)}
             className="pointer-events-auto absolute! left-[2px]! h-1! w-[calc(100%-4px)]! rounded-sm! p-0! transition-[filter] hover:brightness-125"
-            style={{ top: mark.top, transform: "translateY(-50%)", backgroundColor: mark.color }}
+            style={{
+              top: mark.top,
+              transform: "translateY(-50%)",
+              backgroundColor: mark.color,
+              boxShadow: mark.outline ? `0 0 0 1px ${mark.outline}` : undefined,
+            }}
           />
         ))}
       </div>

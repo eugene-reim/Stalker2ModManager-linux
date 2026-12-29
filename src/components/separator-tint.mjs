@@ -70,3 +70,22 @@ export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.pan
     ? SEPARATOR_THEME_COLORS.text
     : SEPARATOR_THEME_COLORS.bg;
 }
+
+/**
+ * Scrollbar markers keep their real fill color; when that fill does not reach
+ * 3:1 contrast against the dark track, add a readable theme-colored 1px ring.
+ */
+export function markerContrastOutline(
+  color,
+  track = SEPARATOR_THEME_COLORS.bg,
+  minContrast = 3,
+) {
+  const fill = parseHexColor(color);
+  const background = parseHexColor(track);
+  if (!fill || !background) return null;
+  const contrast = contrastRatio(
+    relativeLuminance(rgbTuple(fill)),
+    relativeLuminance(rgbTuple(background)),
+  );
+  return contrast >= minContrast ? null : SEPARATOR_THEME_COLORS.text;
+}

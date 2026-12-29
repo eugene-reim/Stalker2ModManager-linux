@@ -183,9 +183,10 @@ library, profile and separator layout is recorded in `decision-23`.
   over the rows: it is hidden when `scrollHeight <= clientHeight`, the thumb
   center and separator/mod markers share content-height proportions computed
   from actual row pixel offsets, only real separator colors or mod/status
-  colors show markers (no gray marker for uncolored separators), clicking a
-  marker centers its row, and geometry updates on scroll, resize, row,
-  collapse and filter changes. The color dialog has preset swatches, a picker,
+  colors show markers (no gray marker for uncolored separators; dark fills
+  keep their real color and gain a 1px readable theme outline when contrast
+  against the track is insufficient), clicking a marker centers its row, and
+  geometry updates on scroll, resize, row, collapse and filter changes. The color dialog has preset swatches, a picker,
   a validated hex field, live preview, reset and labelled controls. Settings
   toggles in the Mod list section control collapsible separators, collapsed
   separator summary, separator colors in the scroll bar and mod status marks

@@ -14,6 +14,7 @@ import { Check, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
 import {
   SEPARATOR_TINT_OPACITY,
+  markerContrastOutline as markerContrastOutlineTint,
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
@@ -599,6 +600,15 @@ export function separatorRowForeground(
   opacity = SEPARATOR_TINT_OPACITY,
 ): string {
   return separatorRowForegroundTint(color, panel, opacity);
+}
+
+/** Keeps the real marker fill while adding a readable ring for dark fills. */
+export function markerContrastOutline(
+  color: string | null | undefined,
+  track = THEME_COLORS.bg,
+  minContrast = 3,
+): string | null {
+  return markerContrastOutlineTint(color, track, minContrast);
 }
 
 export function ColorModal({

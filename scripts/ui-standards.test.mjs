@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   SEPARATOR_TINT_OPACITY,
+  markerContrastOutline,
   separatorRowBackground,
   separatorRowForeground,
 } from "../src/components/separator-tint.mjs";
@@ -448,6 +449,17 @@ test("soft separator tint mixes colors with the panel at 42% and keeps readable 
   const preview = exportedBlock(ui, "ColorModal");
   assert.match(preview, /separatorRowBackground\(/);
   assert.match(preview, /separatorRowForeground\(/);
+});
+
+test("marker contrast outline guards dark scrollbar markers without changing their fill", () => {
+  assert.equal(markerContrastOutline("#f1c40f"), null, "bright marker fills need no extra outline");
+  assert.equal(markerContrastOutline("#2c3e50"), "#e9e5d8", "dark marker fills get a readable theme outline");
+  assert.equal(markerContrastOutline("#121311"), "#e9e5d8", "near-track fills get a readable theme outline");
+  assert.equal(markerContrastOutline("var(--color-danger)"), null, "unparseable runtime colors keep their fill");
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assert.match(page, /markerContrastOutline\(/);
+  assert.match(page, /backgroundColor: mark\.color/);
+  assert.match(page, /boxShadow: mark\.outline/);
 });
 
 function parseRgbString(value) {
