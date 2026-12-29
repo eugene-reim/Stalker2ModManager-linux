@@ -1498,11 +1498,17 @@ try {
     const to = await target.boundingBox();
     assert.ok(from && to, `drag geometry missing for ${handleSelector} -> ${targetSelector}`);
     const overId = await target.evaluate((el) => el.getAttribute("data-entry-id"));
+    const previousStatus = await page.$eval('[role="status"]', (el) => (el.textContent ?? "").trim());
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(from.x + from.width / 2 + 8, from.y + from.height / 2 + 8, { steps: 2 });
     await page.waitForFunction(
-      () => (document.querySelector('[role="status"]')?.textContent ?? "").trim().length > 0,
+      (previousStatus) => {
+        const text = (document.querySelector('[role="status"]')?.textContent ?? "").trim();
+        return text.length > 0 && text !== previousStatus;
+      },
+      {},
+      previousStatus,
     );
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
     await page.waitForFunction(

@@ -181,6 +181,8 @@ export function buildRows({ groups, filtering, sepMode, collapsible, matchingMod
   return out;
 }
 
+// Mirrors @dnd-kit/sortable's arrayMove for validated non-negative indices,
+// keeping this pure helper free of the UI dependency.
 function arrayMoveIds(ids, from, to) {
   const next = [...ids];
   const [item] = next.splice(from, 1);

@@ -232,6 +232,23 @@ test("buildRows filters mods and separators by mode and separator name", () => {
     ["Alpha_separator:1", "one"],
   );
 
+  const collapsedGroups = buildGroups(
+    [sepEntry("Alpha", { collapsed: true }), modEntry("one"), sepEntry("Beta", { collapsed: true }), modEntry("two")],
+    byId,
+  );
+  assert.deepEqual(
+    buildRows({
+      groups: collapsedGroups,
+      filtering: true,
+      sepMode: "filter",
+      collapsible: true,
+      matchingModIds: matching,
+      query: "one",
+    }).map((row) => (row.kind === "mod" ? row.mod.id : `${row.separator.id}:${row.count}`)),
+    ["Alpha_separator:1", "one"],
+    "filtering shows matching mods even when their separator is collapsed",
+  );
+
   assert.deepEqual(
     buildRows({
       groups,
