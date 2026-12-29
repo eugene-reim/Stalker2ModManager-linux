@@ -23,6 +23,10 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
 - User approval precedes implementation. In Plan mode keep a cumulative
   checklist; classify follow-ups as clarification, replan or new work.
   Remove approved items only on explicit request.
+- Before implementing UI elements or visible UI behavior, build a prototype in
+  Doop (canvas `UQg9Sgi3eG`) and show it to the maintainer. Apply the
+  maintainer's corrections in Doop and implement in code only after explicit
+  approval of the prototype.
 - Approved implementation uses Orchestrator and isolated worktrees, with
   independent specification/code review and verification. Build is an explicit
   fallback, not an automatic bypass. See the agent definitions.
