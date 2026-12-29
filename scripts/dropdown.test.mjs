@@ -9,7 +9,7 @@ import {
   nextActiveIndex,
   shouldRestoreFocus,
   typeaheadIndex,
-} from "../src/components/dropdown-logic.ts";
+} from "../src/components/dropdown-logic.mjs";
 
 const viewport = { width: 1000, height: 800 };
 
@@ -198,6 +198,32 @@ test("shouldRestoreFocus is true only for escape and select", () => {
   assert.equal(shouldRestoreFocus("toggle"), false);
   assert.equal(shouldRestoreFocus("resize"), false);
   assert.equal(shouldRestoreFocus("scroll"), false);
+});
+
+test("dropdown logic is plain ESM with declarations and no .ts imports", () => {
+  const logic = readFileSync("src/components/dropdown-logic.mjs", "utf8");
+  const declarations = readFileSync("src/components/dropdown-logic.d.mts", "utf8");
+  assert.doesNotMatch(logic, /^\s*(export\s+)?(interface|type)\s/m);
+  assert.doesNotMatch(logic, /\bexport\s+(type|interface)\b/);
+  for (const name of [
+    "computeDropdownPosition",
+    "clampDropdownMinWidth",
+    "DROPDOWN_MAX_WIDTH",
+    "initialActiveIndex",
+    "nextActiveIndex",
+    "edgeActiveIndex",
+    "typeaheadIndex",
+    "shouldRestoreFocus",
+  ]) {
+    assert.match(logic, new RegExp(`export (function|const) ${name}\\b`));
+    assert.ok(declarations.includes(name), `dropdown-logic.d.mts must declare ${name}`);
+  }
+  const dropdown = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assert.match(dropdown, /from "\.\/dropdown-logic\.mjs"/);
+  assert.doesNotMatch(dropdown, /dropdown-logic(\.ts)?"/);
+  const testSource = readFileSync("scripts/dropdown.test.mjs", "utf8");
+  assert.match(testSource, /from "\.\.\/src\/components\/dropdown-logic\.mjs"/);
+  assert.doesNotMatch(testSource, /dropdown-logic\.ts/);
 });
 
 test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => {

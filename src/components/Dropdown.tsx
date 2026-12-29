@@ -22,7 +22,7 @@ import {
   type DropdownAnchor,
   type DropdownDismissReason,
   type DropdownPosition,
-} from "./dropdown-logic";
+} from "./dropdown-logic.mjs";
 
 export type DropdownRole = "menu" | "listbox";
 export type DropdownSize = "sm" | "md";

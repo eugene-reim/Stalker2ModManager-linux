@@ -1,38 +1,8 @@
 /**
  * Pure positioning, navigation and focus-policy helpers shared by every
- * dropdown surface. No DOM access so the logic runs under `node --test`.
+ * dropdown surface. Plain ESM so Node 20 tests can import it directly; the
+ * TypeScript declarations live in dropdown-logic.d.mts.
  */
-
-export interface DropdownAnchor {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width?: number;
-  height?: number;
-}
-
-export interface DropdownViewport {
-  width: number;
-  height: number;
-}
-
-export interface ComputeDropdownPositionInput {
-  anchor: DropdownAnchor;
-  menuHeight: number;
-  menuWidth?: number;
-  viewport: DropdownViewport;
-  align?: "start" | "end";
-  margin?: number;
-  offset?: number;
-}
-
-export interface DropdownPosition {
-  left: number;
-  top: number;
-  placement: "bottom" | "top";
-  maxHeight: number;
-}
 
 export function computeDropdownPosition({
   anchor,
@@ -42,12 +12,12 @@ export function computeDropdownPosition({
   align = "start",
   margin = 8,
   offset = 4,
-}: ComputeDropdownPositionInput): DropdownPosition {
+}) {
   const anchorWidth = anchor.width ?? Math.max(0, anchor.right - anchor.left);
   const width = menuWidth ?? anchorWidth;
   const belowSpace = viewport.height - anchor.bottom - offset - margin;
   const aboveSpace = anchor.top - offset - margin;
-  const placement: "bottom" | "top" = belowSpace >= menuHeight || belowSpace >= aboveSpace ? "bottom" : "top";
+  const placement = belowSpace >= menuHeight || belowSpace >= aboveSpace ? "bottom" : "top";
   const maxHeight = Math.max(0, Math.floor(placement === "bottom" ? belowSpace : aboveSpace));
   const renderedHeight = Math.min(menuHeight, maxHeight);
   let top = placement === "bottom" ? anchor.bottom + offset : anchor.top - offset - renderedHeight;
@@ -64,20 +34,14 @@ export function computeDropdownPosition({
   return { left, top, placement, maxHeight };
 }
 
-export interface DropdownNavItem {
-  label: string;
-  disabled?: boolean;
-  checked?: boolean;
-}
-
-export function initialActiveIndex(items: readonly DropdownNavItem[]): number | null {
+export function initialActiveIndex(items) {
   const checked = items.findIndex((item) => item.checked && !item.disabled);
   if (checked !== -1) return checked;
   const first = items.findIndex((item) => !item.disabled);
   return first === -1 ? null : first;
 }
 
-export function edgeActiveIndex(items: readonly DropdownNavItem[], fromEnd: boolean): number | null {
+export function edgeActiveIndex(items, fromEnd) {
   if (fromEnd) {
     for (let index = items.length - 1; index >= 0; index -= 1) {
       if (!items[index].disabled) return index;
@@ -90,11 +54,7 @@ export function edgeActiveIndex(items: readonly DropdownNavItem[], fromEnd: bool
   return null;
 }
 
-export function nextActiveIndex(
-  items: readonly DropdownNavItem[],
-  active: number | null,
-  delta: number,
-): number | null {
+export function nextActiveIndex(items, active, delta) {
   if (!items.length) return null;
   const currentValid =
     active !== null && active >= 0 && active < items.length && !items[active].disabled ? active : null;
@@ -110,15 +70,11 @@ export function nextActiveIndex(
   return index;
 }
 
-export function typeaheadIndex(
-  items: readonly DropdownNavItem[],
-  query: string,
-  startIndex: number | null,
-): number | null {
+export function typeaheadIndex(items, query, startIndex) {
   const needle = query.trim().toLowerCase();
   if (!needle || !items.length) return null;
   const start = startIndex === null || startIndex < 0 ? 0 : (startIndex + 1) % items.length;
-  const find = (match: (label: string) => boolean): number | null => {
+  const find = (match) => {
     for (let offset = 0; offset < items.length; offset += 1) {
       const index = (start + offset) % items.length;
       const item = items[index];
@@ -133,14 +89,11 @@ export function typeaheadIndex(
 export const DROPDOWN_MAX_WIDTH = 352;
 export const DROPDOWN_VIEWPORT_MARGIN = 8;
 
-export function clampDropdownMinWidth(minWidth: number, viewportWidth: number): number {
+export function clampDropdownMinWidth(minWidth, viewportWidth) {
   const viewportCap = Math.max(0, viewportWidth - DROPDOWN_VIEWPORT_MARGIN * 2);
   return Math.max(0, Math.min(minWidth, DROPDOWN_MAX_WIDTH, viewportCap));
 }
 
-export type FocusRestoreReason = "escape" | "select" | "outside" | "tab" | "blur";
-export type DropdownDismissReason = FocusRestoreReason | "toggle" | "resize" | "scroll";
-
-export function shouldRestoreFocus(reason: DropdownDismissReason): boolean {
+export function shouldRestoreFocus(reason) {
   return reason === "escape" || reason === "select";
 }
