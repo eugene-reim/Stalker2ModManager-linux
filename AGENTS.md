@@ -63,16 +63,23 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   Use ASCII hyphens and no emoji in code or documentation.
 
 ## Concurrent sessions and task claims
+
 - Local claims in `<git-common-dir>/s2mm/claims/<issue>.json` are shared by all
   worktrees and never committed; `S2MM_CLAIM_DIR` overrides the location. Each
   session writes only its own
   `<git-common-dir>/s2mm/sessions/<sessionId>.md`; never overwrite another
   session's file and never publish session IDs, paths or machine details.
-- Activation order: task preflight, local claim and public claim comment before
-  moving the issue to In Progress, creating a branch or worktree, or editing
-  code. Use `node scripts/s2mm-claim.mjs preflight <issue>` and
+- A session state file is only for same-session recovery after compaction or
+  resume. A fresh parent session after handoff recovers from GitHub issue
+  progress, recorded commits, branches/worktrees and reports.
+- Activation order: after duplicate and dependency checks confirm the issue
+  is eligible and unblocked, run task preflight, local claim and the public
+  claim comment before moving the issue to In Progress, creating a branch or
+  worktree, or editing code. Use
+  `node scripts/s2mm-claim.mjs preflight <issue>` and
   `node scripts/s2mm-claim.mjs claim <issue> --branch <branch> --worktree
-  <path>`. `/start` is read-only and only shows `status` and conflicts.
+  <path>`. `/start` is read-only and shows claims from `status` and conflicts
+  from `preflight <issue>`.
 - New task branches include the issue number: `feat/<issue>-slug`,
   `fix/<issue>-slug`, `chore/<issue>-slug`, `docs/<issue>-slug` or
   `release/<issue>-slug`; worktree directories contain `<issue>-slug`.

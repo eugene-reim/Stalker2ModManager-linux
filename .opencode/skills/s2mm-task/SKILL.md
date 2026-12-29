@@ -57,8 +57,9 @@ Use pinned Superpowers v7.0.2 (22f0b46) as written except these project adaptati
 6. At each package boundary record commit range, changed paths, review
    verdicts, exact test evidence, blockers and next action in an issue comment.
    Keep session IDs, scratch paths and pending operations in per-session state
-   at `<git-common-dir>/s2mm/sessions/<sessionId>.md`; never write a shared
-   snapshot or another session's file.
+   at `<git-common-dir>/s2mm/sessions/<sessionId>.md` for same-session
+   recovery after compaction or resume; never write a shared snapshot or
+   another session's file.
 7. Move to Verification after implementation. Check only acceptance criteria
    supported by evidence; reconcile plan deviations. Close the issue and mark
    Done only after applicable /check, runtime checks and reviewed PR merge.
@@ -77,5 +78,9 @@ TTL or auto-expiry. Local claims under `<git-common-dir>/s2mm/` and the
 per-session state files `sessions/<sessionId>.md` are local coordination only;
 never publish session IDs, personal paths or machine details to GitHub.
 Use /handoff if interrupted; preserve unfinished worktrees and the exact next
-action. Durable decisions are in docs/decisions/. A recorded decision is not
-authorization. Never publish credentials, personal paths or raw logs.
+action. A fresh parent session after handoff recovers from the GitHub issue,
+recorded commits, branches/worktrees and reports, not another session's
+private state file, whose ID it does not know; a session state file is only
+for same-session recovery after compaction or resume. Durable decisions are in
+docs/decisions/. A recorded decision is not authorization. Never publish
+credentials, personal paths or raw logs.

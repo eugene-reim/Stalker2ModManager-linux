@@ -167,9 +167,21 @@ function writeExclusiveAtomic(file, content) {
   }
 }
 
-export function claimTask({ claimDir, issue, sessionId, branch, worktree, note, now = Date.now() }) {
+export function claimTask({
+  claimDir,
+  issue,
+  sessionId,
+  branch,
+  worktree,
+  defaultWorktree = null,
+  note,
+  now = Date.now(),
+}) {
   if (!sessionId) throw new CliError("OPENCODE_SESSION_ID is required for claim");
-  if (!branch || !String(branch).trim()) throw new CliError("--branch is required for claim");
+  const branchValue = String(branch ?? "").trim();
+  if (!branchValue) throw new CliError("--branch is required for claim");
+  const worktreeValue = worktree == null ? null : String(worktree).trim() || null;
+  const defaultWorktreeValue = defaultWorktree == null ? null : String(defaultWorktree).trim() || null;
   mkdirSync(claimsSubdir(claimDir), { recursive: true });
   const file = claimPath(claimDir, issue);
   const timestamp = new Date(now).toISOString();
@@ -182,8 +194,8 @@ export function claimTask({ claimDir, issue, sessionId, branch, worktree, note, 
         ...existing,
         issue,
         sessionId,
-        branch: String(branch),
-        worktree: worktree ?? existing.worktree ?? null,
+        branch: branchValue,
+        worktree: worktreeValue ?? existing.worktree ?? null,
         note: note ?? existing.note ?? "",
         updatedAt: timestamp,
         transfers: Array.isArray(existing.transfers) ? existing.transfers : [],
@@ -194,8 +206,8 @@ export function claimTask({ claimDir, issue, sessionId, branch, worktree, note, 
     const created = {
       issue,
       sessionId,
-      branch: String(branch),
-      worktree: worktree ?? null,
+      branch: branchValue,
+      worktree: worktreeValue ?? defaultWorktreeValue ?? null,
       createdAt: timestamp,
       updatedAt: timestamp,
       note: note ?? "",
@@ -222,17 +234,18 @@ export function releaseClaim({ claimDir, issue, sessionId, force = false, now = 
 
 export function transferClaim({ claimDir, issue, sessionId, to, now = Date.now() }) {
   if (!sessionId) throw new CliError("OPENCODE_SESSION_ID is required for transfer");
-  if (!to || !String(to).trim()) throw new CliError("--to is required for transfer");
+  const target = String(to ?? "").trim();
+  if (!target) throw new CliError("--to is required for transfer");
   const file = claimPath(claimDir, issue);
   const existing = readClaimIfExists(file, issue);
   if (!existing) throw new CliError(`no active claim for issue #${issue}`);
   if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
   const timestamp = new Date(now).toISOString();
   const transfers = Array.isArray(existing.transfers) ? [...existing.transfers] : [];
-  transfers.push({ from: existing.sessionId, to: String(to), at: timestamp });
+  transfers.push({ from: existing.sessionId, to: target, at: timestamp });
   const updated = {
     ...existing,
-    sessionId: String(to),
+    sessionId: target,
     updatedAt: timestamp,
     transfers,
   };
@@ -331,7 +344,7 @@ export function preflightTask({
   }
 
   try {
-    const raw = runGh(["pr", "list", "--state", "open", "--json", "number,title,headRefName,body"], cwd);
+    const raw = runGh(["pr", "list", "--state", "open", "--limit", "1000", "--json", "number,title,headRefName,body"], cwd);
     const prs = JSON.parse(raw);
     for (const pr of Array.isArray(prs) ? prs : []) {
       if (prReferencesIssue(pr, issue)) {
@@ -405,7 +418,8 @@ export function preflightTask({
 
   return {
     issue,
-    ok: conflicts.length === 0,
+    ok: conflicts.length === 0 && warnings.length === 0,
+    incomplete: warnings.length > 0,
     sessionId,
     conflicts,
     warnings,
@@ -473,7 +487,8 @@ export function runCli(argv, options = {}) {
         issue,
         sessionId,
         branch: flags.branch,
-        worktree: flags.worktree ?? cwd,
+        worktree: flags.worktree,
+        defaultWorktree: cwd,
         note: flags.note,
         now,
       });
@@ -552,9 +567,14 @@ export function runCli(argv, options = {}) {
         writeOut(JSON.stringify(report));
       } else if (report.ok) {
         writeOut(`preflight ok: issue #${issue} has no conflicts`);
-      } else {
+      } else if (report.conflicts.length > 0) {
         writeOut(`preflight conflicts for issue #${issue}:`);
         for (const conflict of report.conflicts) writeOut(`  - [${conflict.type}] ${conflict.message}`);
+        if (report.warnings.length > 0) {
+          writeOut(`preflight incomplete: ${report.warnings.length} check(s) failed`);
+        }
+      } else {
+        writeOut(`preflight incomplete for issue #${issue}: checks could not complete`);
       }
       for (const warning of report.warnings) writeErr(`warning: ${warning.message}`);
       return report.ok ? 0 : 1;

@@ -7,9 +7,6 @@ permissions:
     resource: "*"
     effect: deny
   - action: edit
-    resource: "docs/STATE.md"
-    effect: allow
-  - action: edit
     resource: "AGENTS.md"
     effect: allow
   - action: edit
@@ -162,8 +159,9 @@ quota-based routing.
 Record active package identity and base before dispatch.
 As worker IDs become available, preserve their session IDs,
 worktrees and pending operations in your own per-session state file at
-`<git-common-dir>/s2mm/sessions/<sessionId>.md`; never write another
-session's file and never use shell redirection to bypass edit permissions.
+`<git-common-dir>/s2mm/sessions/<sessionId>.md` (same-session recovery after
+compaction or resume); never write another session's file and never use shell
+redirection to bypass edit permissions.
 
 Record completed package ranges, review status and evidence
 in the GitHub issue before starting the next package.
@@ -178,8 +176,9 @@ Within the original parent session, resume worker sessions
 using their sessionID when the SDD fix-loop calls for resuming. A fresh parent session cannot
 resume another parent's child through the subagent tool.
 
-After handoff to a fresh parent, recover from recorded commits,
-worktrees and reports. Do not start a replacement worker until
+After handoff to a fresh parent, recover from the GitHub issue, recorded
+commits, worktrees and reports; do not rely on another session's private
+state file. Do not start a replacement worker until
 the previous worker is confirmed idle or stopped.
 
 Subagent dispatch is asynchronous. Wait for delivered results;
@@ -207,10 +206,12 @@ Never silently switch to inline implementation.
 
 Runtime-enforced rules:
 
-- Edits are allowed only for `docs/STATE.md`, `AGENTS.md`, `docs/decisions/**`,
+- Edits are allowed only for `AGENTS.md`, `docs/decisions/**`,
   `.superpowers/sdd/**` and `.git/s2mm/**` (own per-session state only, never
-  another session's file); all other edits are denied. Never use shell
-  redirection to write around an edit restriction.
+  another session's file); all other edits are denied. `.git/s2mm/**` assumes
+  the primary checkout; a linked worktree's common dir lies outside it and
+  needs separate support. Never use shell redirection to write around an edit
+  restriction.
 - Subagents are allowed only for `explore`, `implementer`, `reviewer` and
   `verifier`.
 - Shell is allowed except `scripts/rebuild-restart-rpm.sh*`; only

@@ -12,7 +12,10 @@ new workers or repeat successful checks.
   `<git-common-dir>/s2mm/sessions/<sessionId>.md` with branch/HEAD, issue,
   phase, pending worker IDs, worktree paths, scratch artifacts and relevant
   decision IDs. Keep it compact, not a chronology; never overwrite another
-  session's file and do not publish machine-specific details.
+  session's file and do not publish machine-specific details. This file is
+  for same-session recovery after compaction or resume. A fresh parent session
+  after handoff cannot rely on it; it recovers from GitHub issue progress,
+  recorded commits, branches/worktrees and reports.
 - Preserve unfinished work and unresolved findings. Do not claim completion
   unless all applicable gates passed. Do not stage, commit, push or merge.
 - Post a short release comment on the issue, then release the local claim with

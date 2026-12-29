@@ -5,8 +5,10 @@ description: Load live S2MM state and next step
 Read-only startup. Reconcile current branch, HEAD, working tree and the active
 GitHub issue with your per-session state file if present.
 Treat a mismatched snapshot as historical.
-Show `node scripts/s2mm-claim.mjs status` and any claim, branch, worktree or PR
-conflict warnings; never claim or release an issue here.
+Run `node scripts/s2mm-claim.mjs status` for active claims and
+`node scripts/s2mm-claim.mjs preflight <issue>` (read-only) for the active or
+selected issue; show its claim, branch, worktree and PR conflicts.
+Never claim or release an issue here.
 Do not load `s2mm-task` or implementation skills.
 
 Reuse the collected Git output. Query Project #6 only for current work; when

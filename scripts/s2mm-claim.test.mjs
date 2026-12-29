@@ -27,10 +27,10 @@ function buildEnv(store, sessionId) {
   return env;
 }
 
-function runCliProcess(store, args, { sessionId } = {}) {
+function runCliProcess(store, args, { sessionId, cwd = store.root } = {}) {
   return spawnSync(process.execPath, [SCRIPT, ...args], {
     env: buildEnv(store, sessionId),
-    cwd: store.root,
+    cwd,
     encoding: "utf8",
   });
 }
@@ -68,6 +68,8 @@ function makePreflightOptions(
     branches = [],
     remoteBranches = [],
     worktrees = [],
+    failGit = null,
+    failGh = null,
     now = Date.now(),
   } = {},
 ) {
@@ -75,6 +77,7 @@ function makePreflightOptions(
   const ghCalls = [];
   const runGit = (args) => {
     gitCalls.push(args);
+    if (failGit && args[0] === failGit) throw new Error(`git ${failGit} failed (fixture)`);
     if (args[0] === "for-each-ref") {
       const refs = [...branches, ...remoteBranches];
       return refs.length ? `${refs.join("\n")}\n` : "";
@@ -86,6 +89,7 @@ function makePreflightOptions(
   };
   const runGh = (args) => {
     ghCalls.push(args);
+    if (failGh && args[0] === failGh) throw new Error(`gh ${failGh} failed (fixture)`);
     if (args[0] === "issue" && args[1] === "view") {
       return JSON.stringify({ number: Number(args[2]), state: issueState, title: "issue" });
     }
@@ -196,6 +200,60 @@ test("same session re-claim is idempotent and updates fields", () => {
   }
 });
 
+test("same-session re-claim without --worktree preserves the recorded worktree", () => {
+  const store = makeStore();
+  try {
+    const first = runCliProcess(
+      store,
+      ["claim", "155", "--branch", "feat/155-a", "--worktree", "/work/155-a"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(first.status, 0, output(first));
+    const other = join(store.root, "other");
+    mkdirSync(other, { recursive: true });
+    const again = runCliProcess(
+      store,
+      ["claim", "155", "--branch", "feat/155-b"],
+      { sessionId: "sess-a", cwd: other },
+    );
+    assert.equal(again.status, 0, output(again));
+    const after = readClaim(store, 155);
+    assert.equal(after.branch, "feat/155-b");
+    assert.equal(after.worktree, "/work/155-a");
+    const created = runCliProcess(
+      store,
+      ["claim", "156", "--branch", "feat/156-a"],
+      { sessionId: "sess-a", cwd: other },
+    );
+    assert.equal(created.status, 0, output(created));
+    assert.equal(readClaim(store, 156).worktree, other);
+  } finally {
+    store.cleanup();
+  }
+});
+test("claim trims branch and worktree input", () => {
+  const store = makeStore();
+  try {
+    const result = runCliProcess(
+      store,
+      ["claim", "157", "--branch", "  feat/157-trim  ", "--worktree", "  /work/157-trim  ", "--note", "ok"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(result.status, 0, output(result));
+    const claim = readClaim(store, 157);
+    assert.equal(claim.branch, "feat/157-trim");
+    assert.equal(claim.worktree, "/work/157-trim");
+    const blank = runCliProcess(
+      store,
+      ["claim", "158", "--branch", "   "],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(blank.status, 1);
+    assert.match(output(blank), /--branch is required/);
+  } finally {
+    store.cleanup();
+  }
+});
 test("concurrent claims by two sessions have exactly one winner", async () => {
   for (let round = 0; round < 3; round++) {
     const store = makeStore();
@@ -302,6 +360,30 @@ test("transfer rejects non-owner and records an owner transfer", () => {
   }
 });
 
+test("transfer trims the target session ID", () => {
+  const store = makeStore();
+  try {
+    const claim = runCliProcess(
+      store,
+      ["claim", "181", "--branch", "feat/181-a", "--worktree", "/work/181-a"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(claim.status, 0, output(claim));
+    const transferred = runCliProcess(
+      store,
+      ["transfer", "181", "--to", "  sess-b  "],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(transferred.status, 0, output(transferred));
+    const after = readClaim(store, 181);
+    assert.equal(after.sessionId, "sess-b");
+    assert.equal(after.transfers[0].to, "sess-b");
+    const released = runCliProcess(store, ["release", "181"], { sessionId: "sess-b" });
+    assert.equal(released.status, 0, output(released));
+  } finally {
+    store.cleanup();
+  }
+});
 test("status lists and details active claims with age in text and json", () => {
   const store = makeStore();
   try {
@@ -433,8 +515,81 @@ test("preflight passes on a clean fixture and reports json shape", () => {
     assert.equal(report.issue, 153);
     assert.equal(report.ok, true);
     assert.equal(report.sessionId, "sess-a");
+    assert.equal(report.incomplete, false);
     assert.deepEqual(report.conflicts, []);
     assert.ok(Array.isArray(report.warnings));
+  } finally {
+    store.cleanup();
+  }
+});
+test("preflight fails incomplete when GitHub checks fail", () => {
+  const store = makeStore();
+  try {
+    for (const [failGh, expected] of [
+      ["issue", /issue #153 state/],
+      ["pr", /open PRs/],
+    ]) {
+      const result = runCoreCli(["preflight", "153"], makePreflightOptions(store, { failGh }));
+      assert.equal(result.status, 1, `${failGh}: ${result.output}`);
+      assert.match(result.output, /preflight incomplete/i);
+      assert.doesNotMatch(result.output, /preflight ok/i);
+      assert.match(result.output, expected);
+      const json = runCoreCli(["preflight", "153", "--json"], makePreflightOptions(store, { failGh }));
+      assert.equal(json.status, 1);
+      const report = JSON.parse(json.stdout);
+      assert.equal(report.ok, false);
+      assert.equal(report.incomplete, true);
+      assert.deepEqual(report.conflicts, []);
+      assert.equal(report.warnings.length, 1);
+      assert.equal(report.warnings[0].type, "gh-error");
+      assert.match(report.warnings[0].message, expected);
+    }
+  } finally {
+    store.cleanup();
+  }
+});
+test("preflight fails incomplete when git checks fail", () => {
+  const store = makeStore();
+  try {
+    for (const [failGit, expected] of [
+      ["for-each-ref", /local and remote-tracking branches/],
+      ["worktree", /git worktrees/],
+    ]) {
+      const result = runCoreCli(["preflight", "153"], makePreflightOptions(store, { failGit }));
+      assert.equal(result.status, 1, `${failGit}: ${result.output}`);
+      assert.match(result.output, /preflight incomplete/i);
+      assert.doesNotMatch(result.output, /preflight ok/i);
+      assert.match(result.output, expected);
+      const json = runCoreCli(["preflight", "153", "--json"], makePreflightOptions(store, { failGit }));
+      assert.equal(json.status, 1);
+      const report = JSON.parse(json.stdout);
+      assert.equal(report.ok, false);
+      assert.equal(report.incomplete, true);
+      assert.deepEqual(report.conflicts, []);
+      assert.equal(report.warnings.length, 1);
+      assert.equal(report.warnings[0].type, "git-error");
+      assert.match(report.warnings[0].message, expected);
+    }
+  } finally {
+    store.cleanup();
+  }
+});
+test("preflight reports a corrupted claim as a claim-error conflict", () => {
+  const store = makeStore();
+  try {
+    mkdirSync(join(store.claimDir, "claims"), { recursive: true });
+    writeFileSync(claimFile(store, 153), "{ not json");
+    const result = runCoreCli(["preflight", "153"], makePreflightOptions(store));
+    assert.equal(result.status, 1);
+    assert.match(result.output, /claim-error/);
+    const json = runCoreCli(["preflight", "153", "--json"], makePreflightOptions(store));
+    assert.equal(json.status, 1);
+    const report = JSON.parse(json.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.incomplete, false);
+    assert.equal(report.conflicts.length, 1);
+    assert.equal(report.conflicts[0].type, "claim-error");
+    assert.match(report.conflicts[0].message, /corrupt/i);
   } finally {
     store.cleanup();
   }
@@ -619,7 +774,7 @@ test("preflight is read-only for git, GitHub fixtures and stored claims", () => 
     ]);
     assert.deepEqual(options.ghCalls, [
       ["issue", "view", "153", "--json", "state,number,title"],
-      ["pr", "list", "--state", "open", "--json", "number,title,headRefName,body"],
+      ["pr", "list", "--state", "open", "--limit", "1000", "--json", "number,title,headRefName,body"],
     ]);
   } finally {
     store.cleanup();

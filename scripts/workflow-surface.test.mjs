@@ -390,9 +390,14 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
   }
 
   const orchestrator = v2PermissionsBody("orchestrator");
-  for (const path of ["docs/STATE.md", "AGENTS.md", "docs/decisions/**", ".superpowers/sdd/**"]) {
+  for (const path of ["AGENTS.md", "docs/decisions/**", ".superpowers/sdd/**", ".git/s2mm/**"]) {
     v2Assert.ok(orchestrator.includes(path), `orchestrator Permissions must name ${path}`);
   }
+  v2Assert.doesNotMatch(
+    v2Agent("orchestrator"),
+    /action: edit\s+resource: "docs\/STATE\.md"\s+effect: allow/,
+  );
+  v2Assert.match(orchestrator, /primary checkout/);
   v2Assert.match(orchestrator, /all other edits are denied/i);
   v2Assert.match(
     orchestrator,
@@ -453,8 +458,10 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.match(agents, /feat\/<issue>-slug/);
   v2Assert.match(agents, /sessions\/<sessionId>\.md/);
   v2Assert.match(start, /node scripts\/s2mm-claim\.mjs status/);
+  v2Assert.match(start, /preflight <issue>/);
   v2Assert.match(start, /never claim/i);
   v2Assert.match(handoff, /sessions\/<sessionId>\.md/);
+  v2Assert.match(handoff, /fresh parent session/);
   v2Assert.match(handoff, /release comment/);
   v2Assert.match(handoff, /node scripts\/s2mm-claim\.mjs release <issue>/);
   v2Assert.match(handoff, /own session ID/);
@@ -480,6 +487,33 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.match(decision, /no TTL/i);
   v2Assert.match(decision, /release <issue> --force/);
   v2Assert.match(decision, /feat\/<issue>-slug/);
+  v2Assert.match(decision, /sessions\/<sessionId>\.md/);
+  v2Assert.match(decision, /duplicate search and\s+dependency review first;[\s\S]*preflight, claim/);
+  v2Assert.match(decision, /explicit maintainer confirmation/);
+  v2Assert.match(decision, /fresh parent session/);
+  v2Assert.match(decision, /does not read (?:issue )?comments/i);
+  const lifecycle = skill.slice(skill.indexOf("## Issue lifecycle"), skill.indexOf("## Recovery"));
+  const duplicate = lifecycle.indexOf("Search for duplicates");
+  const dependencies = lifecycle.indexOf("Review dependencies");
+  const preflight = lifecycle.indexOf("preflight <issue>");
+  const claim = lifecycle.indexOf("claim <issue>");
+  const comment = lifecycle.indexOf("claimed locally; branch <branch>");
+  const status = lifecycle.indexOf("Set Project #6 Status to In Progress");
+  for (const [name, index] of [
+    ["duplicate search", duplicate],
+    ["dependency review", dependencies],
+    ["preflight", preflight],
+    ["claim", claim],
+    ["claim comment", comment],
+    ["Status In Progress", status],
+  ]) {
+    v2Assert.ok(index >= 0, `skill lifecycle must contain ${name}`);
+  }
+  v2Assert.ok(duplicate < dependencies, "duplicate search must precede dependency review");
+  v2Assert.ok(dependencies < preflight, "dependency review must precede preflight");
+  v2Assert.ok(preflight < claim, "preflight must precede claim");
+  v2Assert.ok(claim < comment, "claim must precede the claim comment");
+  v2Assert.ok(comment < status, "claim comment must precede Status In Progress");
 });
 v2Test("V4: shared mutable STATE instruction is gone", () => {
   const stale = [
