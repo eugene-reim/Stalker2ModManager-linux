@@ -2070,16 +2070,39 @@ fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Re
     Ok(())
 }
 
-fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
-    ensure_no_active_run(c)?;
-    let mods_dir = c.mods_dir();
-    if !mo2::is_separator_folder(id) || !mods_dir.join(id).is_dir() {
+fn resolve_separator_dir(mods_dir: &Path, id: &str) -> Result<PathBuf> {
+    if !mo2::is_modlist_name_valid(id) || !mo2::is_separator_folder(id) {
         bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
+        ));
+    }
+    let not_found = || {
+        anyhow!(tr!(
             "Separator not found: {id}",
             "Разделитель не найден: {id}",
             id = id
+        ))
+    };
+    let root = std::fs::canonicalize(mods_dir).map_err(|_| not_found())?;
+    let dir = mods_dir.join(id);
+    if !dir.is_dir() {
+        return Err(not_found());
+    }
+    let resolved = std::fs::canonicalize(&dir).map_err(|_| not_found())?;
+    if resolved == root || !resolved.starts_with(&root) {
+        bail!(tr!(
+            "Invalid separator folder name",
+            "Недопустимое имя папки разделителя"
         ));
     }
+    Ok(resolved)
+}
+
+fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
+    ensure_no_active_run(c)?;
+    let mods_dir = c.mods_dir();
+    resolve_separator_dir(&mods_dir, id)?;
     let display = name.trim();
     if display.is_empty() {
         bail!(tr!(
@@ -2172,13 +2195,7 @@ fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
 fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
     ensure_no_active_run(c)?;
     let mods_dir = c.mods_dir();
-    if !mo2::is_separator_folder(id) || !mods_dir.join(id).is_dir() {
-        bail!(tr!(
-            "Separator not found: {id}",
-            "Разделитель не найден: {id}",
-            id = id
-        ));
-    }
+    resolve_separator_dir(&mods_dir, id)?;
     let display = mo2::separator_display_name(id).to_string();
     library::remove_separator_folder(&mods_dir, id)?;
     let root = c.profiles_root();
@@ -2196,13 +2213,7 @@ fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
 
 fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Result<()> {
     let mods_dir = c.mods_dir();
-    if !mo2::is_separator_folder(id) || !mods_dir.join(id).is_dir() {
-        bail!(tr!(
-            "Separator not found: {id}",
-            "Разделитель не найден: {id}",
-            id = id
-        ));
-    }
+    let separator_dir = resolve_separator_dir(&mods_dir, id)?;
     let argb = match color {
         Some(value) => Some(mo2::hex_color_to_argb(value.trim()).ok_or_else(|| {
             anyhow!(tr!(
@@ -2213,7 +2224,7 @@ fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Resu
         })?),
         None => None,
     };
-    let meta_path = mods_dir.join(id).join("meta.ini");
+    let meta_path = separator_dir.join("meta.ini");
     let backup_dir = c.paths.data.join("meta-ini-backups");
     if let Some(warning) =
         library::write_separator_color(&meta_path, argb, Some(&backup_dir))?
@@ -2487,7 +2498,7 @@ fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView
     if c.db.find_mod(id).is_none() {
         bail!(tr!("Mod not found", "Мод не найден"));
     }
-    let original_mods = c.db.mods.clone();
+    let original_db = c.db.clone();
     let original_profile = c.profile.clone();
     let original_meta_path = library::mod_content_dir(&c.mods_dir(), id).join("meta.ini");
     let original_meta = std::fs::read(&original_meta_path).ok();
@@ -2587,8 +2598,15 @@ fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView
                     let _ = std::fs::remove_file(&restore_meta_path);
                 }
             }
-            c.db.mods = original_mods;
+            c.db = original_db.clone();
             c.profile = original_profile;
+            if let Err(restore_error) = persistence::write_recovery(&c.paths.data, &original_db) {
+                let message = tr!(
+                    "Restoring the previous recovery snapshot failed: {restore_error:#}",
+                    "Не удалось восстановить предыдущий снимок восстановления: {restore_error:#}"
+                );
+                return Err(error.context(message));
+            }
             Err(error)
         }
     }
@@ -7558,6 +7576,131 @@ mod separator_tests {
             "{error:#}"
         );
         ensure_no_active_run_with(&core, || false).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separator_commands_reject_absolute_traversal_and_non_separator_ids() {
+        let (root, mut core) = fixture("path-validation");
+        add_separator_folder(&root, "Group_separator", None);
+        save_active(
+            &mut core,
+            &root,
+            vec![
+                mod_entry("Mod A", true),
+                sep_entry("Group_separator"),
+                mod_entry("Mod B", true),
+            ],
+            Default::default(),
+        );
+
+        let outside = root.join("outside_separator");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_meta = outside.join("meta.ini");
+        std::fs::write(&outside_meta, "[General]\r\nkeep=outside\r\n").unwrap();
+        let absolute = outside.to_string_lossy().into_owned();
+
+        let traversal_dir = root.join("data/outside_separator");
+        std::fs::create_dir_all(&traversal_dir).unwrap();
+        let traversal_meta = traversal_dir.join("meta.ini");
+        std::fs::write(&traversal_meta, "[General]\r\nkeep=traversal\r\n").unwrap();
+        let traversal = "../outside_separator".to_string();
+
+        let symlink_id = "Link_separator";
+        std::os::unix::fs::symlink(&outside, root.join("data/mods").join(symlink_id)).unwrap();
+
+        for id in [absolute.as_str(), traversal.as_str(), symlink_id, "Mod A", "Group"] {
+            assert!(
+                set_separator_color_impl(&mut core, id, Some("#112233")).is_err(),
+                "set_separator_color accepted invalid id {id}"
+            );
+            assert!(
+                rename_separator_impl(&mut core, id, "Renamed").is_err(),
+                "rename_separator accepted invalid id {id}"
+            );
+            assert!(
+                remove_separator_impl(&mut core, id).is_err(),
+                "remove_separator accepted invalid id {id}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&outside_meta).unwrap(),
+            "[General]\r\nkeep=outside\r\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&traversal_meta).unwrap(),
+            "[General]\r\nkeep=traversal\r\n"
+        );
+        assert!(outside.is_dir());
+        assert!(traversal_dir.is_dir());
+        assert!(root.join("data/mods/Mod A").is_dir());
+        assert!(root.join("data/mods/Group_separator").is_dir());
+        assert!(!root.join("data/mods/Renamed_separator").exists());
+        assert_eq!(core.db.settings.last_separator_color, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_mod_rollback_restores_recovery_snapshot_after_primary_write_failure() {
+        let (root, mut core) = fixture("update-rollback");
+        let data = root.join("data");
+        let library = data.join("mods");
+        let original_meta_path = library.join("Mod A/meta.ini");
+        let original_meta = "[General]\r\nversion=1.0\r\nnotes=old\r\n";
+        std::fs::write(&original_meta_path, original_meta).unwrap();
+        {
+            let mod_a = core.db.mods.iter_mut().find(|m| m.id == "Mod A").unwrap();
+            mod_a.version = Some("1.0".into());
+            mod_a.notes = "old".into();
+            mod_a.summary = Some("original summary".into());
+            mod_a.installed_at = 1234;
+            mod_a.updated_at = 1234;
+        }
+        core.save().unwrap();
+
+        std::fs::remove_file(data.join("state.json")).unwrap();
+        std::fs::create_dir(data.join("state.json")).unwrap();
+
+        let patch = ModPatch {
+            name: Some("Renamed Mod".into()),
+            version: Some("9.9".into()),
+            notes: Some("new".into()),
+            category: Some("New Category".into()),
+            nexus_mod_id: None,
+            excluded_files: None,
+            dll_targets: None,
+            forced_files: None,
+            forced_dirs: None,
+        };
+        assert!(update_mod_impl(&mut core, "Mod A", patch).is_err());
+
+        assert!(library.join("Mod A/content.txt").is_file());
+        assert!(!library.join("Renamed Mod").exists());
+        assert_eq!(
+            std::fs::read_to_string(&original_meta_path).unwrap(),
+            original_meta
+        );
+
+        std::fs::remove_dir(data.join("state.json")).unwrap();
+        let (restored, _) = crate::persistence::load(&data, &library).unwrap();
+        let mod_a = restored
+            .find_mod("Mod A")
+            .expect("original mod ID must survive rollback");
+        assert_eq!(mod_a.name, "Mod A");
+        assert_eq!(mod_a.version.as_deref(), Some("1.0"));
+        assert_eq!(mod_a.notes, "old");
+        assert_eq!(mod_a.summary.as_deref(), Some("original summary"));
+        assert_eq!(mod_a.installed_at, 1234);
+        assert_eq!(mod_a.updated_at, 1234);
+        assert!(restored.find_mod("Renamed Mod").is_none());
+        assert_eq!(std::fs::read(library.join("Mod A/content.txt")).unwrap(), b"x");
+        assert_eq!(
+            std::fs::read_to_string(&original_meta_path).unwrap(),
+            original_meta
+        );
+        let modlist = std::fs::read_to_string(data.join("profiles/Default/modlist.txt")).unwrap();
+        assert!(modlist.contains("+Mod A\r\n"), "{modlist}");
+        assert!(!modlist.contains("Renamed Mod"), "{modlist}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

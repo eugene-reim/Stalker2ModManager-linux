@@ -47,8 +47,6 @@ export const api = {
   removeMods: (ids: string[]) => invoke<AppState>("remove_mods", { ids }),
   setEnabled: (ids: string[], enabled: boolean) => invoke<AppState>("set_enabled", { ids, enabled }),
   reorderEntries: (ids: string[]) => invoke<AppState>("reorder_entries", { ids }),
-  // Temporary wrapper for pages that still pass mod ids until the entries UI lands.
-  reorderMods: (ids: string[]) => invoke<AppState>("reorder_entries", { ids }),
   createSeparator: (name: string, aboveId: string | null = null) =>
     invoke<AppState>("create_separator", { name, aboveId }),
   renameSeparator: (id: string, name: string) => invoke<AppState>("rename_separator", { id, name }),

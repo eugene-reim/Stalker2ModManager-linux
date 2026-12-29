@@ -591,6 +591,50 @@ try {
   console.log("PASS separator create, collapse, filter, color, rename, send, remove and settings flows");
 
   await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Create separator above");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await page.type('input[placeholder="For example, Gameplay"]', "Swap Group");
+  await clickButton("Create");
+  await page.waitForSelector('[data-separator-id="Swap Group_separator"]');
+  await page.evaluate(() => {
+    [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim().startsWith("Conflicts")).click();
+  });
+  await page.waitForFunction(() => document.querySelectorAll("main li button").length > 0);
+  const clickedSwap = await page.evaluate(() => {
+    const row = [...document.querySelectorAll("main li")].find(
+      (item) =>
+        item.textContent.includes("Zone Survival Overhaul") &&
+        item.textContent.includes("Realistic Ballistics"),
+    );
+    const button = [...(row?.querySelectorAll("button") ?? [])].find((node) => node.textContent.trim() === "Swap");
+    if (!button) return false;
+    button.click();
+    return true;
+  });
+  assert.ok(clickedSwap, "conflict swap button for the overhaul/ballistics pair not found");
+  await page.evaluate(() => {
+    [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim().startsWith("Mods")).click();
+  });
+  await page.waitForFunction(() => {
+    const order = [...document.querySelectorAll("[data-entry-id]")].map((el) => el.getAttribute("data-entry-id"));
+    return order.indexOf("Swap Group_separator") >= 0 && order.indexOf("overhaul") > order.indexOf("ballistics");
+  });
+  const conflictOrder = await entryOrder();
+  assert.ok(
+    conflictOrder.indexOf("Swap Group_separator") < conflictOrder.indexOf("ballistics"),
+    `conflict swap moved the separator: ${JSON.stringify(conflictOrder)}`,
+  );
+  assert.equal(
+    conflictOrder.indexOf("overhaul"),
+    conflictOrder.indexOf("ballistics") + 1,
+    `loser must move immediately after the winner: ${JSON.stringify(conflictOrder)}`,
+  );
+  console.log("PASS conflict swap preserves separators in the combined entry order");
+
+  await open("lang=en");
   await clickNav("Settings");
   const language = '[aria-haspopup="listbox"]';
   await page.waitForSelector(language);

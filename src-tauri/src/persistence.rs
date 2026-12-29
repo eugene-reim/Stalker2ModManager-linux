@@ -28,7 +28,7 @@ pub fn save(data: &Path, db: &Db) -> Result<()> {
         }
     }
     // This snapshot is independently replaceable even when state.json is locked.
-    write_json(&data.join("state.recovery.json"), db)?;
+    write_recovery(data, db)?;
     let primary = data.join("state.json");
     if primary.is_file() {
         let bytes = std::fs::read(&primary)?;
@@ -58,6 +58,11 @@ pub fn save(data: &Path, db: &Db) -> Result<()> {
         )
     })?;
     Ok(())
+}
+
+/// Writes the reloadable recovery snapshot without touching the primary state.
+pub fn write_recovery(data: &Path, db: &Db) -> Result<()> {
+    write_json(&data.join("state.recovery.json"), db)
 }
 
 /// Configured library folder, falling back to `<data>/mods`.
