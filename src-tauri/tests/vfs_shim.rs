@@ -146,6 +146,17 @@ fn assert_success(output: &Output) {
     );
 }
 
+fn probe_compile_command(
+    compiler: &str,
+    helper: &Path,
+    source: &Path,
+    extra_args: &[&str],
+) -> Command {
+    let mut command = Command::new(compiler);
+    command.arg("-o").arg(helper).arg(source).args(extra_args);
+    command
+}
+
 fn compile_c_probe_arch(dir: &Path, name: &str, source: &str, extra_args: &[&str]) -> PathBuf {
     let source_path = dir.join(format!("{name}.c"));
     let helper = dir.join(name);
@@ -154,11 +165,7 @@ fn compile_c_probe_arch(dir: &Path, name: &str, source: &str, extra_args: &[&str
         .into_iter()
         .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
         .expect("C compiler for the VFS probe");
-    let build = Command::new(compiler)
-        .args(extra_args)
-        .arg("-o")
-        .arg(&helper)
-        .arg(&source_path)
+    let build = probe_compile_command(compiler, &helper, &source_path, extra_args)
         .output()
         .unwrap();
     assert!(
@@ -171,6 +178,25 @@ fn compile_c_probe_arch(dir: &Path, name: &str, source: &str, extra_args: &[&str
 
 fn compile_c_probe(dir: &Path, name: &str, source: &str) -> PathBuf {
     compile_c_probe_arch(dir, name, source, &[])
+}
+
+#[test]
+fn probe_compile_links_libraries_after_source() {
+    let helper = Path::new("/tmp/libprobe.so");
+    let source = Path::new("/tmp/probe.c");
+    let command = probe_compile_command("cc", helper, source, &["-shared", "-fPIC", "-ldl"]);
+    let args: Vec<_> = command.get_args().collect();
+    let output_flag_pos = args.iter().position(|arg| *arg == "-o").unwrap();
+    let source_pos = args.iter().position(|arg| *arg == source).unwrap();
+    let libdl_pos = args.iter().position(|arg| *arg == "-ldl").unwrap();
+    assert!(
+        output_flag_pos < source_pos,
+        "-o must precede source: {args:?}"
+    );
+    assert!(
+        source_pos < libdl_pos,
+        "library flags must follow source: {args:?}"
+    );
 }
 
 // Test-only LD_PRELOAD library that fails every truncation entry point with
