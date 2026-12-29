@@ -433,12 +433,12 @@ test("soft separator tint mixes colors with the panel at 42% and keeps readable 
   const fg = separatorRowForeground("#e0a526");
   assert.equal(fg, "#e9e5d8", "light text reads best on the muted accent tint");
   assert.notEqual(fg, separatorRowForeground("#ffffff"), "very bright tints may switch to dark text");
-  for (const color of ["#e0a526", "#ffffff", "#000000", "#7f8c8d"]) {
+  for (const color of ["#e0a526", "#f1c40f", "#ffffff", "#00ff00", "#000000", "#7f8c8d", "#ffffff33"]) {
     const background = separatorRowBackground(color);
     const foreground = separatorRowForeground(color);
     assert.ok(
-      contrastRatioRgb(parseRgbString(foreground), parseRgbString(background)) >= 3.5,
-      `${color} tint needs readable foreground contrast: ${background} / ${foreground}`,
+      contrastRatioRgb(parseRgbString(foreground), parseRgbString(background)) >= 4.5,
+      `${color} tint needs WCAG AA foreground contrast: ${background} / ${foreground}`,
     );
   }
 
@@ -455,6 +455,16 @@ test("marker contrast outline guards dark scrollbar markers without changing the
   assert.equal(markerContrastOutline("#f1c40f"), null, "bright marker fills need no extra outline");
   assert.equal(markerContrastOutline("#2c3e50"), "#e9e5d8", "dark marker fills get a readable theme outline");
   assert.equal(markerContrastOutline("#121311"), "#e9e5d8", "near-track fills get a readable theme outline");
+  assert.equal(
+    markerContrastOutline("#ffffff33"),
+    "#e9e5d8",
+    "translucent bright marker fills composite over the track before measuring contrast",
+  );
+  assert.equal(
+    markerContrastOutline("#ffffff33", "#191a16", 3),
+    "#e9e5d8",
+    "translucent fills composite over a custom track color too",
+  );
   assert.equal(markerContrastOutline("var(--color-danger)"), null, "unparseable runtime colors keep their fill");
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   assert.match(page, /markerContrastOutline\(/);
@@ -488,6 +498,8 @@ test("separator rows show aligned entry priorities and drop child group highligh
   assert.match(page, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
   assert.match(page, /separatorRowBackground\(separator\.color\)/);
   assert.match(page, /separatorRowForeground\(separator\.color\)/);
+  assert.doesNotMatch(page, /w-7 text-right font-mono text-xs opacity-80/);
+  assert.doesNotMatch(page, /shrink-0 font-mono text-xs opacity-80/);
   assert.doesNotMatch(page, /separatorHighlightGroup/);
   assert.doesNotMatch(page, /highlightedGroup/);
   assert.doesNotMatch(page, /hoveredSeparator/);

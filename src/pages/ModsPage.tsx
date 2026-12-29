@@ -510,7 +510,7 @@ function SeparatorRow({
           <GripVertical size={16} />
         </IconButton>
       )}
-      <span className="w-7 text-right font-mono text-xs opacity-80">{String(separator.priority).padStart(2, "0")}</span>
+      <span className="w-7 text-right font-mono text-xs">{String(separator.priority).padStart(2, "0")}</span>
       {collapsible && (
         <IconButton
           label={expanded ? t("mods.separator.collapse", { name: separator.name }) : t("mods.separator.expand", { name: separator.name })}
@@ -529,7 +529,7 @@ function SeparatorRow({
       <span className="min-w-0 flex-1 truncate font-semibold" title={separator.name}>
         {separator.name}
       </span>
-      <span className="shrink-0 font-mono text-xs opacity-80" title={tp("mods.separator.mods", count)}>
+      <span className="shrink-0 font-mono text-xs" title={tp("mods.separator.mods", count)}>
         {tp("mods.separator.mods", count)}
       </span>
       {summary && (

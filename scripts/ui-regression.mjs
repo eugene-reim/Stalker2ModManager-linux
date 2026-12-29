@@ -644,10 +644,16 @@ try {
   const brightColors = await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => {
     const rowStyle = getComputedStyle(el);
     const button = el.querySelector("button[aria-expanded]");
+    const priority = el.querySelector("span.w-7");
+    const count = el.querySelector("span.shrink-0.font-mono");
     return {
       background: rowStyle.backgroundColor,
       text: rowStyle.color,
       button: button ? getComputedStyle(button).color : "",
+      priorityColor: priority ? getComputedStyle(priority).color : "",
+      priorityOpacity: priority ? getComputedStyle(priority).opacity : "",
+      countColor: count ? getComputedStyle(count).color : "",
+      countOpacity: count ? getComputedStyle(count).opacity : "",
     };
   });
   assert.equal(brightColors.background, "rgb(116, 97, 19)", "separator surface uses the 42% soft tint");
@@ -658,6 +664,16 @@ try {
   assert.ok(
     contrastRatio(brightColors.button, brightColors.background) >= 4.5,
     `separator icon must inherit readable contrast: ${JSON.stringify(brightColors)}`,
+  );
+  assert.equal(brightColors.priorityOpacity, "1", "separator priority text must not lower contrast with opacity");
+  assert.ok(
+    contrastRatio(brightColors.priorityColor, brightColors.background) >= 4.5,
+    `separator priority needs readable contrast: ${JSON.stringify(brightColors)}`,
+  );
+  assert.equal(brightColors.countOpacity, "1", "separator count text must not lower contrast with opacity");
+  assert.ok(
+    contrastRatio(brightColors.countColor, brightColors.background) >= 4.5,
+    `separator count needs readable contrast: ${JSON.stringify(brightColors)}`,
   );
   await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
   await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
@@ -1209,6 +1225,103 @@ try {
     const rowRect = row.getBoundingClientRect();
     return Math.abs(rowRect.top + rowRect.height / 2 - (containerRect.top + container.clientHeight / 2)) <= 2;
   });
+  const markerPosition = (markerLabel, rowId) =>
+    page.evaluate(
+      ({ markerLabel, rowId }) => {
+        const container = document.querySelector(".mod-list-scroll");
+        const row = [...container.querySelectorAll("[data-entry-id]")].find(
+          (element) => element.getAttribute("data-entry-id") === rowId,
+        );
+        const marker = document.querySelector(`[aria-label="${markerLabel}"]`);
+        if (!container || !row || !marker) return null;
+        const track = marker.parentElement;
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const trackRect = track.getBoundingClientRect();
+        const markerRect = marker.getBoundingClientRect();
+        const contentHeight = container.scrollHeight;
+        const rowCenter = rowRect.top - containerRect.top + container.scrollTop + rowRect.height / 2;
+        return {
+          contentHeight,
+          overflow: contentHeight > container.clientHeight,
+          expected: (rowCenter / contentHeight) * trackRect.height,
+          actual: markerRect.top + markerRect.height / 2 - trackRect.top,
+        };
+      },
+      { markerLabel, rowId },
+    );
+  const waitMarkerAligned = (markerLabel, rowId) =>
+    page.waitForFunction(
+      ({ markerLabel, rowId }) => {
+        const container = document.querySelector(".mod-list-scroll");
+        const row = [...container.querySelectorAll("[data-entry-id]")].find(
+          (element) => element.getAttribute("data-entry-id") === rowId,
+        );
+        const marker = document.querySelector(`[aria-label="${markerLabel}"]`);
+        if (!container || !row || !marker) return false;
+        const track = marker.parentElement;
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const trackRect = track.getBoundingClientRect();
+        const markerRect = marker.getBoundingClientRect();
+        const contentHeight = container.scrollHeight;
+        const rowCenter = rowRect.top - containerRect.top + container.scrollTop + rowRect.height / 2;
+        const expected = (rowCenter / contentHeight) * trackRect.height;
+        const actual = markerRect.top + markerRect.height / 2 - trackRect.top;
+        return Math.abs(actual - expected) <= 1.5;
+      },
+      {},
+      { markerLabel, rowId },
+    );
+
+  const beforeCollapse = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(beforeCollapse && beforeCollapse.overflow, "scrollbar marker visible before collapse");
+  await page.click('[data-separator-id="BelowBar_separator"] button[aria-label^="Collapse BelowBar"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="weight"]'));
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterCollapse = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterCollapse, "Dark separator marker remains after collapse");
+  assert.ok(afterCollapse.contentHeight < beforeCollapse.contentHeight, "collapse reduces scroll content height");
+  assert.equal(afterCollapse.overflow, true, "collapsed list still overflows in the short viewport");
+  assert.ok(
+    Math.abs(afterCollapse.actual - afterCollapse.expected) <= 1.5,
+    `marker realigns after collapse: ${JSON.stringify(afterCollapse)}`,
+  );
+  assert.ok(
+    Math.abs(afterCollapse.actual - beforeCollapse.actual) > 2,
+    "collapse updates marker position from the new DOM",
+  );
+  await page.click('[data-separator-id="BelowBar_separator"] button[aria-label^="Expand BelowBar"]');
+  await page.waitForSelector('[data-mod-id="weight"]');
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterExpand = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterExpand && afterExpand.overflow, "scrollbar marker visible after expand");
+  assert.ok(
+    Math.abs(afterExpand.contentHeight - beforeCollapse.contentHeight) <= 1,
+    "expand restores scroll content height",
+  );
+  assert.ok(
+    Math.abs(afterExpand.actual - beforeCollapse.actual) <= 1.5,
+    `expand restores marker alignment: ${JSON.stringify({ beforeCollapse, afterExpand })}`,
+  );
+  await page.type('[aria-label="Search mods"]', "hud");
+  await page.waitForFunction(() => !document.querySelector(".mod-list-scrollbar"));
+  assert.equal(await page.$(".mod-list-scrollbar"), null, "filter change hides overlay when the list no longer overflows");
+  await page.click('[aria-label="Search mods"]', { count: 3 });
+  await page.keyboard.press("Backspace");
+  await page.waitForFunction(() => !document.body.innerText.includes("Separators:"));
+  await page.waitForSelector(".mod-list-scrollbar");
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterFilter = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterFilter && afterFilter.overflow, "scrollbar overlay returns after clearing the filter");
+  assert.ok(
+    Math.abs(afterFilter.contentHeight - beforeCollapse.contentHeight) <= 1,
+    "clearing the filter restores scroll content height",
+  );
+  assert.ok(
+    Math.abs(afterFilter.actual - afterFilter.expected) <= 1.5,
+    `filter clear restores marker alignment: ${JSON.stringify(afterFilter)}`,
+  );
   await page.setViewport({ width: 1320, height: 840 });
   await page.waitForFunction(() => !document.querySelector(".mod-list-scrollbar"));
   console.log("PASS scrollbar overlay hidden without overflow, aligned markers and click centering");

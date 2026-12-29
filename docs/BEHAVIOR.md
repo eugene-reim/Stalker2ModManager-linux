@@ -147,9 +147,10 @@ library, profile and separator layout is recorded in `decision-23`.
   folder and removes the entry and collapsed name from every profile; its
   mods stay in the list. Color writes the raw QColor and remembers
   `lastSeparatorColor` in settings; reset removes the key. Send moves selected
-  mods, in current list order, to the end of the target separator group.
-  Reorder accepts the combined mod and separator order and appends missing
-  entries. Invalid, missing and non-separator targets are rejected.
+  entries (mods or separators), preserving current list order, to the end of
+  the target separator group; selecting the target separator itself is
+  ignored. Reorder accepts the combined mod and separator order and appends
+  missing entries. Invalid, missing and non-separator targets are rejected.
 - Separator UI: rows show drag handle, a two-digit sequential entry priority
   aligned with mod rows, name, mod count, collapse chevron and an actions
   menu; double-click toggles collapse. Stored separator colors stay

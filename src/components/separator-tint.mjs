@@ -64,16 +64,22 @@ export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.pan
   const rgb = tintRgb(color, panel, opacity);
   if (!rgb) return SEPARATOR_THEME_COLORS.text;
   const background = relativeLuminance(rgb);
-  const dark = relativeLuminance(rgbTuple(parseHexColor(SEPARATOR_THEME_COLORS.bg)));
-  const light = relativeLuminance(rgbTuple(parseHexColor(SEPARATOR_THEME_COLORS.text)));
-  return contrastRatio(light, background) >= contrastRatio(dark, background)
-    ? SEPARATOR_THEME_COLORS.text
-    : SEPARATOR_THEME_COLORS.bg;
+  const themeDark = SEPARATOR_THEME_COLORS.bg;
+  const themeLight = SEPARATOR_THEME_COLORS.text;
+  const dark = relativeLuminance(rgbTuple(parseHexColor(themeDark)));
+  const light = relativeLuminance(rgbTuple(parseHexColor(themeLight)));
+  const preferred = contrastRatio(light, background) >= contrastRatio(dark, background) ? themeLight : themeDark;
+  const preferredLum = preferred === themeLight ? light : dark;
+  if (contrastRatio(preferredLum, background) >= 4.5) return preferred;
+  const white = relativeLuminance([255, 255, 255]);
+  const black = relativeLuminance([0, 0, 0]);
+  return contrastRatio(white, background) >= contrastRatio(black, background) ? "#ffffff" : "#000000";
 }
 
 /**
- * Scrollbar markers keep their real fill color; when that fill does not reach
- * 3:1 contrast against the dark track, add a readable theme-colored 1px ring.
+ * Scrollbar markers keep their real fill color; compositing translucent fills
+ * over the track first, add a readable theme-colored 1px ring when contrast
+ * does not reach 3:1.
  */
 export function markerContrastOutline(
   color,
@@ -83,9 +89,12 @@ export function markerContrastOutline(
   const fill = parseHexColor(color);
   const background = parseHexColor(track);
   if (!fill || !background) return null;
-  const contrast = contrastRatio(
-    relativeLuminance(rgbTuple(fill)),
-    relativeLuminance(rgbTuple(background)),
-  );
+  const trackLum = relativeLuminance(rgbTuple(background));
+  const composited = /** @type {[number, number, number]} */ ([
+    background.r * (1 - fill.a) + fill.r * fill.a,
+    background.g * (1 - fill.a) + fill.g * fill.a,
+    background.b * (1 - fill.a) + fill.b * fill.a,
+  ]);
+  const contrast = contrastRatio(relativeLuminance(composited), trackLum);
   return contrast >= minContrast ? null : SEPARATOR_THEME_COLORS.text;
 }
