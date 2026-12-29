@@ -40,9 +40,11 @@ produced a second source of truth for shared metadata.
   longer written.
 - Profiles are MO2 folders `profiles/<Name>/modlist.txt` and `settings.ini`.
   The folder name is the profile id and name. `modlist.txt` uses the MO2
-  header, CRLF, highest priority first (reversed from S2MM's top-to-bottom
-  entry order), `+`/`-` for disabled state and always `+` for separators;
-  `*` reads as enabled, and comments, blank lines and duplicates are ignored.
+  header, CRLF, highest priority first (the first line is highest priority;
+  S2MM entry order is reversed, so `entries[0]`/priority 1 is the top,
+  lowest-priority row and the last mod entry wins), `+`/`-` for disabled
+  state and always `+` for separators; `*` reads as enabled, and comments,
+  blank lines and duplicates are ignored.
   Normalization maps names case-insensitively to library folders, drops
   unknown entries and appends missing folders as disabled mods or separators.
   `settings.ini` stores `[UserInterface] collapsed_separators` as a QSettings
@@ -60,11 +62,13 @@ produced a second source of truth for shared metadata.
   are rejected using Unicode lowercase folding; color is validated hex stored
   as a raw MO2 QColor and reused as the last separator color for new
   separators.
-- Mod priority is dense over mods only: profile position defines priority
-  (first is highest), disabled mods keep a slot, and separators are skipped
-  from planning, conflicts and obsolete checks. Inserting or moving separators
-  must not change mod priorities, flat pak numbering, fixed targets or
-  generated patch targets. Overwrite remains the highest-priority pseudo-mod.
+- Mod priority is dense over mods only: later profile entries have higher
+  priority, `entries[0]`/priority 1 is the top, lowest-priority row, and the
+  last enabled mod entry wins conflicting files; disabled mods keep a slot,
+  and separators are skipped from planning, conflicts and obsolete checks.
+  Inserting or moving separators must not change mod priorities, flat pak
+  numbering, fixed targets or generated patch targets. Overwrite remains the
+  highest-priority pseudo-mod.
 - Migration v1 to v2 is explicit and automatic on normal startup and non-dry
   CLI loading: it writes `state.v1.backup.json`, records moves in
   `layout-migration.json` for rollback or resume, moves `files/` to the new
@@ -76,8 +80,9 @@ produced a second source of truth for shared metadata.
   dry-run CLI loading refuses while migration is pending and writes nothing.
 - Rescan / Refresh scans the library and profiles, adopts foreign folders and
   separators, syncs `meta.ini`, drops missing folders and normalizes profile
-  modlists. Path-changing operations (mod and separator rename/remove,
-  rescan, library move) are refused while an owned run is active.
+  modlists. Path-changing operations (mod and separator rename/remove, rescan,
+  library move) are refused while an owned game or tool run is active or the
+  game is running.
 - This record supersedes the mod library path and `files/` layout details of
   decision-7; the VFS, Overwrite and launch decisions remain in force.
 
