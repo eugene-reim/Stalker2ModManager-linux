@@ -1,17 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
   AlertTriangle,
   ArchiveRestore,
-  ArrowDownCircle,
   ArrowRight,
-  ArrowUpCircle,
   Check,
   ChevronDown,
-  ChevronRight,
   ChevronsDown,
   ChevronsUp,
   ChevronUp,
@@ -21,10 +17,8 @@ import {
   FolderInput,
   FolderOpen,
   FolderTree,
-  GripVertical,
   Info,
   ListChecks,
-  MoreVertical,
   Move,
   Package,
   Palette,
@@ -43,9 +37,7 @@ import { api, nexusModUrl } from "../api";
 import { useStore, type ModTab } from "../store";
 import { useInstall } from "../App";
 import {
-  Badge,
   Button,
-  Checkbox,
   ColorModal,
   Empty,
   Field,
@@ -55,44 +47,35 @@ import {
   PageHeader,
   Panel,
   PillFilter,
-  Toggle,
-  kindLabel,
   markerContrastOutline,
-  separatorRowBackground,
-  separatorRowForeground,
 } from "../components/ui";
 import { confirmDialog } from "../components/ConfirmDialog";
-import { useDropdown, type DropdownItem, type DropdownTriggerProps } from "../components/Dropdown";
+import { useDropdown, type DropdownItem } from "../components/Dropdown";
+import {
+  MENU_KEY_BACKGROUND,
+  buildChildrenBySeparator,
+  buildGroups,
+  buildRows,
+  dragReorderIds,
+  duplicatePair as findDuplicatePair,
+  matchingModIds as filterModIds,
+  modIdFromMenuKey,
+  modStatus,
+  separatorIdFromMenuKey,
+  separatorMenuKey,
+  statusColor,
+  summarizeGroup,
+  type Filter,
+  type Row,
+  type SeparatorEntry,
+  type SeparatorMode,
+  type SeparatorSummary,
+} from "./mods-list.mjs";
 import { markerTop, scrollbarMetrics, scrollTopForRowCenter } from "./mod-list-scroll.mjs";
-import type { AppState, ListEntry, ModView } from "../types";
+import { ModRow, SeparatorRow, useToggleMods } from "./mods-rows";
+import type { AppState, ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { t, tp, type MessageKey } from "../i18n";
-
-type Filter = "all" | "enabled" | "disabled" | "updates" | "issues";
-type SeparatorMode = "filter" | "showAll" | "hide";
-type SeparatorEntry = Extract<ListEntry, { kind: "separator" }>;
-type ModStatus = "danger" | "info" | "ok";
-
-interface SeparatorSummary {
-  mods: number;
-  wins: number;
-  loses: number;
-  updates: number;
-  warning: boolean;
-  childStatus: ModStatus | null;
-}
-
-const MENU_KEY_SEPARATOR_PREFIX = "menu:separator:";
-const MENU_KEY_BACKGROUND = "menu:background";
-const separatorMenuKey = (id: string) => `${MENU_KEY_SEPARATOR_PREFIX}${id}`;
-const separatorIdFromMenuKey = (key: string | null) =>
-  key?.startsWith(MENU_KEY_SEPARATOR_PREFIX) ? key.slice(MENU_KEY_SEPARATOR_PREFIX.length) : null;
-const modIdFromMenuKey = (key: string | null) =>
-  key && key !== MENU_KEY_BACKGROUND && separatorIdFromMenuKey(key) === null ? key : null;
-
-type Row =
-  | { kind: "mod"; mod: ModView }
-  | { kind: "separator"; separator: SeparatorEntry; count: number };
 
 const filters: { id: Filter; label: MessageKey }[] = [
   { id: "all", label: "mods.filter.all" },
@@ -107,491 +90,6 @@ const separatorModes: { id: SeparatorMode; label: MessageKey }[] = [
   { id: "showAll", label: "mods.separator.mode.showAll" },
   { id: "hide", label: "mods.separator.mode.hide" },
 ];
-
-export function hasIssue(m: ModView) {
-  return m.needsSetup || m.plan.files === 0 || (m.enabled && m.conflicts.loses > 0);
-}
-
-function modStatus(m: ModView): ModStatus | null {
-  if (m.conflicts.loses > 0 || hasIssue(m)) return "danger";
-  if (m.update?.available) return "info";
-  if (m.conflicts.wins > 0) return "ok";
-  return null;
-}
-
-function statusColor(status: ModStatus | null): string | null {
-  switch (status) {
-    case "danger":
-      return "var(--color-danger)";
-    case "info":
-      return "var(--color-info)";
-    case "ok":
-      return "var(--color-ok)";
-    default:
-      return null;
-  }
-}
-
-function mostSevereStatus(statuses: ModStatus[]): ModStatus | null {
-  if (statuses.includes("danger")) return "danger";
-  if (statuses.includes("info")) return "info";
-  if (statuses.includes("ok")) return "ok";
-  return null;
-}
-
-function summarizeGroup(children: ModView[]): SeparatorSummary {
-  let wins = 0;
-  let loses = 0;
-  let updates = 0;
-  let warning = false;
-  const statuses: ModStatus[] = [];
-  for (const child of children) {
-    wins += child.conflicts.wins;
-    loses += child.conflicts.loses;
-    if (child.update?.available) updates += 1;
-    if (
-      child.needsSetup ||
-      child.plan.files === 0 ||
-      child.conflicts.loses > 0 ||
-      child.update?.available
-    ) {
-      warning = true;
-    }
-    const status = modStatus(child);
-    if (status) statuses.push(status);
-  }
-  return {
-    mods: children.length,
-    wins,
-    loses,
-    updates,
-    warning,
-    childStatus: mostSevereStatus(statuses),
-  };
-}
-
-export function ModThumb({ mod, size = 36 }: { mod: ModView; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (mod.pictureUrl && !failed) {
-    return (
-      <img
-        src={mod.pictureUrl}
-        alt=""
-        onError={() => setFailed(true)}
-        className="shrink-0 rounded object-cover"
-        style={{ width: size, height: size }}
-      />
-    );
-  }
-  return (
-    <div
-      className="flex shrink-0 items-center justify-center rounded bg-raised font-display font-semibold text-dim"
-      style={{ width: size, height: size, fontSize: size * 0.42 }}
-    >
-      {mod.name.slice(0, 1).toUpperCase()}
-    </div>
-  );
-}
-
-export function useToggleMods() {
-  const { run, setState } = useStore();
-  return async (ids: string[], enabled: boolean) => {
-    const s = await run(() => api.setEnabled(ids, enabled));
-    if (!s) return;
-    setState(s);
-  };
-}
-
-function ModRow({
-  mod,
-  selected,
-  draggable,
-  selecting,
-  checked,
-  onToggle,
-  menuTriggerProps,
-  onContextMenu,
-}: {
-  mod: ModView;
-  selected: boolean;
-  draggable: boolean;
-  selecting: boolean;
-  checked: boolean;
-  onToggle: (shift: boolean) => void;
-  menuTriggerProps: DropdownTriggerProps;
-  onContextMenu: (x: number, y: number, trigger: HTMLElement, returnFocus: HTMLElement | null) => void;
-}) {
-  const { state: appState, setSelectedMod, setOptionsFor } = useStore();
-  const steamOnly = appState?.settings.platform === "gog" && /Magazines Rechambered/i.test(mod.name);
-  const toggleMods = useToggleMods();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: mod.id,
-    disabled: !draggable,
-  });
-  const style = { transform: CSS.Translate.toString(transform), transition };
-  const checkboxShift = useRef(false);
-  const contextReturnFocus = useRef<HTMLElement | null>(null);
-  const captureContextFocus = () => {
-    const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      active !== document.documentElement &&
-      !active.closest('[role="menu"], [role="listbox"]')
-    ) {
-      contextReturnFocus.current = active;
-    }
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      data-mod-id={mod.id}
-      data-entry-id={mod.id}
-      tabIndex={-1}
-      onPointerDown={(e) => {
-        if (e.button === 2) captureContextFocus();
-      }}
-      onMouseDown={(e) => {
-        if (e.button === 2) captureContextFocus();
-      }}
-      onClick={(e) => (selecting ? onToggle(e.shiftKey) : setSelectedMod(mod.id))}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const returnFocus = contextReturnFocus.current;
-        contextReturnFocus.current = null;
-        onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
-      }}
-      className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-line px-3 transition-colors ${
-        selected ? "border-l-accent" : "border-l-transparent"
-      } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
-      } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
-    >
-      {selecting ? (
-        // Checkbox stops propagation and its onChange does not expose the event;
-        // capture Shift on the wrapper to keep shift-range selection working.
-        <span
-          className="flex shrink-0"
-          onClickCapture={(e) => {
-            checkboxShift.current = e.shiftKey;
-          }}
-        >
-          <Checkbox checked={checked} onChange={() => onToggle(checkboxShift.current)} label={t("mods.row.select")} />
-        </span>
-      ) : (
-        <IconButton
-          {...attributes}
-          {...listeners}
-          label={t("mods.row.move", { name: mod.name })}
-          disabled={!draggable}
-          className="cursor-grab active:cursor-grabbing disabled:cursor-not-allowed"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <GripVertical size={16} />
-        </IconButton>
-      )}
-      <span className="w-7 text-right font-mono text-xs text-dim">{String(mod.priority).padStart(2, "0")}</span>
-      <Toggle
-        checked={mod.enabled}
-        label={mod.enabled ? t("common.action.disable") : t("common.action.enable")}
-        onChange={(v) => toggleMods([mod.id], v)}
-      />
-      <ModThumb mod={mod} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span className={`truncate font-medium ${mod.enabled ? "text-text" : ""}`}>{mod.name}</span>
-          {mod.version && <span className="shrink-0 font-mono text-xs text-dim">v{mod.version.replace(/^v/i, "")}</span>}
-        </div>
-        <div className="truncate text-xs text-dim">
-          {mod.author ? t("mods.row.byAuthor", { author: mod.author }) : (mod.archiveName ?? t("mods.row.manual"))}
-          {mod.category && <span> · {mod.category}</span>}
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {mod.layout.fomod && (
-          <Badge title={mod.layout.groups.length > 0 ? tp("mods.row.fomodGroups", mod.layout.groups.length) : t("mods.row.fomodAuto")}>
-            FOMOD
-          </Badge>
-        )}
-        {mod.needsSetup && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOptionsFor(mod.id);
-            }}
-          >
-            <Badge tone="accent" title={t("mods.row.needsSetup")}>
-              <Settings2 size={11} /> {t("mods.badge.options")}
-            </Badge>
-          </Button>
-        )}
-        {mod.update?.available && (
-          <Badge tone="info" title={t("mods.row.newVersion", { v: mod.update.latestVersion ?? "" })}>
-            <Sparkles size={11} /> {t("mods.badge.update")}
-          </Badge>
-        )}
-        {mod.generatedFrom && (
-          <Badge tone="info" title={t("mods.row.generatedPatch")}>
-            {t("mods.badge.patch")}
-          </Badge>
-        )}
-        {steamOnly && (
-          <Badge tone="danger" title={t("mods.row.steamOnly")}>
-            <AlertTriangle size={11} /> {t("mods.badge.steamOnly")}
-          </Badge>
-        )}
-        {mod.plan.files === 0 && (
-          <Badge tone="danger" title={t("mods.row.noFiles")}>
-            <AlertTriangle size={11} /> {t("mods.badge.empty")}
-          </Badge>
-        )}
-        {mod.enabled && mod.plan.fullyOverwritten && (
-          <Badge tone="danger" title={t("mods.row.fullyOverwritten")}>
-            <AlertTriangle size={11} /> {t("mods.badge.overwritten")}
-          </Badge>
-        )}
-        {mod.enabled && mod.conflicts.wins > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-xs text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
-            <ArrowUpCircle size={13} />
-            {mod.conflicts.wins}
-          </span>
-        )}
-        {mod.enabled && mod.conflicts.loses > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-xs text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
-            <ArrowDownCircle size={13} />
-            {mod.conflicts.loses}
-          </span>
-        )}
-        {mod.plan.kinds.map((k) => (
-          <Badge key={k} title={t(kindLabel[k].title)}>
-            {t(kindLabel[k].label)}
-          </Badge>
-        ))}
-      </div>
-      <IconButton
-        {...menuTriggerProps}
-        type="button"
-        label={t("mods.row.menu", { name: mod.name })}
-        onClick={(e) => {
-          e.stopPropagation();
-          menuTriggerProps.onClick(e);
-        }}
-        className="-mr-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        <MoreVertical size={15} />
-      </IconButton>
-    </div>
-  );
-}
-
-function SeparatorRow({
-  separator,
-  count,
-  expanded,
-  collapsible,
-  filtering,
-  selected,
-  checked,
-  selecting,
-  draggable,
-  summary,
-  onToggleCollapse,
-  onToggleCheck,
-  onSelect,
-  menuTriggerProps,
-  onContextMenu,
-}: {
-  separator: SeparatorEntry;
-  count: number;
-  expanded: boolean;
-  collapsible: boolean;
-  filtering: boolean;
-  selected: boolean;
-  checked: boolean;
-  selecting: boolean;
-  draggable: boolean;
-  summary: SeparatorSummary | null;
-  onToggleCollapse: () => void;
-  onToggleCheck: (shift: boolean) => void;
-  onSelect: () => void;
-  menuTriggerProps: DropdownTriggerProps;
-  onContextMenu: (x: number, y: number, trigger: HTMLElement, returnFocus: HTMLElement | null) => void;
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: separator.id,
-    disabled: !draggable,
-  });
-  const checkboxShift = useRef(false);
-  const contextReturnFocus = useRef<HTMLElement | null>(null);
-  const captureContextFocus = () => {
-    const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      active !== document.documentElement &&
-      !active.closest('[role="menu"], [role="listbox"]')
-    ) {
-      contextReturnFocus.current = active;
-    }
-  };
-  const rowForeground = separator.color ? separatorRowForeground(separator.color) : undefined;
-  const rowBackground = separator.color ? separatorRowBackground(separator.color) : null;
-  const style: CSSProperties = {
-    transform: CSS.Translate.toString(transform),
-    transition,
-    ...(separator.color && rowBackground && rowForeground
-      ? { backgroundColor: rowBackground, color: rowForeground }
-      : {}),
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      data-separator-id={separator.id}
-      data-entry-id={separator.id}
-      tabIndex={-1}
-      onPointerDown={(e) => {
-        if (e.button === 2) captureContextFocus();
-      }}
-      onMouseDown={(e) => {
-        if (e.button === 2) captureContextFocus();
-      }}
-      onClick={(e) => (selecting ? onToggleCheck(e.shiftKey) : onSelect())}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        if (!selecting && collapsible && !filtering) onToggleCollapse();
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const returnFocus = contextReturnFocus.current;
-        contextReturnFocus.current = null;
-        onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
-      }}
-      className={`group flex h-10 cursor-default items-center gap-3 border-b border-l-2 border-line px-3 text-sm transition-colors ${
-        selected
-          ? "border-l-accent ring-1 ring-inset ring-accent/60"
-          : "border-l-transparent hover:border-l-accent hover:ring-1 hover:ring-inset hover:ring-accent/40"
-      } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
-      } ${isDragging ? "relative z-10 shadow-2xl ring-1 ring-accent/50" : ""}`}
-    >
-      {selecting ? (
-        <span
-          className="flex shrink-0"
-          onClickCapture={(e) => {
-            checkboxShift.current = e.shiftKey;
-          }}
-        >
-          <Checkbox
-            checked={checked}
-            onChange={() => onToggleCheck(checkboxShift.current)}
-            label={t("mods.separator.select", { name: separator.name })}
-            contrastColor={rowForeground}
-          />
-        </span>
-      ) : (
-        <IconButton
-          {...attributes}
-          {...listeners}
-          label={t("mods.separator.move", { name: separator.name })}
-          tone={separator.color ? "current" : "muted"}
-          disabled={!draggable}
-          onClick={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-          className="cursor-grab active:cursor-grabbing disabled:cursor-not-allowed"
-        >
-          <GripVertical size={16} />
-        </IconButton>
-      )}
-      <span className="w-7 text-right font-mono text-xs">{String(separator.priority).padStart(2, "0")}</span>
-      {collapsible && (
-        <IconButton
-          label={expanded ? t("mods.separator.collapse", { name: separator.name }) : t("mods.separator.expand", { name: separator.name })}
-          tone={separator.color ? "current" : "muted"}
-          aria-expanded={expanded}
-          disabled={filtering}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (!filtering) onToggleCollapse();
-          }}
-          onDoubleClick={(e) => e.stopPropagation()}
-        >
-          {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </IconButton>
-      )}
-      <span className="min-w-0 flex-1 truncate font-semibold" title={separator.name}>
-        {separator.name}
-      </span>
-      <span className="shrink-0 font-mono text-xs" title={tp("mods.separator.mods", count)}>
-        {tp("mods.separator.mods", count)}
-      </span>
-      {summary && (
-        <span className="flex shrink-0 items-center gap-1.5">
-          {summary.wins > 0 && (
-            <Badge
-              tone="ok"
-              contrast={Boolean(separator.color)}
-              title={t("mods.separator.summary.wins", { count: summary.wins })}
-            >
-              <ArrowUpCircle size={11} />
-              {summary.wins}
-            </Badge>
-          )}
-          {summary.loses > 0 && (
-            <Badge
-              tone="danger"
-              contrast={Boolean(separator.color)}
-              title={t("mods.separator.summary.loses", { count: summary.loses })}
-            >
-              <ArrowDownCircle size={11} />
-              {summary.loses}
-            </Badge>
-          )}
-          {summary.updates > 0 && (
-            <Badge
-              tone="info"
-              contrast={Boolean(separator.color)}
-              title={t("mods.separator.summary.updates", { count: summary.updates })}
-            >
-              <Sparkles size={11} />
-              {summary.updates}
-            </Badge>
-          )}
-          {summary.warning && (
-            <Badge
-              tone="danger"
-              contrast={Boolean(separator.color)}
-              title={t("mods.separator.summary.warning")}
-            >
-              <AlertTriangle size={11} />
-            </Badge>
-          )}
-        </span>
-      )}
-      <IconButton
-        {...menuTriggerProps}
-        type="button"
-        label={t("mods.separator.menu", { name: separator.name })}
-        tone={separator.color ? "current" : "muted"}
-        onClick={(e) => {
-          e.stopPropagation();
-          menuTriggerProps.onClick(e);
-        }}
-        onDoubleClick={(e) => e.stopPropagation()}
-        className="-mr-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        <MoreVertical size={15} />
-      </IconButton>
-    </div>
-  );
-}
 
 function NameDialog({
   title,
@@ -988,71 +486,26 @@ export function ModsPage() {
   const mods = state?.mods ?? [];
   const entries = state?.entries ?? [];
   const collapsible = state?.settings.collapsibleSeparators ?? true;
-  const duplicatePair = useMemo(() => {
-    const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const enabled = mods.filter((m) => m.enabled && !m.generatedFrom);
-    for (let i = 0; i < enabled.length; i++) {
-      for (let j = i + 1; j < enabled.length; j++) {
-        const a = norm(enabled[i].name);
-        const b = norm(enabled[j].name);
-        if (a === b) return [enabled[i], enabled[j]] as const;
-        if (a.replace(/p$/, "") === b.replace(/p$/, "") && (/(_| )p$/i.test(enabled[i].name) || /(_| )p$/i.test(enabled[j].name))) {
-          return [enabled[i], enabled[j]] as const;
-        }
-      }
-    }
-    return null;
-  }, [mods]);
+  const duplicatePair = useMemo(() => findDuplicatePair(mods), [mods]);
   const filtering = query.trim().length > 0 || filter !== "all";
 
-  const matchingModIds = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const ids = new Set<string>();
-    for (const m of mods) {
-      if (q && !`${m.name} ${m.author ?? ""} ${m.category ?? ""}`.toLowerCase().includes(q)) continue;
-      let ok = true;
-      switch (filter) {
-        case "enabled":
-          ok = m.enabled;
-          break;
-        case "disabled":
-          ok = !m.enabled;
-          break;
-        case "updates":
-          ok = !!m.update?.available;
-          break;
-        case "issues":
-          ok = hasIssue(m);
-          break;
-        default:
-          ok = true;
-      }
-      if (ok) ids.add(m.id);
-    }
-    return ids;
-  }, [mods, query, filter]);
+  const matchingModIds = useMemo(() => filterModIds(mods, query, filter), [mods, query, filter]);
 
   const modById = useMemo(() => new Map(mods.map((m) => [m.id, m])), [mods]);
   const entryById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
+
+  useEffect(() => {
+    if (selectedMod && !modById.has(selectedMod) && !entryById.has(selectedMod)) {
+      setSelectedMod(null);
+      setEditFor(null);
+    }
+  }, [selectedMod, modById, entryById, setSelectedMod, setEditFor]);
   const separatorEntries = useMemo(
     () => entries.filter((entry): entry is SeparatorEntry => entry.kind === "separator"),
     [entries],
   );
   const separatorIds = useMemo(() => new Set(separatorEntries.map((sep) => sep.id)), [separatorEntries]);
-  const childrenBySeparator = useMemo(() => {
-    const map = new Map<string, ModView[]>();
-    let current: string | null = null;
-    for (const entry of entries) {
-      if (entry.kind === "separator") {
-        current = entry.id;
-        map.set(current, []);
-      } else {
-        const mod = modById.get(entry.id);
-        if (mod && current) map.get(current)!.push(mod);
-      }
-    }
-    return map;
-  }, [entries, modById]);
+  const childrenBySeparator = useMemo(() => buildChildrenBySeparator(entries, modById), [entries, modById]);
   const summaryBySeparator = useMemo(() => {
     const map = new Map<string, SeparatorSummary>();
     for (const separator of separatorEntries) {
@@ -1060,51 +513,19 @@ export function ModsPage() {
     }
     return map;
   }, [separatorEntries, childrenBySeparator]);
-  const groups = useMemo(() => {
-    const result: { separator: SeparatorEntry | null; mods: ModView[] }[] = [{ separator: null, mods: [] }];
-    for (const entry of entries) {
-      if (entry.kind === "separator") {
-        result.push({ separator: entry, mods: [] });
-      } else {
-        const mod = modById.get(entry.id);
-        if (mod) result[result.length - 1].mods.push(mod);
-      }
-    }
-    return result.filter((group) => group.separator || group.mods.length > 0);
-  }, [entries, modById]);
-  const rows = useMemo<Row[]>(() => {
-    const out: Row[] = [];
-    if (!filtering) {
-      for (const group of groups) {
-        if (group.separator) {
-          out.push({ kind: "separator", separator: group.separator, count: group.mods.length });
-        }
-        if (group.separator && collapsible && group.separator.collapsed) continue;
-        for (const mod of group.mods) out.push({ kind: "mod", mod });
-      }
-      return out;
-    }
-    if (sepMode === "hide") {
-      for (const group of groups) {
-        for (const mod of group.mods) {
-          if (matchingModIds.has(mod.id)) out.push({ kind: "mod", mod });
-        }
-      }
-      return out;
-    }
-    const q = query.trim().toLowerCase();
-    for (const group of groups) {
-      const matching = group.mods.filter((mod) => matchingModIds.has(mod.id));
-      if (group.separator) {
-        const nameMatches = q.length > 0 && group.separator.name.toLowerCase().includes(q);
-        if (sepMode === "showAll" || nameMatches || matching.length > 0) {
-          out.push({ kind: "separator", separator: group.separator, count: group.mods.length });
-        }
-      }
-      for (const mod of matching) out.push({ kind: "mod", mod });
-    }
-    return out;
-  }, [groups, filtering, sepMode, collapsible, matchingModIds, query]);
+  const groups = useMemo(() => buildGroups(entries, modById), [entries, modById]);
+  const rows = useMemo<Row[]>(
+    () =>
+      buildRows({
+        groups,
+        filtering,
+        sepMode,
+        collapsible,
+        matchingModIds,
+        query,
+      }),
+    [groups, filtering, sepMode, collapsible, matchingModIds, query],
+  );
   const visibleEntryIds = useMemo(
     () => rows.map((row) => (row.kind === "mod" ? row.mod.id : row.separator.id)),
     [rows],
@@ -1450,30 +871,9 @@ export function ModsPage() {
   };
 
   const onDragEnd = async (e: DragEndEvent) => {
-    if (!e.over || e.active.id === e.over.id) return;
-    const activeId = String(e.active.id);
-    const overId = String(e.over.id);
-    const ids = entries.map((entry) => entry.id);
-    const from = ids.indexOf(activeId);
-    const to = ids.indexOf(overId);
-    if (from < 0 || to < 0) return;
-    const activeEntry = entries[from];
-    const overEntry = entries[to];
-    if (activeEntry.kind === "mod" && overEntry.kind === "separator") {
-      const remaining = ids.filter((id) => id !== activeId);
-      const separatorIndex = remaining.indexOf(overId);
-      let insertAt = remaining.length;
-      for (let i = separatorIndex + 1; i < remaining.length; i++) {
-        if (entryById.get(remaining[i])?.kind === "separator") {
-          insertAt = i;
-          break;
-        }
-      }
-      remaining.splice(insertAt, 0, activeId);
-      await reorderTo(remaining);
-      return;
-    }
-    await reorderTo(arrayMove(ids, from, to));
+    if (!e.over) return;
+    const next = dragReorderIds(entries, String(e.active.id), String(e.over.id));
+    if (next) await reorderTo(next);
   };
 
   const menuGroups = (entry: { mod: ModView; ids: string[] }): DropdownItem[][] => {

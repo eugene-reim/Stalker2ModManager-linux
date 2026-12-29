@@ -1,9 +1,9 @@
 //! Durable state snapshots, v1 migration and recovery of library entries.
 
 use crate::library;
-use crate::storage_format;
 use crate::model::{Db, ModEntry, Settings, Tool};
 use crate::profiles::{self, ProfileData, ProfileEntry};
+use crate::storage_format;
 use crate::tr;
 use crate::util::{now, write_json};
 use anyhow::{bail, Context, Result};
@@ -239,6 +239,7 @@ struct MigrationJournal {
     mods: Vec<JournalMod>,
     created_profiles: Vec<String>,
     archived: Vec<JournalArchive>,
+    skipped_containers: Vec<String>,
 }
 
 fn journal_path(data: &Path) -> PathBuf {
@@ -307,6 +308,30 @@ fn rewrite_downloads_replace(data: &Path, mods: &[JournalMod]) -> Result<()> {
     Ok(())
 }
 
+/// Lexically and physically validates a direct child of the mod library,
+/// rejecting the root itself, traversal, separators and symlink escapes.
+fn is_safe_library_child(library: &Path, path: &Path) -> bool {
+    if path == library {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !storage_format::is_modlist_name_valid(name) || path.parent() != Some(library) {
+        return false;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => return false,
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    }
+    match (library.canonicalize(), path.canonicalize()) {
+        (Ok(root), Ok(resolved)) => resolved != root && resolved.starts_with(root),
+        _ => false,
+    }
+}
+
 fn finish_migration_cleanup(
     data: &Path,
     journal: &MigrationJournal,
@@ -324,6 +349,7 @@ fn finish_migration_cleanup(
             "Журнал миграции существует, но state.json всё ещё версии 1"
         )),
     };
+    let library = library_dir(data, &db);
     write_json(&data.join("state.recovery.json"), &db)?;
     // Keep the primary snapshot newer than recovery so the normal loader keeps
     // selecting state.json after an interrupted migration cleanup.
@@ -335,7 +361,8 @@ fn finish_migration_cleanup(
             .map(Path::to_path_buf);
         let new_folder = PathBuf::from(&record.new_folder);
         if let Some(old_dir) = old_dir {
-            if old_dir.exists() && new_folder.exists() {
+            if is_safe_library_child(&library, &old_dir) && old_dir.exists() && new_folder.exists()
+            {
                 if let Err(error) = std::fs::remove_dir_all(&old_dir) {
                     warnings.push(tr!(
                         "Could not remove migrated v1 folder {}: {error}",
@@ -346,8 +373,45 @@ fn finish_migration_cleanup(
             }
         }
     }
+    for folder in &journal.skipped_containers {
+        let path = PathBuf::from(folder);
+        if !is_safe_library_child(&library, &path) {
+            continue;
+        }
+        if path.exists() {
+            if let Err(error) = std::fs::remove_dir_all(&path) {
+                bail!(tr!(
+                    "Could not remove skipped v1 folder {}: {error}",
+                    "Не удалось удалить пропущенную папку v1 {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
     if journal_file.exists() {
         std::fs::remove_file(journal_file)?;
+    }
+    Ok(())
+}
+
+/// Restores any file missing from `target` out of the complete `copy` left by
+/// an interrupted copy+delete move, without overwriting existing target files.
+fn repair_from_copy(copy: &Path, target: &Path) -> std::io::Result<()> {
+    for entry in walkdir::WalkDir::new(copy) {
+        let entry = entry.map_err(|error| std::io::Error::other(error.to_string()))?;
+        let relative = entry
+            .path()
+            .strip_prefix(copy)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let destination = target.join(relative);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&destination)?;
+        } else if !destination.exists() {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(entry.path(), &destination)?;
+        }
     }
     Ok(())
 }
@@ -379,8 +443,17 @@ fn rollback_migration(data: &Path, journal: &MigrationJournal, journal_file: &Pa
                 }
             }
             if old_files.exists() {
-                if let Err(error) = std::fs::remove_dir_all(&new_folder) {
-                    failures.push(format!("{}: {error}", new_folder.display()));
+                match repair_from_copy(&new_folder, &old_files) {
+                    Ok(()) => {
+                        if let Err(error) = std::fs::remove_dir_all(&new_folder) {
+                            failures.push(format!("{}: {error}", new_folder.display()));
+                        }
+                    }
+                    Err(error) => failures.push(format!(
+                        "{} -> {}: {error}",
+                        new_folder.display(),
+                        old_files.display()
+                    )),
                 }
             } else if let Err(error) = crate::util::move_path(&new_folder, &old_files) {
                 failures.push(format!(
@@ -438,13 +511,15 @@ pub fn load(data: &Path, _mods: &Path) -> Result<(Db, Vec<String>)> {
             finish_migration_cleanup(data, &journal, &journal_file, &mut warnings)?;
         } else {
             let rollback = rollback_migration(data, &journal, &journal_file);
-            let message = tr!(
-                "The previous layout migration was interrupted. S2MM restored the v1 library and profiles; start S2MM again to retry the migration.",
-                "Предыдущая миграция раскладки была прервана. S2MM восстановил библиотеку и профили v1; запустите S2MM снова, чтобы повторить миграцию."
-            );
             match rollback {
-                Ok(()) => bail!("{message}"),
-                Err(error) => bail!("{message}\n{error:#}"),
+                Ok(()) => bail!(tr!(
+                    "The previous layout migration was interrupted. S2MM restored the v1 library and profiles; start S2MM again to retry the migration.",
+                    "Предыдущая миграция раскладки была прервана. S2MM восстановил библиотеку и профили v1; запустите S2MM снова, чтобы повторить миграцию."
+                )),
+                Err(error) => bail!(tr!(
+                    "The previous layout migration was interrupted, and S2MM could not restore the v1 library and profiles; review them before starting S2MM again: {error:#}",
+                    "Предыдущая миграция раскладки была прервана, и S2MM не удалось восстановить библиотеку и профили v1; проверьте их перед следующим запуском S2MM: {error:#}"
+                )),
             }
         }
     }
@@ -731,23 +806,32 @@ fn migration_pending_message() -> String {
     )
 }
 
-fn migrate_v1(
-    data: &Path,
-    legacy: LegacyDb,
-    warnings: &mut Vec<String>,
-) -> Result<Db> {
+fn migrate_v1(data: &Path, legacy: LegacyDb, warnings: &mut Vec<String>) -> Result<Db> {
     let library = library_dir_for_settings(data, &legacy.settings);
     std::fs::create_dir_all(&library)?;
     write_json(&data.join("state.v1.backup.json"), &legacy)?;
     let mut legacy = legacy;
+    let mut skipped_containers = Vec::new();
     legacy.mods.retain(|entry| {
-        let has_files = library.join(&entry.id).join("files").is_dir();
+        let container = library.join(&entry.id);
+        if !is_safe_library_child(&library, &container) {
+            warnings.push(tr!(
+                "Skipped v1 mod “{}” with an unsafe folder name.",
+                "Пропущен мод v1 «{}» с недопустимым именем папки.",
+                entry.name
+            ));
+            return false;
+        }
+        let has_files = container.join("files").is_dir();
         if !has_files {
             warnings.push(tr!(
                 "Skipped v1 mod “{}” without a files folder.",
                 "Пропущен мод v1 «{}» без папки files.",
                 entry.name
             ));
+            if container.is_dir() {
+                skipped_containers.push(container.to_string_lossy().into_owned());
+            }
         }
         has_files
     });
@@ -827,6 +911,7 @@ fn migrate_v1(
         mods: mod_records,
         created_profiles,
         archived,
+        skipped_containers,
     };
     let journal_file = journal_path(data);
     write_json(&journal_file, &journal)?;
@@ -1296,6 +1381,7 @@ mod tests {
             }],
             created_profiles: vec!["Main".into()],
             archived: Vec::new(),
+            skipped_containers: Vec::new(),
         };
         write_json(&data.join("layout-migration.json"), &journal).unwrap();
         let error = load(&data, &data.join("mods")).unwrap_err();
@@ -1358,6 +1444,7 @@ mod tests {
             }],
             created_profiles: vec!["Main".into()],
             archived: Vec::new(),
+            skipped_containers: Vec::new(),
         };
         write_json(&data.join("layout-migration.json"), &journal).unwrap();
         let (loaded, _) = load(&data, &data.join("mods")).unwrap();
@@ -1505,7 +1592,10 @@ mod tests {
         write_v1_fixture(&data, &state, &library);
         std::fs::write(library.join("aaa/files/meta.ini"), b"\0bad").unwrap();
         let (_, warnings) = load(&data, &data.join("mods")).unwrap();
-        assert!(warnings.iter().any(|w| w.contains("meta.ini")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("meta.ini")),
+            "{warnings:?}"
+        );
         let backups: Vec<_> = std::fs::read_dir(data.join("meta-ini-backups"))
             .unwrap()
             .flatten()
@@ -1567,7 +1657,10 @@ mod tests {
                 enabled: false
             }]
         );
-        assert_eq!(std::fs::read(data.join("state.json")).unwrap(), state_before);
+        assert_eq!(
+            std::fs::read(data.join("state.json")).unwrap(),
+            state_before
+        );
         assert_eq!(
             std::fs::read(profiles_root.join("Default/modlist.txt")).unwrap(),
             modlist_before
@@ -1600,6 +1693,209 @@ mod tests {
             serde_json::from_slice(&std::fs::read(data.join("state.v1.backup.json")).unwrap())
                 .unwrap();
         assert_eq!(backup["mods"].as_array().unwrap().len(), 3);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn v1_migration_cleans_skipped_container_with_mod_json_before_adoption() {
+        let data = temp();
+        let library = data.join("mods");
+        let mut state = legacy_state();
+        state.mods.push(legacy_entry("ghost", "Ghost"));
+        state.profiles[0].mods.push(LegacyProfileMod {
+            id: "ghost".into(),
+            enabled: true,
+        });
+        write_v1_fixture(&data, &state, &library);
+        let ghost_dir = library.join("ghost");
+        std::fs::create_dir_all(&ghost_dir).unwrap();
+        write_json(&ghost_dir.join("mod.json"), &state.mods[2]).unwrap();
+        let (db, warnings) = load(&data, &data.join("mods")).unwrap();
+        assert_eq!(db.mods.len(), 2);
+        assert!(warnings.iter().any(|w| w.contains("Ghost")), "{warnings:?}");
+        assert!(
+            !ghost_dir.exists(),
+            "skipped v1 container must be removed after migration commit"
+        );
+        let (again, _) = load(&data, &data.join("mods")).unwrap();
+        assert_eq!(again.mods.len(), 2);
+        assert!(again.mods.iter().all(|entry| entry.id != "ghost"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn v1_migration_ignores_unsafe_legacy_ids_and_preserves_outside_paths() {
+        let data = temp();
+        let library = data.join("mods");
+        let outside = data.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("important.txt"), b"keep").unwrap();
+        let mut state = legacy_state();
+        state.mods.push(legacy_entry("", "Empty"));
+        state.mods.push(legacy_entry("../outside", "Traversal"));
+        let absolute = outside.to_string_lossy().into_owned();
+        state.mods.push(legacy_entry(&absolute, "Absolute"));
+        write_v1_fixture(&data, &state, &library);
+        let (db, warnings) = load(&data, &data.join("mods")).unwrap();
+        assert_eq!(db.mods.len(), 2);
+        assert!(library.join("Mod A/ModA_P.pak").is_file());
+        assert!(library.join("Mod B/ModB_P.pak").is_file());
+        assert!(library.is_dir(), "library root must survive cleanup");
+        assert!(
+            outside.join("important.txt").is_file(),
+            "paths outside the library must survive cleanup"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains("Empty")),
+            "{warnings:?}"
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn committed_migration_cleanup_ignores_unsafe_journal_containers() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(&library).unwrap();
+        let outside = data.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("important.txt"), b"keep").unwrap();
+        let db = Db::default();
+        write_json(&data.join("state.json"), &db).unwrap();
+        let journal = MigrationJournal {
+            version: 1,
+            library: library.to_string_lossy().into_owned(),
+            mods: Vec::new(),
+            created_profiles: Vec::new(),
+            archived: Vec::new(),
+            skipped_containers: vec![
+                library.to_string_lossy().into_owned(),
+                library.join("../outside").to_string_lossy().into_owned(),
+                outside.to_string_lossy().into_owned(),
+            ],
+        };
+        write_json(&data.join("layout-migration.json"), &journal).unwrap();
+        load(&data, &data.join("mods")).unwrap();
+        assert!(library.is_dir(), "library root must not be deleted");
+        assert!(
+            outside.join("important.txt").is_file(),
+            "outside paths must not be deleted"
+        );
+        assert!(!data.join("layout-migration.json").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn interrupted_migration_rollback_repairs_partially_deleted_old_files_from_copy() {
+        let data = temp();
+        let library = data.join("mods");
+        let state = legacy_state();
+        write_v1_fixture(&data, &state, &library);
+        let old_files = library.join("aaa/files");
+        std::fs::write(old_files.join("Second_P.pak"), b"s").unwrap();
+        let new_folder = library.join("Mod A");
+        std::fs::create_dir_all(&new_folder).unwrap();
+        std::fs::write(new_folder.join("ModA_P.pak"), b"a").unwrap();
+        std::fs::write(new_folder.join("Second_P.pak"), b"s").unwrap();
+        std::fs::write(new_folder.join("meta.ini"), "[General]\r\nversion=1.2\r\n").unwrap();
+        // Interruption during the copy+delete move fallback removed one file
+        // from the old folder; the new folder holds the complete copy.
+        std::fs::remove_file(old_files.join("Second_P.pak")).unwrap();
+        let journal = MigrationJournal {
+            version: 1,
+            library: library.to_string_lossy().into_owned(),
+            mods: vec![JournalMod {
+                old_id: "aaa".into(),
+                new_name: "Mod A".into(),
+                old_files: old_files.to_string_lossy().into_owned(),
+                new_folder: new_folder.to_string_lossy().into_owned(),
+                meta_written: true,
+                meta_existed: false,
+                meta_original: None,
+            }],
+            created_profiles: Vec::new(),
+            archived: Vec::new(),
+            skipped_containers: Vec::new(),
+        };
+        write_json(&data.join("layout-migration.json"), &journal).unwrap();
+        let error = load(&data, &data.join("mods")).unwrap_err();
+        assert!(format!("{error:#}").contains("restored"), "{error:#}");
+        assert_eq!(std::fs::read(old_files.join("ModA_P.pak")).unwrap(), b"a");
+        assert_eq!(std::fs::read(old_files.join("Second_P.pak")).unwrap(), b"s");
+        assert!(!old_files.join("meta.ini").exists());
+        assert!(!new_folder.exists());
+        assert!(!data.join("layout-migration.json").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn interrupted_migration_rollback_failure_reports_distinct_message() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(&library).unwrap();
+        let state = legacy_state();
+        write_json(&data.join("state.json"), &state).unwrap();
+        let new_folder = library.join("Mod A");
+        std::fs::create_dir_all(&new_folder).unwrap();
+        std::fs::write(new_folder.join("ModA_P.pak"), b"a").unwrap();
+        let blocked = library.join("blocked");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let journal = MigrationJournal {
+            version: 1,
+            library: library.to_string_lossy().into_owned(),
+            mods: vec![JournalMod {
+                old_id: "aaa".into(),
+                new_name: "Mod A".into(),
+                old_files: blocked.join("files").to_string_lossy().into_owned(),
+                new_folder: new_folder.to_string_lossy().into_owned(),
+                meta_written: false,
+                meta_existed: false,
+                meta_original: None,
+            }],
+            created_profiles: Vec::new(),
+            archived: Vec::new(),
+            skipped_containers: Vec::new(),
+        };
+        write_json(&data.join("layout-migration.json"), &journal).unwrap();
+        let error = load(&data, &data.join("mods")).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("could not restore the v1 library and profiles"),
+            "{message}"
+        );
+        assert!(!message.contains("S2MM restored"), "{message}");
+        assert!(data.join("layout-migration.json").is_file());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn committed_migration_cleanup_keeps_journal_when_skipped_container_removal_fails() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(&library).unwrap();
+        let blocked = library.join("blocked-container");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let db = Db::default();
+        write_json(&data.join("state.json"), &db).unwrap();
+        let journal = MigrationJournal {
+            version: 1,
+            library: library.to_string_lossy().into_owned(),
+            mods: Vec::new(),
+            created_profiles: Vec::new(),
+            archived: Vec::new(),
+            skipped_containers: vec![blocked.to_string_lossy().into_owned()],
+        };
+        write_json(&data.join("layout-migration.json"), &journal).unwrap();
+        let error = load(&data, &data.join("mods")).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Could not remove skipped v1 folder"),
+            "{error:#}"
+        );
+        assert!(
+            data.join("layout-migration.json").is_file(),
+            "journal must remain for cleanup retry"
+        );
+        assert!(blocked.is_file());
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -1655,5 +1951,4 @@ mod tests {
         );
         std::fs::remove_dir_all(data).unwrap();
     }
-
 }

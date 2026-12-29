@@ -497,6 +497,16 @@ fn scan_impl(
             .cmp(&b.id.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
+    let present: BTreeSet<String> = result.mods.iter().map(|entry| entry.id.clone()).collect();
+    for entry in &mut result.mods {
+        if entry
+            .generated_from
+            .as_ref()
+            .is_some_and(|source| !present.contains(source))
+        {
+            entry.generated_from = None;
+        }
+    }
     Ok(result)
 }
 
@@ -561,17 +571,18 @@ pub fn rename_separator_folder(mods_root: &Path, old: &str, new: &str) -> Result
             old = old
         ));
     }
-    let collision = existing_folder_names(mods_root)
-        .iter()
-        .any(|name| !name.eq_ignore_ascii_case(old) && name.eq_ignore_ascii_case(new));
-    if (new_dir.exists() && !old.eq_ignore_ascii_case(new)) || collision {
+    let collision = existing_folder_names(mods_root).iter().any(|name| {
+        !storage_format::names_equal_ignore_case(name, old)
+            && storage_format::names_equal_ignore_case(name, new)
+    });
+    if (new_dir.exists() && !storage_format::names_equal_ignore_case(old, new)) || collision {
         bail!(tr!(
             "A separator folder named “{new}” already exists",
             "Папка разделителя с именем «{new}» уже существует",
             new = new
         ));
     }
-    if old.eq_ignore_ascii_case(new) {
+    if storage_format::names_equal_ignore_case(old, new) {
         let temp = mods_root.join(format!(
             ".s2mm-separator-rename-{}",
             uuid::Uuid::new_v4().simple()
@@ -631,14 +642,14 @@ pub fn rename_mod_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
             old = old
         ));
     }
-    if new_dir.exists() && !old.eq_ignore_ascii_case(new) {
+    if new_dir.exists() && !storage_format::names_equal_ignore_case(old, new) {
         bail!(tr!(
             "A mod folder named “{new}” already exists",
             "Папка мода с именем «{new}» уже существует",
             new = new
         ));
     }
-    if old.eq_ignore_ascii_case(new) {
+    if storage_format::names_equal_ignore_case(old, new) {
         let temp = mods_root.join(format!(".s2mm-rename-{}", uuid::Uuid::new_v4().simple()));
         util::move_path(&old_dir, &temp)?;
         if let Err(error) = util::move_path(&temp, &new_dir) {
@@ -727,6 +738,28 @@ mod tests {
             !dir.join("files").exists(),
             "mod content root must not gain a files/ wrapper"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_clears_dangling_generated_from_links() {
+        let root = temp("generated-link");
+        let mods = root.join("mods");
+        let patch_dir = mods.join("Patch");
+        std::fs::create_dir_all(&patch_dir).unwrap();
+        std::fs::write(patch_dir.join("Patch_P.pak"), b"patch").unwrap();
+        let mut patch = entry("Patch");
+        patch.generated_from = Some("Missing Base".into());
+        let first = scan(&mods, &[entry("Missing Base"), patch.clone()]).unwrap();
+        assert_eq!(first.mods.len(), 1);
+        assert_eq!(first.mods[0].id, "Patch");
+        assert_eq!(first.mods[0].generated_from, None);
+        // A link to a mod that is still present is kept.
+        std::fs::create_dir_all(mods.join("Missing Base")).unwrap();
+        std::fs::write(mods.join("Missing Base/Base_P.pak"), b"base").unwrap();
+        let valid = scan(&mods, &[entry("Missing Base"), patch]).unwrap();
+        let patch_entry = valid.mods.iter().find(|m| m.id == "Patch").unwrap();
+        assert_eq!(patch_entry.generated_from.as_deref(), Some("Missing Base"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -926,6 +959,10 @@ mod tests {
         assert_eq!(std::fs::read(mods.join("my mod/file.pak")).unwrap(), b"x");
         rename_mod_folder(&mods, "my mod", "Renamed").unwrap();
         assert!(mods.join("Renamed/file.pak").is_file());
+        rename_mod_folder(&mods, "Renamed", "Переименован").unwrap();
+        rename_mod_folder(&mods, "Переименован", "переименован").unwrap();
+        assert!(mods.join("переименован/file.pak").is_file());
+        assert!(!mods.join("Переименован").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1052,6 +1089,22 @@ mod tests {
         assert!(!mods.join("Renamed Group_separator").exists());
         assert!(remove_separator_folder(&mods, "Renamed Group_separator").is_err());
         assert!(remove_separator_folder(&mods, "Mod Folder").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_separator_folder_rejects_unicode_case_collision() {
+        let root = temp("sep-cyrillic");
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        create_separator_folder(&mods, "Группа_separator", None, None).unwrap();
+        create_separator_folder(&mods, "Другое_separator", None, None).unwrap();
+
+        assert!(rename_separator_folder(&mods, "Другое_separator", "группа_separator").is_err());
+        assert!(mods.join("Другое_separator").is_dir());
+        rename_separator_folder(&mods, "Группа_separator", "группа_separator").unwrap();
+        assert!(mods.join("группа_separator").is_dir());
+        assert!(!mods.join("Группа_separator").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

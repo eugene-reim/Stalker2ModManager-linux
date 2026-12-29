@@ -21,6 +21,7 @@ mod pak;
 mod persistence;
 mod plan;
 mod profiles;
+mod separators;
 mod library;
 pub mod roots;
 // Per-run staging state for VFS launches.
@@ -77,6 +78,7 @@ pub struct Core {
     cache: PakCache,
     nexus_user: Option<NexusUser>,
     recovery_warnings: Vec<String>,
+    downloads: Arc<Mutex<Vec<Download>>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1622,25 +1624,30 @@ fn ensure_no_active_run(c: &Core) -> Result<()> {
 
 fn rewrite_downloads_replace(c: &Core, old_id: &str, new_id: &str) -> Result<()> {
     let path = c.paths.data.join("downloads.json");
-    if !path.is_file() {
-        return Ok(());
-    }
-    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    let Some(list) = value.as_array_mut() else {
-        return Ok(());
-    };
-    let mut changed = false;
-    for item in list {
-        let Some(object) = item.as_object_mut() else {
-            continue;
-        };
-        if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
-            object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
-            changed = true;
+    if path.is_file() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        if let Some(list) = value.as_array_mut() {
+            let mut changed = false;
+            for item in list {
+                let Some(object) = item.as_object_mut() else {
+                    continue;
+                };
+                if object.get("replace").and_then(|value| value.as_str()) == Some(old_id) {
+                    object.insert("replace".into(), serde_json::Value::String(new_id.to_string()));
+                    changed = true;
+                }
+            }
+            if changed {
+                write_json(&path, &value)?;
+            }
         }
     }
-    if changed {
-        write_json(&path, &value)?;
+    let mut downloads = c.downloads.lock().unwrap_or_else(|p| p.into_inner());
+    for download in downloads.iter_mut() {
+        if download.replace.as_deref() == Some(old_id) {
+            download.replace = Some(new_id.to_string());
+        }
     }
     Ok(())
 }
@@ -1879,18 +1886,23 @@ async fn remove_mods(core: State<'_, AppCore>, ids: Vec<String>) -> Res<StateVie
     .await
 }
 
+fn set_enabled_impl(c: &mut Core, ids: &[String], enabled: bool) -> Result<()> {
+    for entry in &mut c.profile.entries {
+        if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
+            if ids.contains(id) {
+                *entry_enabled = enabled;
+            }
+        }
+    }
+    c.save_active_profile()?;
+    c.save()?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_enabled(core: State<'_, AppCore>, ids: Vec<String>, enabled: bool) -> Res<StateView> {
     with_core(&core, move |c| {
-        for entry in &mut c.profile.entries {
-            if let ProfileEntry::Mod { id, enabled: entry_enabled } = entry {
-                if ids.contains(id) {
-                    *entry_enabled = enabled;
-                }
-            }
-        }
-        c.save_active_profile()?;
-        c.save()?;
+        set_enabled_impl(c, &ids, enabled)?;
         Ok(c.state_view())
     })
     .await
@@ -1928,363 +1940,39 @@ fn reorder_entries_impl(c: &mut Core, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn send_mods_to_separator_impl(
-    c: &mut Core,
-    ids: &[String],
-    separator_id: &str,
-) -> Result<()> {
-    let target_exists = c.profile.entries.iter().any(|entry| {
-        matches!(entry, ProfileEntry::Separator { id } if id == separator_id)
-    });
-    if !target_exists {
-        bail!(tr!(
-            "Separator not found: {separator_id}",
-            "Разделитель не найден: {separator_id}",
-            separator_id = separator_id
-        ));
-    }
-    let selected: BTreeSet<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| *id != separator_id)
-        .collect();
-    let moved: Vec<ProfileEntry> = c
-        .profile
-        .entries
-        .iter()
-        .filter(|entry| selected.contains(profile_entry_id(entry)))
-        .cloned()
-        .collect();
-    if moved.is_empty() {
-        return Ok(());
-    }
-    let mut remaining: Vec<ProfileEntry> = c
-        .profile
-        .entries
-        .iter()
-        .filter(|entry| !selected.contains(profile_entry_id(entry)))
-        .cloned()
-        .collect();
-    let target_index = remaining
-        .iter()
-        .position(|entry| matches!(entry, ProfileEntry::Separator { id } if id == separator_id))
-        .ok_or_else(|| {
-            anyhow!(tr!(
-                "Separator not found: {separator_id}",
-                "Разделитель не найден: {separator_id}",
-                separator_id = separator_id
-            ))
-        })?;
-    let insert_at = remaining[target_index + 1..]
-        .iter()
-        .position(|entry| matches!(entry, ProfileEntry::Separator { .. }))
-        .map(|offset| target_index + 1 + offset)
-        .unwrap_or(remaining.len());
-    remaining.splice(insert_at..insert_at, moved);
-    c.profile.entries = remaining;
-    c.save_active_profile()?;
-    c.save()?;
-    Ok(())
-}
-
-fn create_separator_impl(c: &mut Core, name: &str, above_id: Option<&str>) -> Result<()> {
-    let display = name.trim();
-    if display.is_empty() {
-        bail!(tr!(
-            "Separator name must not be empty",
-            "Имя разделителя не должно быть пустым"
-        ));
-    }
-    let folder = storage_format::separator_folder_name(display);
-    if !storage_format::is_modlist_name_valid(&folder)
-        || folder.to_ascii_lowercase().starts_with(".s2mm-")
-    {
-        bail!(tr!(
-            "Invalid separator name: {name}",
-            "Недопустимое имя разделителя: {name}",
-            name = display
-        ));
-    }
-    let mods_dir = c.mods_dir();
-    let existing = library::existing_folder_names(&mods_dir);
-    if existing.iter().any(|entry| entry.eq_ignore_ascii_case(&folder))
-        || c.db.mods.iter().any(|m| m.id.eq_ignore_ascii_case(&folder))
-    {
-        bail!(tr!(
-            "A library folder named “{folder}” already exists",
-            "Папка библиотеки с именем «{folder}» уже существует",
-            folder = folder
-        ));
-    }
-    let color = c
-        .db
-        .settings
-        .last_separator_color
-        .as_deref()
-        .and_then(storage_format::hex_color_to_argb);
-    let backup_dir = c.paths.data.join("meta-ini-backups");
-    if let Err(error) = library::create_separator_folder(&mods_dir, &folder, color, Some(&backup_dir))
-    {
-        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-        return Err(error);
-    }
-    let root = c.profiles_root();
-    let old_entries = c.profile.entries.clone();
-    let insert_at = above_id
-        .and_then(|target| {
-            c.profile
-                .entries
-                .iter()
-                .position(|entry| profile_entry_id(entry) == target)
-        })
-        .unwrap_or(c.profile.entries.len());
-    c.profile
-        .entries
-        .insert(insert_at, ProfileEntry::Separator { id: folder.clone() });
-    if let Err(error) = c.save_active_profile() {
-        c.profile.entries = old_entries;
-        let _ = c.save_active_profile();
-        let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-        return Err(error);
-    }
-    let known = c.known_folders();
-    let active = c.db.active_profile.clone();
-    for profile_name in profiles::scan_profiles(&root) {
-        if profile_name == active {
-            continue;
-        }
-        if let Err(error) = profiles::load_profile(&root, &profile_name, &known) {
-            let _ = profiles::update_all_modlists(&root, |entries| {
-                let before = entries.len();
-                entries.retain(|entry| {
-                    !matches!(entry, ProfileEntry::Separator { id } if id == &folder)
-                });
-                before != entries.len()
-            });
-            c.profile.entries = old_entries;
-            let _ = c.save_active_profile();
-            let _ = std::fs::remove_dir_all(mods_dir.join(&folder));
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
-fn resolve_separator_dir(mods_dir: &Path, id: &str) -> Result<PathBuf> {
-    if !storage_format::is_modlist_name_valid(id) || !storage_format::is_separator_folder(id) {
-        bail!(tr!(
-            "Invalid separator folder name",
-            "Недопустимое имя папки разделителя"
-        ));
-    }
-    let not_found = || {
-        anyhow!(tr!(
-            "Separator not found: {id}",
-            "Разделитель не найден: {id}",
-            id = id
-        ))
-    };
-    let root = std::fs::canonicalize(mods_dir).map_err(|_| not_found())?;
-    let dir = mods_dir.join(id);
-    if !dir.is_dir() {
-        return Err(not_found());
-    }
-    let resolved = std::fs::canonicalize(&dir).map_err(|_| not_found())?;
-    if resolved == root || !resolved.starts_with(&root) {
-        bail!(tr!(
-            "Invalid separator folder name",
-            "Недопустимое имя папки разделителя"
-        ));
-    }
-    Ok(resolved)
-}
-
-fn rename_separator_impl(c: &mut Core, id: &str, name: &str) -> Result<()> {
-    ensure_no_active_run(c)?;
-    let mods_dir = c.mods_dir();
-    resolve_separator_dir(&mods_dir, id)?;
-    let display = name.trim();
-    if display.is_empty() {
-        bail!(tr!(
-            "Separator name must not be empty",
-            "Имя разделителя не должно быть пустым"
-        ));
-    }
-    let new_folder = storage_format::separator_folder_name(display);
-    if !storage_format::is_modlist_name_valid(&new_folder)
-        || new_folder.to_ascii_lowercase().starts_with(".s2mm-")
-    {
-        bail!(tr!(
-            "Invalid separator name: {name}",
-            "Недопустимое имя разделителя: {name}",
-            name = display
-        ));
-    }
-    let existing = library::existing_folder_names(&mods_dir);
-    if existing
-        .iter()
-        .any(|entry| !entry.eq_ignore_ascii_case(id) && entry.eq_ignore_ascii_case(&new_folder))
-        || c.db
-            .mods
-            .iter()
-            .any(|m| m.id != id && m.id.eq_ignore_ascii_case(&new_folder))
-    {
-        bail!(tr!(
-            "A library folder named “{new_folder}” already exists",
-            "Папка библиотеки с именем «{new_folder}» уже существует",
-            new_folder = new_folder
-        ));
-    }
-    if new_folder == id {
-        return Ok(());
-    }
-    let old_display = storage_format::separator_display_name(id).to_string();
-    let new_display = storage_format::separator_display_name(&new_folder).to_string();
-    let old_id = id.to_string();
-    library::rename_separator_folder(&mods_dir, &old_id, &new_folder)?;
-    let root = c.profiles_root();
-    let update_modlists = |from: &str, to: &str| -> Result<()> {
-        profiles::update_all_modlists(&root, |entries| {
-            let mut changed = false;
-            for entry in entries.iter_mut() {
-                if let ProfileEntry::Separator { id } = entry {
-                    if id == from {
-                        *id = to.to_string();
-                        changed = true;
-                    }
-                }
-            }
-            changed
-        })
-    };
-    if let Err(error) = update_modlists(&old_id, &new_folder) {
-        let _ = update_modlists(&new_folder, &old_id);
-        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-        return Err(error);
-    }
-    let update_collapsed = |from: &str, to: &str| -> Result<()> {
-        profiles::update_all_collapsed(&root, |set| {
-            if set.remove(from) {
-                set.insert(to.to_string());
-                true
-            } else {
-                false
-            }
-        })
-    };
-    if old_display != new_display {
-        if let Err(error) = update_collapsed(&old_display, &new_display) {
-            let _ = update_collapsed(&new_display, &old_display);
-            let _ = update_modlists(&new_folder, &old_id);
-            let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-            return Err(error);
-        }
-    }
-    if let Err(error) = c.load_active_profile() {
-        if old_display != new_display {
-            let _ = update_collapsed(&new_display, &old_display);
-        }
-        let _ = update_modlists(&new_folder, &old_id);
-        let _ = library::rename_separator_folder(&mods_dir, &new_folder, &old_id);
-        let _ = c.load_active_profile();
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn remove_separator_impl(c: &mut Core, id: &str) -> Result<()> {
-    ensure_no_active_run(c)?;
-    let mods_dir = c.mods_dir();
-    resolve_separator_dir(&mods_dir, id)?;
-    let display = storage_format::separator_display_name(id).to_string();
-    library::remove_separator_folder(&mods_dir, id)?;
-    let root = c.profiles_root();
-    profiles::update_all_modlists(&root, |entries| {
-        let before = entries.len();
-        entries.retain(|entry| {
-            !matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id)
-        });
-        before != entries.len()
-    })?;
-    profiles::update_all_collapsed(&root, |set| set.remove(&display))?;
-    c.load_active_profile()?;
-    Ok(())
-}
-
-fn set_separator_color_impl(c: &mut Core, id: &str, color: Option<&str>) -> Result<()> {
-    let mods_dir = c.mods_dir();
-    let separator_dir = resolve_separator_dir(&mods_dir, id)?;
-    let argb = match color {
-        Some(value) => Some(storage_format::hex_color_to_argb(value.trim()).ok_or_else(|| {
-            anyhow!(tr!(
-                "Invalid separator color: {color}",
-                "Недопустимый цвет разделителя: {color}",
-                color = value
-            ))
-        })?),
-        None => None,
-    };
-    let meta_path = separator_dir.join("meta.ini");
-    let backup_dir = c.paths.data.join("meta-ini-backups");
-    if let Some(warning) =
-        library::write_separator_color(&meta_path, argb, Some(&backup_dir))?
-    {
-        c.recovery_warnings.push(warning);
-    }
-    c.db.settings.last_separator_color = argb.map(storage_format::argb_to_hex_color);
-    c.save()?;
-    Ok(())
-}
-
-fn set_collapsed_impl(c: &mut Core, ids: &[String], collapsed: bool) -> Result<()> {
-    let mut next = c.profile.collapsed.clone();
-    for id in ids {
-        if !storage_format::is_separator_folder(id) {
-            continue;
-        }
-        let exists = c
-            .profile
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ProfileEntry::Separator { id: entry_id } if entry_id == id));
-        if !exists {
-            continue;
-        }
-        let display = storage_format::separator_display_name(id).to_string();
-        if collapsed {
-            next.insert(display);
-        } else {
-            next.remove(&display);
-        }
-    }
-    c.profile.collapsed = next;
-    profiles::save_collapsed(
-        &c.profiles_root(),
-        &c.db.active_profile,
-        &c.profile.collapsed,
-    )?;
-    Ok(())
-}
-
 fn rescan_state_impl(c: &mut Core) -> Result<()> {
     ensure_no_active_run(c)?;
-    let library_dir = c.mods_dir();
-    let backup_dir = c.paths.data.join("meta-ini-backups");
-    let scan = library::scan_with_backup(&library_dir, &c.db.mods, Some(&backup_dir))?;
-    let known = library::all_folder_names(&scan);
-    c.recovery_warnings.extend(scan.warnings);
-    c.db.mods = scan.mods;
     let root = c.profiles_root();
-    profiles::ensure_default_profile(&root)?;
-    let names = profiles::scan_profiles(&root);
-    if !names.is_empty() && !names.iter().any(|name| name == &c.db.active_profile) {
-        c.db.active_profile = names[0].clone();
+    let profiles_snapshot = profiles::snapshot_profiles(&root)?;
+    let original_db = c.db.clone();
+    let original_profile = c.profile.clone();
+    let original_warnings = c.recovery_warnings.clone();
+    let result = (|| -> Result<()> {
+        let library_dir = c.mods_dir();
+        let backup_dir = c.paths.data.join("meta-ini-backups");
+        let scan = library::scan_with_backup(&library_dir, &c.db.mods, Some(&backup_dir))?;
+        let known = library::all_folder_names(&scan);
+        c.recovery_warnings.extend(scan.warnings);
+        c.db.mods = scan.mods;
+        profiles::ensure_default_profile(&root)?;
+        let names = profiles::scan_profiles(&root);
+        if !names.is_empty() && !names.iter().any(|name| name == &c.db.active_profile) {
+            c.db.active_profile = names[0].clone();
+        }
+        for name in &names {
+            profiles::load_profile(&root, name, &known)?;
+        }
+        c.load_active_profile()?;
+        c.save()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore = profiles::restore_profiles(&root, &profiles_snapshot);
+        c.db = original_db;
+        c.profile = original_profile;
+        c.recovery_warnings = original_warnings;
+        return Err(separators::with_rollback_error(error, restore));
     }
-    for name in &names {
-        profiles::load_profile(&root, name, &known)?;
-    }
-    c.load_active_profile()?;
-    c.save()?;
     Ok(())
 }
 
@@ -2304,7 +1992,7 @@ async fn create_separator(
     above_id: Option<String>,
 ) -> Res<StateView> {
     with_core(&core, move |c| {
-        create_separator_impl(c, &name, above_id.as_deref())?;
+        separators::create_separator_impl(c, &name, above_id.as_deref())?;
         Ok(c.state_view())
     })
     .await
@@ -2313,7 +2001,7 @@ async fn create_separator(
 #[tauri::command]
 async fn rename_separator(core: State<'_, AppCore>, id: String, name: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        rename_separator_impl(c, &id, &name)?;
+        separators::rename_separator_impl(c, &id, &name)?;
         Ok(c.state_view())
     })
     .await
@@ -2322,7 +2010,7 @@ async fn rename_separator(core: State<'_, AppCore>, id: String, name: String) ->
 #[tauri::command]
 async fn remove_separator(core: State<'_, AppCore>, id: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        remove_separator_impl(c, &id)?;
+        separators::remove_separator_impl(c, &id)?;
         Ok(c.state_view())
     })
     .await
@@ -2335,7 +2023,7 @@ async fn set_separator_color(
     color: Option<String>,
 ) -> Res<StateView> {
     with_core(&core, move |c| {
-        set_separator_color_impl(c, &id, color.as_deref())?;
+        separators::set_separator_color_impl(c, &id, color.as_deref())?;
         Ok(c.state_view())
     })
     .await
@@ -2348,7 +2036,7 @@ async fn set_collapsed(
     collapsed: bool,
 ) -> Res<StateView> {
     with_core(&core, move |c| {
-        set_collapsed_impl(c, &ids, collapsed)?;
+        separators::set_collapsed_impl(c, &ids, collapsed)?;
         Ok(c.state_view())
     })
     .await
@@ -2361,7 +2049,7 @@ async fn send_mods_to_separator(
     separator_id: String,
 ) -> Res<StateView> {
     with_core(&core, move |c| {
-        send_mods_to_separator_impl(c, &ids, &separator_id)?;
+        separators::send_mods_to_separator_impl(c, &ids, &separator_id)?;
         Ok(c.state_view())
     })
     .await
@@ -2614,18 +2302,7 @@ fn update_mod_impl(c: &mut Core, id: &str, patch: ModPatch) -> Result<(StateView
 
 #[tauri::command]
 async fn update_mod(core: State<'_, AppCore>, id: String, patch: ModPatch) -> Res<StateView> {
-    let downloads = core.inner().downloads.clone();
-    let original_id = id.clone();
-    let (state, target_id) = with_core(&core, move |c| update_mod_impl(c, &id, patch)).await?;
-    if target_id != original_id {
-        let mut list = downloads.lock().unwrap_or_else(|p| p.into_inner());
-        for download in list.iter_mut() {
-            if download.replace.as_deref() == Some(original_id.as_str()) {
-                download.replace = Some(target_id.clone());
-            }
-        }
-    }
-    Ok(state)
+    with_core(&core, move |c| Ok(update_mod_impl(c, &id, patch)?.0)).await
 }
 
 fn target_basename(path: &str) -> String {
@@ -4118,6 +3795,7 @@ fn load_headless_core(read_only: bool) -> Result<Core> {
         cache: PakCache::default(),
         nexus_user: None,
         recovery_warnings: warnings,
+        downloads: Default::default(),
     };
     if !read_only {
         core.load_active_profile()?;
@@ -5188,6 +4866,7 @@ pub fn run() {
                 }
             }
             let check_updates = nexus::ENABLED && db.settings.check_updates_on_start && db.settings.nexus_api_key.is_some();
+            let downloads = Arc::new(Mutex::new(downloads));
             let mut core = Core {
                 paths: paths.clone(),
                 db,
@@ -5195,6 +4874,7 @@ pub fn run() {
                 cache: PakCache::default(),
                 nexus_user: None,
                 recovery_warnings,
+                downloads: downloads.clone(),
             };
             core.load_active_profile()?;
             let _ = app.asset_protocol_scope().allow_directory(core.mods_dir(), true);
@@ -5202,7 +4882,7 @@ pub fn run() {
             let app_core = AppCore {
                 core: Arc::new(Mutex::new(core)),
                 paths,
-                downloads: Arc::new(Mutex::new(downloads)),
+                downloads,
                 staging_watch: Arc::new(AtomicBool::new(false)),
                 staging_process: Default::default(),
             };
@@ -5331,6 +5011,7 @@ mod library_tests {
             cache: PakCache::default(),
             nexus_user: None,
             recovery_warnings: Vec::new(),
+            downloads: Default::default(),
         }
     }
 
@@ -6731,1048 +6412,5 @@ exit 0
                 "a background S2MM process must leave the terminal foreground group unchanged"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod separator_tests {
-    use super::*;
-    use crate::profiles::{ProfileData, ProfileEntry};
-
-    fn entry(id: &str) -> ModEntry {
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "name": id,
-            "installedAt": 0,
-            "updatedAt": 0,
-            "layout": { "root": "", "fomod": false, "base": [], "groups": [] }
-        }))
-        .unwrap()
-    }
-
-    fn mod_entry(id: &str, enabled: bool) -> ProfileEntry {
-        ProfileEntry::Mod {
-            id: id.into(),
-            enabled,
-        }
-    }
-
-    fn sep_entry(id: &str) -> ProfileEntry {
-        ProfileEntry::Separator { id: id.into() }
-    }
-
-    fn fixture(label: &str) -> (PathBuf, Core) {
-        let root = std::env::temp_dir().join(format!(
-            "s2mm-separators-{label}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let data = root.join("data");
-        let game = root.join("game");
-        std::fs::create_dir_all(game.join("Stalker2/Content/Paks")).unwrap();
-        let mods = data.join("mods");
-        for id in ["Mod A", "Mod B", "Mod C", "Mod D", "Mod E"] {
-            let dir = mods.join(id);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("content.txt"), b"x").unwrap();
-        }
-        let mut core = Core {
-            paths: Arc::new(Paths::new(data.clone())),
-            db: Db::default(),
-            profile: ProfileData::default(),
-            cache: PakCache::default(),
-            nexus_user: None,
-            recovery_warnings: Vec::new(),
-        };
-        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
-        core.db.settings.platform = Platform::Steam;
-        for id in ["Mod A", "Mod B", "Mod C", "Mod D", "Mod E"] {
-            core.db.mods.push(entry(id));
-        }
-        let profiles = crate::profiles::profiles_root(&data);
-        crate::profiles::create_profile(&profiles, "Default", Vec::new(), None).unwrap();
-        crate::profiles::save_profile(
-            &profiles,
-            "Default",
-            &ProfileData {
-                entries: vec![
-                    mod_entry("Mod A", true),
-                    mod_entry("Mod B", true),
-                    mod_entry("Mod C", false),
-                    mod_entry("Mod D", true),
-                    mod_entry("Mod E", true),
-                ],
-                collapsed: Default::default(),
-            },
-        )
-        .unwrap();
-        core.db.active_profile = "Default".into();
-        core.load_active_profile().unwrap();
-        (root, core)
-    }
-
-    fn add_separator_folder(root: &Path, id: &str, color: Option<u32>) {
-        let mods = root.join("data/mods");
-        crate::library::create_separator_folder(&mods, id, color, None).unwrap();
-    }
-
-    fn save_active(
-        core: &mut Core,
-        root: &Path,
-        entries: Vec<ProfileEntry>,
-        collapsed: BTreeSet<String>,
-    ) {
-        let profiles = crate::profiles::profiles_root(&root.join("data"));
-        crate::profiles::save_profile(
-            &profiles,
-            "Default",
-            &ProfileData {
-                entries,
-                collapsed,
-            },
-        )
-        .unwrap();
-        core.load_active_profile().unwrap();
-    }
-
-    fn read_profile(core: &Core, root: &Path, name: &str) -> ProfileData {
-        let profiles = crate::profiles::profiles_root(&root.join("data"));
-        let known = core.known_folders();
-        crate::profiles::load_profile(&profiles, name, &known).unwrap()
-    }
-
-    #[test]
-    fn create_separator_places_entry_and_normalizes_other_profiles() {
-        let (root, mut core) = fixture("create");
-        let profiles = crate::profiles::profiles_root(&root.join("data"));
-        crate::profiles::create_profile(&profiles, "Other", Vec::new(), None).unwrap();
-        crate::profiles::save_profile(
-            &profiles,
-            "Other",
-            &ProfileData {
-                entries: vec![
-                    mod_entry("Mod A", true),
-                    mod_entry("Mod B", false),
-                    mod_entry("Mod C", true),
-                    mod_entry("Mod D", true),
-                    mod_entry("Mod E", false),
-                ],
-                collapsed: Default::default(),
-            },
-        )
-        .unwrap();
-        core.db.settings.last_separator_color = Some("#112233".into());
-
-        create_separator_impl(&mut core, "Group", Some("Mod B")).unwrap();
-        let meta_path = root.join("data/mods/Group_separator/meta.ini");
-        assert!(meta_path.is_file());
-        let meta = std::fs::read_to_string(&meta_path).unwrap();
-        assert!(meta.contains("[General]"), "{meta}");
-        let color_line = meta.lines().find(|l| l.starts_with("color=")).unwrap();
-        assert!(color_line.starts_with("color=@Variant("), "{meta}");
-        assert!(!color_line.starts_with("color=@@"), "{meta}");
-        assert_eq!(
-            crate::library::separator_color(&root.join("data/mods"), "Group_separator"),
-            Some(0xFF112233)
-        );
-
-        let expected_active = vec![
-            mod_entry("Mod A", true),
-            sep_entry("Group_separator"),
-            mod_entry("Mod B", true),
-            mod_entry("Mod C", false),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected_active);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected_active);
-        assert_eq!(
-            read_profile(&core, &root, "Other").entries,
-            vec![
-                mod_entry("Mod A", true),
-                mod_entry("Mod B", false),
-                mod_entry("Mod C", true),
-                mod_entry("Mod D", true),
-                mod_entry("Mod E", false),
-                sep_entry("Group_separator"),
-            ]
-        );
-
-        // Above id missing appends at the S2MM list end; other profiles get
-        // the normalized separator appended too.
-        create_separator_impl(&mut core, "Tail", Some("Missing")).unwrap();
-        assert_eq!(core.profile.entries.last(), Some(&sep_entry("Tail_separator")));
-        assert_eq!(
-            read_profile(&core, &root, "Other").entries.last(),
-            Some(&sep_entry("Tail_separator"))
-        );
-
-        assert!(create_separator_impl(&mut core, "   ", None).is_err());
-        assert!(create_separator_impl(&mut core, "group", None).is_err());
-        assert!(create_separator_impl(&mut core, ".s2mm-hidden", None).is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rename_and_remove_separator_update_all_profiles_modlists_and_collapsed_lists() {
-        let (root, mut core) = fixture("rename");
-        let profiles = crate::profiles::profiles_root(&root.join("data"));
-        add_separator_folder(&root, "Group_separator", Some(0xFF123456));
-        std::fs::write(
-            root.join("data/mods/Group_separator/meta.ini"),
-            "[General]\r\nkeep=1\r\n",
-        )
-        .unwrap();
-        crate::library::write_separator_color(
-            &root.join("data/mods/Group_separator/meta.ini"),
-            Some(0xFF123456),
-            None,
-        )
-        .unwrap();
-        crate::profiles::create_profile(&profiles, "Other", Vec::new(), None).unwrap();
-        std::fs::write(
-            profiles.join("Default/settings.ini"),
-            "[Other]\r\nx=1\r\n[UserInterface]\r\ncollapsed_separators=Group\r\nkeep=yes\r\n",
-        )
-        .unwrap();
-        std::fs::write(
-            profiles.join("Other/settings.ini"),
-            "[UserInterface]\r\ncollapsed_separators=Group, Solo\r\nkeep=other\r\n",
-        )
-        .unwrap();
-        let default_entries = vec![
-            mod_entry("Mod D", true),
-            mod_entry("Mod A", true),
-            sep_entry("Group_separator"),
-            mod_entry("Mod B", false),
-            mod_entry("Mod C", true),
-            mod_entry("Mod E", true),
-        ];
-        let other_entries = vec![
-            mod_entry("Mod E", true),
-            sep_entry("Group_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod A", false),
-            mod_entry("Mod B", true),
-            mod_entry("Mod C", true),
-        ];
-        crate::profiles::save_profile(
-            &profiles,
-            "Default",
-            &ProfileData {
-                entries: default_entries.clone(),
-                collapsed: BTreeSet::from(["Group".to_string()]),
-            },
-        )
-        .unwrap();
-        crate::profiles::save_profile(
-            &profiles,
-            "Other",
-            &ProfileData {
-                entries: other_entries.clone(),
-                collapsed: BTreeSet::from(["Group".to_string(), "Solo".to_string()]),
-            },
-        )
-        .unwrap();
-        core.load_active_profile().unwrap();
-
-        rename_separator_impl(&mut core, "Group_separator", "Renamed Group").unwrap();
-        assert!(!root.join("data/mods/Group_separator").exists());
-        assert!(root
-            .join("data/mods/Renamed Group_separator/meta.ini")
-            .is_file());
-        assert_eq!(
-            crate::library::separator_color(&root.join("data/mods"), "Renamed Group_separator"),
-            Some(0xFF123456)
-        );
-        let meta = std::fs::read_to_string(
-            root.join("data/mods/Renamed Group_separator/meta.ini"),
-        )
-        .unwrap();
-        assert!(meta.contains("keep=1"), "{meta}");
-        assert_eq!(
-            read_profile(&core, &root, "Default").entries,
-            vec![
-                mod_entry("Mod D", true),
-                mod_entry("Mod A", true),
-                sep_entry("Renamed Group_separator"),
-                mod_entry("Mod B", false),
-                mod_entry("Mod C", true),
-                mod_entry("Mod E", true),
-            ]
-        );
-        assert_eq!(
-            read_profile(&core, &root, "Other").entries,
-            vec![
-                mod_entry("Mod E", true),
-                sep_entry("Renamed Group_separator"),
-                mod_entry("Mod D", true),
-                mod_entry("Mod A", false),
-                mod_entry("Mod B", true),
-                mod_entry("Mod C", true),
-            ]
-        );
-        let default_settings =
-            std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
-        assert!(default_settings.contains("keep=yes"), "{default_settings}");
-        assert!(default_settings.contains("[Other]\r\nx=1"), "{default_settings}");
-        assert_eq!(
-            storage_format::ini_get_list(&default_settings, "UserInterface", "collapsed_separators"),
-            vec!["Renamed Group".to_string()]
-        );
-        let other_settings =
-            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
-        assert!(other_settings.contains("keep=other"), "{other_settings}");
-        assert_eq!(
-            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
-            vec!["Renamed Group".to_string(), "Solo".to_string()]
-        );
-
-        // Case-only rename works and updates collapsed display names in every profile.
-        rename_separator_impl(&mut core, "Renamed Group_separator", "renamed group").unwrap();
-        assert!(root.join("data/mods/renamed group_separator").is_dir());
-        assert!(!root.join("data/mods/Renamed Group_separator").exists());
-        assert_eq!(
-            read_profile(&core, &root, "Other").entries[1],
-            sep_entry("renamed group_separator")
-        );
-        let other_settings =
-            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
-        assert_eq!(
-            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
-            vec!["Solo".to_string(), "renamed group".to_string()]
-        );
-
-        // Duplicate separator names are case-insensitively rejected.
-        add_separator_folder(&root, "Other_separator", None);
-        assert!(rename_separator_impl(&mut core, "renamed group_separator", "other").is_err());
-        assert!(root.join("data/mods/renamed group_separator").is_dir());
-        assert!(rename_separator_impl(&mut core, "Mod A", "Nope").is_err());
-        assert!(rename_separator_impl(&mut core, "Missing_separator", "Nope").is_err());
-        std::fs::remove_dir_all(root.join("data/mods/Other_separator")).unwrap();
-
-        remove_separator_impl(&mut core, "renamed group_separator").unwrap();
-        assert!(!root.join("data/mods/renamed group_separator").exists());
-        assert_eq!(
-            read_profile(&core, &root, "Default").entries,
-            vec![
-                mod_entry("Mod D", true),
-                mod_entry("Mod A", true),
-                mod_entry("Mod B", false),
-                mod_entry("Mod C", true),
-                mod_entry("Mod E", true),
-            ]
-        );
-        assert_eq!(
-            read_profile(&core, &root, "Other").entries,
-            vec![
-                mod_entry("Mod E", true),
-                mod_entry("Mod D", true),
-                mod_entry("Mod A", false),
-                mod_entry("Mod B", true),
-                mod_entry("Mod C", true),
-            ]
-        );
-        let default_settings =
-            std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
-        assert!(default_settings.contains("keep=yes"), "{default_settings}");
-        assert!(
-            !storage_format::ini_get_list(&default_settings, "UserInterface", "collapsed_separators")
-                .contains(&"renamed group".to_string()),
-            "{default_settings}"
-        );
-        let other_settings =
-            std::fs::read_to_string(profiles.join("Other/settings.ini")).unwrap();
-        assert_eq!(
-            storage_format::ini_get_list(&other_settings, "UserInterface", "collapsed_separators"),
-            vec!["Solo".to_string()]
-        );
-        assert!(other_settings.contains("keep=other"), "{other_settings}");
-        assert!(remove_separator_impl(&mut core, "Mod A").is_err());
-        assert!(remove_separator_impl(&mut core, "Missing_separator").is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn set_separator_color_roundtrips_hex_preserves_meta_and_tracks_last_color() {
-        let (root, mut core) = fixture("color");
-        let meta_path = root.join("data/mods/Group_separator/meta.ini");
-        std::fs::create_dir_all(meta_path.parent().unwrap()).unwrap();
-        std::fs::write(&meta_path, "[General]\r\nkeep=1\r\n[Other]\r\nx=1\r\n").unwrap();
-        save_active(
-            &mut core,
-            &root,
-            vec![
-                mod_entry("Mod A", true),
-                sep_entry("Group_separator"),
-                mod_entry("Mod B", true),
-            ],
-            Default::default(),
-        );
-
-        set_separator_color_impl(&mut core, "Group_separator", Some("#112233")).unwrap();
-        let text = std::fs::read_to_string(&meta_path).unwrap();
-        assert!(text.contains("keep=1"), "{text}");
-        assert!(text.contains("[Other]\r\nx=1"), "{text}");
-        let color_line = text.lines().find(|l| l.starts_with("color=")).unwrap();
-        assert!(color_line.starts_with("color=@Variant("), "{color_line}");
-        assert!(!color_line.starts_with("color=@@"), "{color_line}");
-        assert_eq!(
-            crate::library::read_meta(&meta_path).color,
-            Some(0xFF112233)
-        );
-        assert_eq!(
-            core.db.settings.last_separator_color.as_deref(),
-            Some("#112233")
-        );
-        let state = core.state_view();
-        let separator = state
-            .entries
-            .iter()
-            .find_map(|entry| match entry {
-                ListEntry::Separator { color, .. } => Some(color.clone()),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(separator.as_deref(), Some("#112233"));
-
-        set_separator_color_impl(&mut core, "Group_separator", Some("#11223380")).unwrap();
-        assert_eq!(
-            crate::library::read_meta(&meta_path).color,
-            Some(0x80112233)
-        );
-        assert_eq!(
-            core.db.settings.last_separator_color.as_deref(),
-            Some("#11223380")
-        );
-
-        let before_invalid = std::fs::read(&meta_path).unwrap();
-        assert!(set_separator_color_impl(&mut core, "Group_separator", Some("red")).is_err());
-        assert_eq!(std::fs::read(&meta_path).unwrap(), before_invalid);
-        assert_eq!(
-            core.db.settings.last_separator_color.as_deref(),
-            Some("#11223380")
-        );
-        assert!(set_separator_color_impl(&mut core, "Missing_separator", Some("#112233")).is_err());
-
-        set_separator_color_impl(&mut core, "Group_separator", None).unwrap();
-        let reset = std::fs::read_to_string(&meta_path).unwrap();
-        assert!(!reset.contains("color="), "{reset}");
-        assert!(reset.contains("keep=1"), "{reset}");
-        assert_eq!(core.db.settings.last_separator_color, None);
-        let state = core.state_view();
-        let separator = state
-            .entries
-            .iter()
-            .find_map(|entry| match entry {
-                ListEntry::Separator { color, .. } => Some(color.clone()),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(separator, None);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn set_collapsed_writes_settings_ini_only_and_ignores_non_separator_ids() {
-        let (root, mut core) = fixture("collapsed");
-        let profiles = crate::profiles::profiles_root(&root.join("data"));
-        add_separator_folder(&root, "Group_separator", None);
-        add_separator_folder(&root, "Second_separator", None);
-        save_active(
-            &mut core,
-            &root,
-            vec![
-                mod_entry("Mod A", true),
-                sep_entry("Group_separator"),
-                mod_entry("Mod B", true),
-                sep_entry("Second_separator"),
-                mod_entry("Mod C", false),
-            ],
-            Default::default(),
-        );
-        std::fs::write(
-            profiles.join("Default/settings.ini"),
-            "[Other]\r\nx=1\r\n[UserInterface]\r\nkeep=yes\r\n",
-        )
-        .unwrap();
-        let modlist_before = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
-
-        set_collapsed_impl(
-            &mut core,
-            &[
-                "Group_separator".into(),
-                "Second_separator".into(),
-                "Mod A".into(),
-                "Unknown_separator".into(),
-            ],
-            true,
-        )
-        .unwrap();
-        assert_eq!(core.profile.collapsed, BTreeSet::from(["Group".to_string(), "Second".to_string()]));
-        assert_eq!(
-            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
-            modlist_before,
-            "set_collapsed must not rewrite modlist.txt"
-        );
-        let settings = std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
-        assert!(settings.contains("[Other]\r\nx=1"), "{settings}");
-        assert!(settings.contains("keep=yes"), "{settings}");
-        assert_eq!(
-            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
-            vec!["Group".to_string(), "Second".to_string()]
-        );
-        let state = core.state_view();
-        let collapsed: Vec<bool> = state
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                ListEntry::Separator { collapsed, .. } => Some(*collapsed),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(collapsed, vec![true, true]);
-
-        set_collapsed_impl(&mut core, &["Group_separator".into()], false).unwrap();
-        assert_eq!(core.profile.collapsed, BTreeSet::from(["Second".to_string()]));
-        assert_eq!(
-            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
-            modlist_before
-        );
-        let settings = std::fs::read_to_string(profiles.join("Default/settings.ini")).unwrap();
-        assert_eq!(
-            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators"),
-            vec!["Second".to_string()]
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn send_mods_to_separator_appends_to_group_end_preserving_relative_order() {
-        let (root, mut core) = fixture("send");
-        add_separator_folder(&root, "Group One_separator", None);
-        add_separator_folder(&root, "Group Two_separator", None);
-        let entries = vec![
-            mod_entry("Mod A", true),
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", false),
-            mod_entry("Mod C", true),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        save_active(&mut core, &root, entries, Default::default());
-
-        send_mods_to_separator_impl(
-            &mut core,
-            &["Mod C".into(), "Mod A".into()],
-            "Group One_separator",
-        )
-        .unwrap();
-        let expected = vec![
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", false),
-            mod_entry("Mod A", true),
-            mod_entry("Mod C", true),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-
-        send_mods_to_separator_impl(
-            &mut core,
-            &[
-                "Mod E".into(),
-                "Mod A".into(),
-                "Group One_separator".into(),
-                "Unknown".into(),
-            ],
-            "Group Two_separator",
-        )
-        .unwrap();
-        let expected = vec![
-            mod_entry("Mod B", false),
-            mod_entry("Mod C", true),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod D", true),
-            sep_entry("Group One_separator"),
-            mod_entry("Mod A", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-
-        assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Mod A").is_err());
-        assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Missing_separator").is_err());
-        assert_eq!(core.profile.entries, expected);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn send_moves_selected_separators_to_target_group_end_and_ignores_target_itself() {
-        let (root, mut core) = fixture("send-separators");
-        add_separator_folder(&root, "Group One_separator", None);
-        add_separator_folder(&root, "Group Two_separator", None);
-        add_separator_folder(&root, "Group Three_separator", None);
-        let entries = vec![
-            mod_entry("Mod A", true),
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", true),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod C", true),
-            sep_entry("Group Three_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        save_active(&mut core, &root, entries, Default::default());
-
-        send_mods_to_separator_impl(
-            &mut core,
-            &["Group Three_separator".into(), "Mod C".into()],
-            "Group One_separator",
-        )
-        .unwrap();
-        let expected = vec![
-            mod_entry("Mod A", true),
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", true),
-            mod_entry("Mod C", true),
-            sep_entry("Group Three_separator"),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-        let modlist =
-            std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt")).unwrap();
-        assert!(modlist.contains("+Group Three_separator\r\n"), "{modlist}");
-
-        send_mods_to_separator_impl(
-            &mut core,
-            &["Group One_separator".into(), "Mod A".into()],
-            "Group One_separator",
-        )
-        .unwrap();
-        let expected = vec![
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", true),
-            mod_entry("Mod C", true),
-            mod_entry("Mod A", true),
-            sep_entry("Group Three_separator"),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-
-        send_mods_to_separator_impl(
-            &mut core,
-            &["Group One_separator".into()],
-            "Group One_separator",
-        )
-        .unwrap();
-        assert_eq!(core.profile.entries, expected);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn reorder_entries_reorders_mods_and_separators_and_appends_missing() {
-        let (root, mut core) = fixture("reorder");
-        add_separator_folder(&root, "Group One_separator", None);
-        add_separator_folder(&root, "Group Two_separator", None);
-        save_active(
-            &mut core,
-            &root,
-            vec![
-                mod_entry("Mod A", true),
-                sep_entry("Group One_separator"),
-                mod_entry("Mod B", false),
-                sep_entry("Group Two_separator"),
-                mod_entry("Mod C", true),
-                mod_entry("Mod D", true),
-                mod_entry("Mod E", true),
-            ],
-            Default::default(),
-        );
-
-        reorder_entries_impl(
-            &mut core,
-            &[
-                "Mod C".into(),
-                "Unknown".into(),
-                "Group Two_separator".into(),
-                "Mod A".into(),
-                "Mod A".into(),
-            ],
-        )
-        .unwrap();
-        let expected = vec![
-            mod_entry("Mod C", true),
-            sep_entry("Group Two_separator"),
-            mod_entry("Mod A", true),
-            sep_entry("Group One_separator"),
-            mod_entry("Mod B", false),
-            mod_entry("Mod D", true),
-            mod_entry("Mod E", true),
-        ];
-        assert_eq!(core.profile.entries, expected);
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-        let modlist = std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt")).unwrap();
-        assert!(modlist.ends_with("+Mod C\r\n"), "{modlist}");
-        assert!(modlist.contains("-Mod B\r\n"), "{modlist}");
-        assert!(modlist.contains("+Group Two_separator\r\n"), "{modlist}");
-
-        let state = core.state_view();
-        let priorities: Vec<(String, usize, bool)> = state
-            .mods
-            .iter()
-            .map(|view| (view.entry.id.clone(), view.priority, view.enabled))
-            .collect();
-        assert_eq!(
-            priorities,
-            vec![
-                ("Mod C".to_string(), 1, true),
-                ("Mod A".to_string(), 3, true),
-                ("Mod B".to_string(), 5, false),
-                ("Mod D".to_string(), 6, true),
-                ("Mod E".to_string(), 7, true),
-            ]
-        );
-        assert_eq!(state.entries, vec![
-            ListEntry::Mod { id: "Mod C".into(), priority: 1 },
-            ListEntry::Separator {
-                id: "Group Two_separator".into(),
-                name: "Group Two".into(),
-                color: None,
-                collapsed: false,
-                priority: 2,
-            },
-            ListEntry::Mod { id: "Mod A".into(), priority: 3 },
-            ListEntry::Separator {
-                id: "Group One_separator".into(),
-                name: "Group One".into(),
-                color: None,
-                collapsed: false,
-                priority: 4,
-            },
-            ListEntry::Mod { id: "Mod B".into(), priority: 5 },
-            ListEntry::Mod { id: "Mod D".into(), priority: 6 },
-            ListEntry::Mod { id: "Mod E".into(), priority: 7 },
-        ]);
-
-        reorder_entries_impl(&mut core, &["Only Unknown".into()]).unwrap();
-        assert_eq!(core.profile.entries, expected);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rescan_state_adopts_folders_separators_and_normalizes_profiles() {
-        let root = std::env::temp_dir().join(format!(
-            "s2mm-separators-rescan-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let data = root.join("data");
-        let game = root.join("game");
-        std::fs::create_dir_all(game.join("Stalker2/Content/Paks")).unwrap();
-        let mods = data.join("mods");
-        let adopted = mods.join("Adopted Mod");
-        std::fs::create_dir_all(&adopted).unwrap();
-        std::fs::write(adopted.join("Adopted_P.pak"), b"pak").unwrap();
-        std::fs::write(
-            adopted.join("meta.ini"),
-            "[General]\r\nmodid=55\r\nversion=2.0\r\nauthor=Jane\r\nnotes=Note\r\ninstallationFile=A.zip\r\n",
-        )
-        .unwrap();
-        crate::library::create_separator_folder(&mods, "Fresh_separator", Some(0xFF00AA00), None)
-            .unwrap();
-        let mut core = Core {
-            paths: Arc::new(Paths::new(data.clone())),
-            db: Db::default(),
-            profile: ProfileData::default(),
-            cache: PakCache::default(),
-            nexus_user: None,
-            recovery_warnings: Vec::new(),
-        };
-        core.db.settings.game_path = Some(game.to_string_lossy().into_owned());
-        core.db.settings.platform = Platform::Steam;
-        let profiles = crate::profiles::profiles_root(&data);
-        for name in ["Default", "Other"] {
-            crate::profiles::create_profile(&profiles, name, Vec::new(), None).unwrap();
-        }
-        std::fs::write(
-            profiles.join("Default/modlist.txt"),
-            format!("{}\n+Unknown\n-Also Gone\n", storage_format::MODLIST_HEADER),
-        )
-        .unwrap();
-        std::fs::write(
-            profiles.join("Other/modlist.txt"),
-            format!("{}\n", storage_format::MODLIST_HEADER),
-        )
-        .unwrap();
-        core.db.active_profile = "Default".into();
-        core.load_active_profile().unwrap();
-
-        rescan_state_impl(&mut core).unwrap();
-        assert_eq!(core.db.mods.len(), 1);
-        let adopted_entry = &core.db.mods[0];
-        assert_eq!(adopted_entry.id, "Adopted Mod");
-        assert_eq!(adopted_entry.name, "Adopted Mod");
-        assert_eq!(adopted_entry.version.as_deref(), Some("2.0"));
-        assert_eq!(adopted_entry.author.as_deref(), Some("Jane"));
-        assert_eq!(adopted_entry.notes, "Note");
-        assert_eq!(adopted_entry.archive_name.as_deref(), Some("A.zip"));
-        assert_eq!(adopted_entry.nexus.as_ref().map(|n| n.mod_id), Some(55));
-
-        let expected = vec![mod_entry("Adopted Mod", false), sep_entry("Fresh_separator")];
-        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
-        assert_eq!(read_profile(&core, &root, "Other").entries, expected);
-        let state = core.state_view();
-        assert_eq!(state.entries, vec![
-            ListEntry::Mod { id: "Adopted Mod".into(), priority: 1 },
-            ListEntry::Separator {
-                id: "Fresh_separator".into(),
-                name: "Fresh".into(),
-                color: Some("#00aa00".into()),
-                collapsed: false,
-                priority: 2,
-            },
-        ]);
-        assert_eq!(state.mods.len(), 1);
-        assert_eq!(state.mods[0].priority, 1);
-        assert!(!state.mods[0].enabled);
-
-        // A second rescan merges updated meta and keeps normalized profiles unchanged.
-        let modlist_before = std::fs::read(profiles.join("Default/modlist.txt")).unwrap();
-        std::fs::write(
-            adopted.join("meta.ini"),
-            "[General]\r\nmodid=55\r\nversion=3.0\r\nauthor=Jane\r\nnotes=Merged\r\ninstallationFile=A.zip\r\n",
-        )
-        .unwrap();
-        rescan_state_impl(&mut core).unwrap();
-        assert_eq!(core.db.mods[0].version.as_deref(), Some("3.0"));
-        assert_eq!(core.db.mods[0].notes, "Merged");
-        assert_eq!(
-            std::fs::read(profiles.join("Default/modlist.txt")).unwrap(),
-            modlist_before
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn state_view_exposes_ordered_entries_with_color_and_collapsed() {
-        let (root, mut core) = fixture("state-view");
-        add_separator_folder(&root, "Group_separator", Some(0xFF112233));
-        add_separator_folder(&root, "Plain_separator", None);
-        save_active(
-            &mut core,
-            &root,
-            vec![
-                mod_entry("Mod A", true),
-                sep_entry("Group_separator"),
-                mod_entry("Mod B", false),
-                sep_entry("Plain_separator"),
-                mod_entry("Mod C", true),
-            ],
-            BTreeSet::from(["Group".to_string()]),
-        );
-        let state = core.state_view();
-        let entries = serde_json::to_value(&state.entries).unwrap();
-        assert_eq!(
-            entries,
-            serde_json::json!([
-                { "kind": "mod", "id": "Mod A", "priority": 1 },
-                { "kind": "separator", "id": "Group_separator", "name": "Group", "color": "#112233", "collapsed": true, "priority": 2 },
-                { "kind": "mod", "id": "Mod B", "priority": 3 },
-                { "kind": "separator", "id": "Plain_separator", "name": "Plain", "color": null, "collapsed": false, "priority": 4 },
-                { "kind": "mod", "id": "Mod C", "priority": 5 },
-                { "kind": "mod", "id": "Mod D", "priority": 6 },
-                { "kind": "mod", "id": "Mod E", "priority": 7 }
-            ])
-        );
-        let mods: Vec<(String, usize, bool)> = state
-            .mods
-            .iter()
-            .map(|view| (view.entry.id.clone(), view.priority, view.enabled))
-            .collect();
-        assert_eq!(
-            mods,
-            vec![
-                ("Mod A".to_string(), 1, true),
-                ("Mod B".to_string(), 3, false),
-                ("Mod C".to_string(), 5, true),
-                ("Mod D".to_string(), 6, false),
-                ("Mod E".to_string(), 7, false),
-            ]
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn separator_path_operations_reject_active_runs_with_localized_error() {
-        let (root, mut core) = fixture("guard");
-        add_separator_folder(&root, "Group_separator", None);
-        save_active(
-            &mut core,
-            &root,
-            vec![mod_entry("Mod A", true), sep_entry("Group_separator")],
-            Default::default(),
-        );
-        let staging = crate::staging::state::Staging::new(
-            &core.paths.data,
-            &core.paths.overwrite,
-        );
-        staging.begin_vfs(&root.join("game")).unwrap();
-        for error in [
-            rename_separator_impl(&mut core, "Group_separator", "New Group").unwrap_err(),
-            remove_separator_impl(&mut core, "Group_separator").unwrap_err(),
-            rescan_state_impl(&mut core).unwrap_err(),
-        ] {
-            let message = format!("{error:#}");
-            assert!(
-                message.contains("Stop the running game or tool"),
-                "{message}"
-            );
-        }
-        assert!(root.join("data/mods/Group_separator").is_dir());
-        let _ = std::fs::remove_file(&staging.paths.run);
-        let _ = std::fs::remove_file(&staging.paths.lock);
-
-        let error = ensure_no_active_run_with(&core, || true).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("Stop the running game or tool"),
-            "{error:#}"
-        );
-        ensure_no_active_run_with(&core, || false).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn separator_commands_reject_absolute_traversal_and_non_separator_ids() {
-        let (root, mut core) = fixture("path-validation");
-        add_separator_folder(&root, "Group_separator", None);
-        save_active(
-            &mut core,
-            &root,
-            vec![
-                mod_entry("Mod A", true),
-                sep_entry("Group_separator"),
-                mod_entry("Mod B", true),
-            ],
-            Default::default(),
-        );
-
-        let outside = root.join("outside_separator");
-        std::fs::create_dir_all(&outside).unwrap();
-        let outside_meta = outside.join("meta.ini");
-        std::fs::write(&outside_meta, "[General]\r\nkeep=outside\r\n").unwrap();
-        let absolute = outside.to_string_lossy().into_owned();
-
-        let traversal_dir = root.join("data/outside_separator");
-        std::fs::create_dir_all(&traversal_dir).unwrap();
-        let traversal_meta = traversal_dir.join("meta.ini");
-        std::fs::write(&traversal_meta, "[General]\r\nkeep=traversal\r\n").unwrap();
-        let traversal = "../outside_separator".to_string();
-
-        let symlink_id = "Link_separator";
-        std::os::unix::fs::symlink(&outside, root.join("data/mods").join(symlink_id)).unwrap();
-
-        for id in [absolute.as_str(), traversal.as_str(), symlink_id, "Mod A", "Group"] {
-            assert!(
-                set_separator_color_impl(&mut core, id, Some("#112233")).is_err(),
-                "set_separator_color accepted invalid id {id}"
-            );
-            assert!(
-                rename_separator_impl(&mut core, id, "Renamed").is_err(),
-                "rename_separator accepted invalid id {id}"
-            );
-            assert!(
-                remove_separator_impl(&mut core, id).is_err(),
-                "remove_separator accepted invalid id {id}"
-            );
-        }
-        assert_eq!(
-            std::fs::read_to_string(&outside_meta).unwrap(),
-            "[General]\r\nkeep=outside\r\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&traversal_meta).unwrap(),
-            "[General]\r\nkeep=traversal\r\n"
-        );
-        assert!(outside.is_dir());
-        assert!(traversal_dir.is_dir());
-        assert!(root.join("data/mods/Mod A").is_dir());
-        assert!(root.join("data/mods/Group_separator").is_dir());
-        assert!(!root.join("data/mods/Renamed_separator").exists());
-        assert_eq!(core.db.settings.last_separator_color, None);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn update_mod_rollback_restores_recovery_snapshot_after_primary_write_failure() {
-        let (root, mut core) = fixture("update-rollback");
-        let data = root.join("data");
-        let library = data.join("mods");
-        let original_meta_path = library.join("Mod A/meta.ini");
-        let original_meta = "[General]\r\nversion=1.0\r\nnotes=old\r\n";
-        std::fs::write(&original_meta_path, original_meta).unwrap();
-        {
-            let mod_a = core.db.mods.iter_mut().find(|m| m.id == "Mod A").unwrap();
-            mod_a.version = Some("1.0".into());
-            mod_a.notes = "old".into();
-            mod_a.summary = Some("original summary".into());
-            mod_a.installed_at = 1234;
-            mod_a.updated_at = 1234;
-        }
-        core.save().unwrap();
-
-        std::fs::remove_file(data.join("state.json")).unwrap();
-        std::fs::create_dir(data.join("state.json")).unwrap();
-
-        let patch = ModPatch {
-            name: Some("Renamed Mod".into()),
-            version: Some("9.9".into()),
-            notes: Some("new".into()),
-            category: Some("New Category".into()),
-            nexus_mod_id: None,
-            excluded_files: None,
-            dll_targets: None,
-            forced_files: None,
-            forced_dirs: None,
-        };
-        assert!(update_mod_impl(&mut core, "Mod A", patch).is_err());
-
-        assert!(library.join("Mod A/content.txt").is_file());
-        assert!(!library.join("Renamed Mod").exists());
-        assert_eq!(
-            std::fs::read_to_string(&original_meta_path).unwrap(),
-            original_meta
-        );
-
-        std::fs::remove_dir(data.join("state.json")).unwrap();
-        let (restored, _) = crate::persistence::load(&data, &library).unwrap();
-        let mod_a = restored
-            .find_mod("Mod A")
-            .expect("original mod ID must survive rollback");
-        assert_eq!(mod_a.name, "Mod A");
-        assert_eq!(mod_a.version.as_deref(), Some("1.0"));
-        assert_eq!(mod_a.notes, "old");
-        assert_eq!(mod_a.summary.as_deref(), Some("original summary"));
-        assert_eq!(mod_a.installed_at, 1234);
-        assert_eq!(mod_a.updated_at, 1234);
-        assert!(restored.find_mod("Renamed Mod").is_none());
-        assert_eq!(std::fs::read(library.join("Mod A/content.txt")).unwrap(), b"x");
-        assert_eq!(
-            std::fs::read_to_string(&original_meta_path).unwrap(),
-            original_meta
-        );
-        let modlist = std::fs::read_to_string(data.join("profiles/Default/modlist.txt")).unwrap();
-        assert!(modlist.contains("+Mod A\r\n"), "{modlist}");
-        assert!(!modlist.contains("Renamed Mod"), "{modlist}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

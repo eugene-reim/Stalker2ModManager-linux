@@ -17,7 +17,8 @@ S2MM data directory:
   layout-migration.json   # temporary journal while a migration recovery is pending
   downloads.json          # persistent download history
   downloads/              # downloaded archives
-  meta-ini-backups/       # backups of invalid meta.ini files replaced by scan or migration
+  meta-ini-backups/       # invalid meta.ini backups from scan/adoption,
+                          # migration, install/update and mod/separator writes
   profiles/<Name>/modlist.txt  # MO2 profile mod list, highest priority first
   profiles/<Name>/settings.ini # MO2 profile settings, including collapsed_separators
   mods/<Name>/            # mod library content root; folder name is mod id and name
@@ -116,17 +117,23 @@ library, profile and separator layout is recorded in `decision-23`.
   setup flag, Nexus `fileId`, settings, external tools and `activeProfile`.
   `state.json` v2 has no `profiles` array and no `mod.json` sidecar is written.
 - Profile modlists use `profiles/<Name>/modlist.txt`: the MO2 header, CRLF
-  line endings, highest priority first (reversed from S2MM top-to-bottom entry
-  order), `+` for enabled mods, `-` for disabled mods, `+` for separators, and
-  `*` accepted as enabled when reading. Comments, blank lines, BOM and
-  duplicate names are ignored; bare names read as enabled. Loading or saving
-  normalizes against known folders: case-insensitive names map to the current
-  folder name, unknown or duplicate entries are dropped, and missing folders
-  are appended as disabled mods or separators. Profile names follow the folder
-  rules (including no trailing `_separator` and no `.s2mm-` prefix); creating a
-  profile can copy the active profile directory intact or start with all
-  current mods disabled plus existing separators; rename, delete and switch
-  update `activeProfile`, and the last remaining profile cannot be deleted.
+  line endings, highest priority first (the first line is highest priority;
+  S2MM entry order is reversed, so `entries[0]`/priority 1 is the top,
+  lowest-priority row and the last enabled mod entry wins), `+` for enabled
+  mods, `-` for disabled mods, `+` for separators, and `*` accepted as
+  enabled when reading. Comments, blank lines, BOM and duplicate names are
+  ignored; bare names read as enabled. Loading or saving normalizes against
+  known folders:
+  case-insensitive names map to the current folder name, unknown or duplicate
+  entries are dropped, and missing folders are appended as disabled mods or
+  separators. Existing profile folders with `modlist.txt` are adopted when
+  their name is a valid modlist name without the `.s2mm-` prefix; new and
+  renamed profile names use the stricter folder rules (no Windows-invalid
+  characters, no trailing dot or space, no trailing `_separator` suffix and
+  no `.s2mm-` prefix); creating a profile can copy the active profile
+  directory intact or start with all current mods disabled plus existing
+  separators; rename, delete and switch update `activeProfile`, and the last
+  remaining profile cannot be deleted.
   Profile commands are `create_profile`, `rename_profile`, `delete_profile`
   and `switch_profile`.
 - Profile `settings.ini` stores `[UserInterface] collapsed_separators` as a
@@ -149,8 +156,13 @@ library, profile and separator layout is recorded in `decision-23`.
   `lastSeparatorColor` in settings; reset removes the key. Send moves selected
   entries (mods or separators), preserving current list order, to the end of
   the target separator group; selecting the target separator itself is
-  ignored. Reorder accepts the combined mod and separator order and appends
-  missing entries. Invalid, missing and non-separator targets are rejected.
+  ignored. Reorder accepts the combined mod and separator order, ignores
+  unknown or duplicate ids and appends entries missing from the list in
+  current order. `set_collapsed` applies only to separator entries present in
+  the active profile and ignores non-separator or unknown ids. Rename, remove
+  and color require an existing separator folder and reject invalid, missing
+  or non-separator targets; send rejects a target that is not a separator
+  entry in the active profile.
 - Separator UI: rows show drag handle, a two-digit sequential entry priority
   aligned with mod rows, name, mod count, collapse chevron and an actions
   menu; double-click toggles collapse. Stored separator colors stay
@@ -197,8 +209,10 @@ library, profile and separator layout is recorded in `decision-23`.
   mods and separators sequentially for display (`StateView.entries` and
   `ModView` expose those slots; mod and separator rows show aligned two-digit
   numbers and ModDetail shows the mod slot). Internal runtime priority remains
-  dense over mods only: the first mod is priority 1, disabled mods keep a slot,
-  separators are skipped and never enter the plan, conflicts or obsolete
+  dense over mods only: `entries[0]`/priority 1 is the top, lowest-priority
+  row (the first mod is priority 1), later entries have higher priority, and
+  the last enabled mod entry wins conflicting files; disabled mods keep a
+  slot. Separators are skipped and never enter the plan, conflicts or obsolete
   checks. Inserting or moving separators does not change dense mod priorities,
   flat pak numbering, fixed targets or generated patch targets; Overwrite
   remains the highest-priority pseudo-mod.
@@ -208,18 +222,24 @@ library, profile and separator layout is recorded in `decision-23`.
   `meta.ini`, drops state entries whose folders are gone, normalizes every
   profile modlist and ensures a Default profile when none exists. Stray files
   are ignored; reserved `.s2mm-*`, non-UTF-8 and modlist-invalid folder names
-  are skipped with localized warnings; an invalid root `meta.ini` is backed up
-  to `<data>/meta-ini-backups/` and replaced with fresh metadata.
+  are skipped with localized warnings; invalid mod or separator `meta.ini`
+  files are backed up to `<data>/meta-ini-backups/` and replaced with fresh
+  metadata.
 - Layout migration v1 to v2 runs automatically on normal startup (GUI and
   non-dry CLI) when a v1 state or pending journal is found; read-only dry-run
   CLI loading refuses while a migration is pending and writes nothing. Before
   changing files it writes `state.v1.backup.json` and the
   `layout-migration.json` journal; a failure before v2 commit rolls everything
-  back, an interrupted load reports the restoration message and the next
-  start retries, and a crash after commit finishes cleanup. Migration moves
+  back. An interrupted load rolls back and reports the restoration message so
+  the next start retries; if that rollback fails, it reports a distinct
+  rollback-failure message and leaves the v1 data and journal in place for
+  review. A crash after commit finishes cleanup, and cleanup keeps the journal
+  when removing a folder fails so the next start retries. Migration moves
   each `mods/<id>/files` content into a sanitized unique `mods/<Name>` folder,
-  writes `meta.ini` (backing up an invalid root `meta.ini`), skips state mods
-  without a files folder with a warning, recovers v1 orphan library folders
+  writes `meta.ini` (backing up an invalid root `meta.ini`), ignores legacy mod
+  ids that are not safe direct library folder names, skips state mods without a
+  files folder with a warning and removes their existing v1 container folders
+  during cleanup, recovers v1 orphan library folders
   (optional `mod.json`) as disabled mods, converts legacy profiles into
   `profiles/<Name>` with reversed modlist order, maps the active profile,
   rewrites `generatedFrom`, library paths in external tools and

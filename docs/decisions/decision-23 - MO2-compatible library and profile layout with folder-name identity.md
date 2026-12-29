@@ -40,9 +40,11 @@ produced a second source of truth for shared metadata.
   longer written.
 - Profiles are MO2 folders `profiles/<Name>/modlist.txt` and `settings.ini`.
   The folder name is the profile id and name. `modlist.txt` uses the MO2
-  header, CRLF, highest priority first (reversed from S2MM's top-to-bottom
-  entry order), `+`/`-` for disabled state and always `+` for separators;
-  `*` reads as enabled, and comments, blank lines and duplicates are ignored.
+  header, CRLF, highest priority first (the first line is highest priority;
+  S2MM entry order is reversed, so `entries[0]`/priority 1 is the top,
+  lowest-priority row and the last enabled mod entry wins), `+`/`-` for
+  disabled state and always `+` for separators; `*` reads as enabled, and
+  comments, blank lines and duplicates are ignored.
   Normalization maps names case-insensitively to library folders, drops
   unknown entries and appends missing folders as disabled mods or separators.
   `settings.ini` stores `[UserInterface] collapsed_separators` as a QSettings
@@ -54,28 +56,39 @@ produced a second source of truth for shared metadata.
   profile and normalizes other profiles; rename and remove update every
   profile modlist and collapsed list; color/reset writes `meta.ini` and the
   last separator color; collapse writes only the active profile settings.ini;
-  send-mods and combined reorder update the active profile. Folder and profile
-  updates roll back on failure. Case-insensitive collisions are rejected;
-  color is validated hex stored as a raw MO2 QColor and reused as the last
-  separator color for new separators.
-- Mod priority is dense over mods only: profile position defines priority
-  (first is highest), disabled mods keep a slot, and separators are skipped
-  from planning, conflicts and obsolete checks. Inserting or moving separators
-  must not change mod priorities, flat pak numbering, fixed targets or
-  generated patch targets. Overwrite remains the highest-priority pseudo-mod.
+  send-mods and combined reorder update the active profile. Separator folder
+  and profile updates restore the previous folder, profile files and in-memory
+  state on failure and report rollback failures. Case-insensitive collisions
+  are rejected using Unicode lowercase folding; color is validated hex stored
+  as a raw MO2 QColor and reused as the last separator color for new
+  separators.
+- Mod priority is dense over mods only: later profile entries have higher
+  priority, `entries[0]`/priority 1 is the top, lowest-priority row, and the
+  last enabled mod entry wins conflicting files; disabled mods keep a slot,
+  and separators are skipped from planning, conflicts and obsolete checks.
+  Inserting or moving separators must not change mod priorities, flat pak
+  numbering, fixed targets or generated patch targets. Overwrite remains the
+  highest-priority pseudo-mod.
 - Migration v1 to v2 is explicit and automatic on normal startup and non-dry
   CLI loading: it writes `state.v1.backup.json`, records moves in
   `layout-migration.json` for rollback or resume, moves `files/` to the new
   content roots with sanitized unique names, writes `meta.ini`, converts
   profiles to folders, rewrites generated links, tool library paths and
   download replace ids, preserves a custom `library_dir`, and archives v1
-  recovery candidates. A failed migration rolls back before commit; an
-  interrupted load restores v1 and retries on the next start. Read-only
-  dry-run CLI loading refuses while migration is pending and writes nothing.
+  recovery candidates. It ignores legacy mod ids that are not safe direct
+  library folder names, skips state mods without a `files` folder with a
+  warning, removes their existing v1 container folders during post-commit
+  cleanup, and keeps the journal for retry when cleanup fails. A failed
+  migration rolls back before commit; an interrupted load rolls back and
+  retries on the next start, or reports a distinct rollback-failure message and
+  leaves the v1 data and journal in place for review when rollback fails.
+  Read-only dry-run CLI loading refuses while migration is pending and writes
+  nothing.
 - Rescan / Refresh scans the library and profiles, adopts foreign folders and
   separators, syncs `meta.ini`, drops missing folders and normalizes profile
-  modlists. Path-changing operations (mod and separator rename/remove,
-  rescan, library move) are refused while an owned run is active.
+  modlists. Path-changing operations (mod and separator rename/remove, rescan,
+  library move) are refused while an owned game or tool run is active or the
+  game is running.
 - This record supersedes the mod library path and `files/` layout details of
   decision-7; the VFS, Overwrite and launch decisions remain in force.
 

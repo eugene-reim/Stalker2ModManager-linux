@@ -261,6 +261,21 @@ function separatorFolderName(display: string): string {
   return `${sanitizeFolderComponent(display)}${SEPARATOR_SUFFIX}`;
 }
 
+function modFolderName(display: string): string {
+  let name = sanitizeFolderComponent(display);
+  if (name.endsWith(SEPARATOR_SUFFIX)) name += "_mod";
+  if (name.toLowerCase().startsWith(".s2mm-")) name = `_${name.replace(/^\.+/, "")}`;
+  return name;
+}
+
+function uniqueModFolderName(base: string, taken: Set<string>): string {
+  const lower = new Set([...taken].map((name) => name.toLowerCase()));
+  if (!lower.has(base.toLowerCase())) return base;
+  let index = 2;
+  while (lower.has(`${base} (${index})`.toLowerCase())) index++;
+  return `${base} (${index})`;
+}
+
 function separatorDisplayName(id: string): string {
   return id.endsWith(SEPARATOR_SUFFIX) ? id.slice(0, -SEPARATOR_SUFFIX.length) : id;
 }
@@ -961,13 +976,54 @@ export function install() {
       case "rescan_state":
         return state();
       case "update_mod": {
-        const patch = a.patch as { forcedFiles?: Record<string, string>; forcedDirs?: Record<string, string> };
-        const current = mods.find((m) => m.id === a.id);
-        if (current && (patch.forcedFiles || patch.forcedDirs)) {
-          const forcedFiles = patch.forcedFiles ?? current.forcedFiles;
-          const forcedDirs = patch.forcedDirs ?? current.forcedDirs;
+        const patch = a.patch as {
+          name?: string;
+          version?: string;
+          category?: string;
+          nexusModId?: number;
+          forcedFiles?: Record<string, string>;
+          forcedDirs?: Record<string, string>;
+        };
+        const id = a.id as string;
+        const current = mods.find((m) => m.id === id);
+        if (!current) return state();
+        const displayName = patch.name?.trim();
+        let targetId = id;
+        if (displayName) {
+          const taken = new Set(entries.filter((entry) => entry.id !== id).map((entry) => entry.id));
+          const newId = uniqueModFolderName(modFolderName(displayName), taken);
+          if (newId !== id) {
+            entries = entries.map((entry) =>
+              entry.kind === "mod" && entry.id === id ? { ...entry, id: newId } : entry,
+            );
+            mods = mods.map((m) => {
+              if (m.id === id) return { ...m, id: newId, name: newId };
+              if (m.generatedFrom === id) return { ...m, generatedFrom: newId };
+              return m;
+            });
+          } else {
+            mods = mods.map((m) => (m.id === id ? { ...m, name: newId } : m));
+          }
+          targetId = newId;
+        }
+        mods = mods.map((m) => {
+          if (m.id !== targetId) return m;
+          let next = { ...m };
+          if (patch.version !== undefined) next.version = patch.version.trim() ? patch.version : null;
+          if (patch.category !== undefined) next.category = patch.category.trim() ? patch.category : null;
+          if (patch.nexusModId !== undefined) {
+            next.nexus =
+              patch.nexusModId > 0 ? { gameDomain: NEXUS, modId: patch.nexusModId, fileId: null } : null;
+            next.update = null;
+          }
+          return next;
+        });
+        const updated = mods.find((m) => m.id === targetId);
+        if (updated && (patch.forcedFiles || patch.forcedDirs)) {
+          const forcedFiles = patch.forcedFiles ?? updated.forcedFiles;
+          const forcedDirs = patch.forcedDirs ?? updated.forcedDirs;
           mods = mods.map((m) =>
-            m.id === a.id
+            m.id === targetId
               ? {
                   ...m,
                   forcedFiles,

@@ -38,7 +38,8 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import { ModFileTree, UnmappedTree } from "../components/ModFileTree";
 import { Select } from "../components/Select";
 import type { ConflictReport, ModDetails, ModView } from "../types";
-import { ModThumb, useToggleMods } from "./ModsPage";
+import { ModThumb, useToggleMods } from "./mods-rows";
+import { renamedModId } from "./mod-selection.mjs";
 import { useStore, type ModTab } from "../store";
 import { t, tp } from "../i18n";
 
@@ -334,13 +335,14 @@ function Overview({ mod }: { mod: ModView }) {
 }
 
 function EditDialog({ mod, onClose }: { mod: ModView; onClose: () => void }) {
-  const { run, setState } = useStore();
+  const { run, setState, state, setSelectedMod } = useStore();
   const [name, setName] = useState(mod.name);
   const [version, setVersion] = useState(mod.version ?? "");
   const [category, setCategory] = useState(mod.category ?? "");
   const [nexusId, setNexusId] = useState(mod.nexus ? String(mod.nexus.modId) : "");
   const save = async () => {
     const id = parseInt(nexusId, 10);
+    const previousIds = state?.mods.map((m) => m.id) ?? [];
     const s = await run(() =>
       api.updateMod(mod.id, {
         name,
@@ -351,6 +353,7 @@ function EditDialog({ mod, onClose }: { mod: ModView; onClose: () => void }) {
     );
     if (s) {
       setState(s);
+      setSelectedMod(renamedModId(previousIds, s.mods.map((m) => m.id), mod.id));
       onClose();
     }
   };

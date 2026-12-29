@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
+  SEPARATOR_COLOR_PRESETS,
   SEPARATOR_STATUS_COLORS,
   SEPARATOR_THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
   markerContrastOutline,
+  readableTextOn,
   resolveThemeColor,
   separatorRowBackground,
   separatorRowForeground,
@@ -421,11 +423,21 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
     "separator-tint.mjs must document theme token constants matching styles.css",
   );
   assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
-  const readable = exportedBlock(ui, "readableTextOn");
-  assert.match(readable, /THEME_COLORS/);
-  assert.match(readable, /relativeLuminance/);
-  assert.match(readable, /contrastRatio/);
-  assert.doesNotMatch(readable, />\s*142/, "contrast must not use the old 0..255 threshold");
+  const readable = exportedBlock(tint, "readableTextOn");
+  assert.match(readable, /SEPARATOR_THEME_COLORS/);
+  assert.match(readable, /readableTextForRgb\(/);
+  const helperStart = tint.indexOf("function readableTextForRgb");
+  assert.notEqual(helperStart, -1, "separator-tint.mjs must define readableTextForRgb");
+  const helperEnd = tint.indexOf("\nexport function separatorRowForeground", helperStart);
+  assert.notEqual(helperEnd, -1, "separatorRowForeground must follow readableTextForRgb");
+  const readableForRgb = tint.slice(helperStart, helperEnd);
+  assert.match(readableForRgb, /SEPARATOR_THEME_COLORS/);
+  assert.match(readableForRgb, /relativeLuminance/);
+  assert.match(readableForRgb, /contrastRatio/);
+  assert.match(readableForRgb, />=\s*4\.5/, "readable text must enforce WCAG AA contrast");
+  assert.doesNotMatch(readableForRgb, />\s*142/, "contrast must not use the old 0..255 threshold");
+  assert.match(ui, /export function readableTextOn\b/);
+  assert.match(ui, /readableTextOn as readableTextOnTint/);
   for (const value of ["0.03928", "2.4", "0.2126", "0.7152", "0.0722", "0.05"]) {
     assert.ok(tint.includes(value), `separator-tint.mjs must use WCAG contrast value ${value}`);
   }
@@ -434,8 +446,9 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   assert.doesNotMatch(ui, /function relativeLuminance/);
   assert.doesNotMatch(ui, /function contrastRatio/);
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
   assertIncludes(
-    page,
+    rowSource,
     [
       'tone={separator.color ? "current" : "muted"}',
       "contrast={Boolean(separator.color)}",
@@ -452,6 +465,7 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
 
 test("ModsPage consumes ordered entries and separator commands", () => {
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
   for (const value of [
     "state?.entries",
     "api.reorderEntries",
@@ -463,10 +477,10 @@ test("ModsPage consumes ordered entries and separator commands", () => {
     "api.sendModsToSeparator",
     "api.rescanState",
     "<ColorModal",
-    "<Checkbox",
   ]) {
     assert.ok(page.includes(value), `ModsPage must use ${value}`);
   }
+  assert.ok(rowSource.includes("<Checkbox"), "mod rows must use shared Checkbox primitive");
   assert.doesNotMatch(page, /api\.reorderMods\b/, "ModsPage must use reorderEntries");
 });
 
@@ -535,6 +549,35 @@ test("soft separator tint mixes colors with the panel at 42% and keeps readable 
   assert.match(preview, /separatorRowForeground\(/);
 });
 
+test("every separator color preset keeps WCAG AA contrast", () => {
+  assert.ok(SEPARATOR_COLOR_PRESETS.length > 0, "separator presets must not be empty");
+  for (const color of SEPARATOR_COLOR_PRESETS) {
+    const background = separatorRowBackground(color);
+    const foreground = separatorRowForeground(color);
+    assert.ok(
+      contrastRatioRgb(parseRgbString(foreground), parseRgbString(background)) >= 4.5,
+      `${color} separator row tint needs WCAG AA foreground contrast`,
+    );
+    const readable = readableTextOn(color);
+    assert.ok(
+      contrastRatioRgb(parseRgbString(readable), parseRgbString(color)) >= 4.5,
+      `${color} readableTextOn needs WCAG AA contrast, got ${readable}`,
+    );
+  }
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  assert.match(ui, /SEPARATOR_COLOR_PRESETS as COLOR_PRESETS/);
+});
+
+test("readableTextOn handles missing, invalid and translucent colors", () => {
+  for (const input of [null, undefined, "", "   ", "not-a-color", "#12"]) {
+    assert.equal(readableTextOn(input), "var(--color-text)", `invalid input ${JSON.stringify(input)} must use the CSS fallback`);
+  }
+  assert.equal(readableTextOn("#f1c40f"), "#121311");
+  assert.equal(readableTextOn("f1c40f"), "#121311", "hex input without # keeps working");
+  assert.equal(readableTextOn("#f1c40f80"), "#ffffff", "translucent color blends over the panel before choosing text");
+  assert.equal(readableTextOn("#00000080"), "#e9e5d8", "translucent dark color composites over the panel");
+});
+
 test("marker contrast outline guards dark scrollbar markers without changing their fill", () => {
   assert.equal(markerContrastOutline("#f1c40f"), null, "bright marker fills need no extra outline");
   assert.equal(markerContrastOutline("#2c3e50"), "#e9e5d8", "dark marker fills get a readable theme outline");
@@ -589,15 +632,18 @@ function contrastRatioRgb(first, second) {
 
 test("separator rows show aligned entry priorities and drop child group highlighting", () => {
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
-  assert.match(page, /String\(separator\.priority\)\.padStart\(2, "0"\)/);
-  assert.match(page, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
-  assert.match(page, /separatorRowBackground\(separator\.color\)/);
-  assert.match(page, /separatorRowForeground\(separator\.color\)/);
-  assert.doesNotMatch(page, /w-7 text-right font-mono text-xs opacity-80/);
-  assert.doesNotMatch(page, /shrink-0 font-mono text-xs opacity-80/);
-  assert.doesNotMatch(page, /separatorHighlightGroup/);
-  assert.doesNotMatch(page, /highlightedGroup/);
-  assert.doesNotMatch(page, /hoveredSeparator/);
+  const rowSource = readFileSync("src/pages/mods-rows.tsx", "utf8");
+  assert.match(rowSource, /String\(separator\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(rowSource, /String\(mod\.priority\)\.padStart\(2, "0"\)/);
+  assert.match(rowSource, /separatorRowBackground\(separator\.color\)/);
+  assert.match(rowSource, /separatorRowForeground\(separator\.color\)/);
+  for (const file of [page, rowSource]) {
+    assert.doesNotMatch(file, /w-7 text-right font-mono text-xs opacity-80/);
+    assert.doesNotMatch(file, /shrink-0 font-mono text-xs opacity-80/);
+    assert.doesNotMatch(file, /separatorHighlightGroup/);
+    assert.doesNotMatch(file, /highlightedGroup/);
+    assert.doesNotMatch(file, /hoveredSeparator/);
+  }
   const settings = readFileSync("src/pages/SettingsPage.tsx", "utf8");
   assert.doesNotMatch(settings, /separatorHighlightGroup|settings\.modList\.highlight/);
   for (const locale of ["src/locales/en.json", "src/locales/ru.json"]) {

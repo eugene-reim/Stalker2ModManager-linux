@@ -105,15 +105,24 @@ fn sanitize_folder_component(input: &str) -> String {
     name
 }
 
+/// Lowercase key used for MO2-compatible case-insensitive folder and profile names.
+pub fn name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+pub fn names_equal_ignore_case(a: &str, b: &str) -> bool {
+    name_key(a) == name_key(b)
+}
+
 pub fn unique_folder_name(base: &str, taken: &BTreeSet<String>) -> String {
-    let lowered: BTreeSet<String> = taken.iter().map(|name| name.to_lowercase()).collect();
-    if !lowered.contains(&base.to_lowercase()) {
+    let lowered: BTreeSet<String> = taken.iter().map(|name| name_key(name)).collect();
+    if !lowered.contains(&name_key(base)) {
         return base.to_string();
     }
     let mut n = 2u64;
     loop {
         let candidate = format!("{base} ({n})");
-        if !lowered.contains(&candidate.to_lowercase()) {
+        if !lowered.contains(&name_key(&candidate)) {
             return candidate;
         }
         n += 1;
@@ -1026,6 +1035,16 @@ mod tests {
     }
 
     #[test]
+    fn names_equal_ignore_case_folds_unicode_case() {
+        assert!(names_equal_ignore_case(
+            "Группа_separator",
+            "группа_separator"
+        ));
+        assert!(!names_equal_ignore_case("Группа", "Другая"));
+        assert_eq!(name_key("Моды"), "моды");
+    }
+
+    #[test]
     fn unique_folder_name_suffixes_case_insensitively() {
         let empty = BTreeSet::new();
         assert_eq!(unique_folder_name("Mod", &empty), "Mod");
@@ -1039,6 +1058,9 @@ mod tests {
 
         let taken: BTreeSet<String> = ["Mod (2)"].into_iter().map(String::from).collect();
         assert_eq!(unique_folder_name("Mod", &taken), "Mod");
+
+        let taken: BTreeSet<String> = ["Мод"].into_iter().map(String::from).collect();
+        assert_eq!(unique_folder_name("мод", &taken), "мод (2)");
     }
 
     #[test]

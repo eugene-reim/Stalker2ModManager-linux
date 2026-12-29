@@ -6,6 +6,23 @@
 
 export const SEPARATOR_TINT_OPACITY = 0.42;
 
+// Checked by ui-standards.test.mjs: every preset keeps WCAG AA contrast
+// through readableTextOn and the tinted separator row helpers.
+export const SEPARATOR_COLOR_PRESETS = [
+  "#c0392b",
+  "#d35400",
+  "#e67e22",
+  "#f1c40f",
+  "#27ae60",
+  "#16a085",
+  "#2980b9",
+  "#2c3e50",
+  "#7f8c8d",
+  "#8e44ad",
+  "#c2185b",
+  "#5d4037",
+];
+
 // Mirrors the --color-bg, --color-panel and --color-text tokens in
 // src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
 export const SEPARATOR_THEME_COLORS = {
@@ -71,9 +88,7 @@ function rgbTuple(parsed) {
   return /** @type {[number, number, number]} */ ([parsed.r, parsed.g, parsed.b]);
 }
 
-export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.panel, opacity = SEPARATOR_TINT_OPACITY) {
-  const rgb = tintRgb(color, panel, opacity);
-  if (!rgb) return SEPARATOR_THEME_COLORS.text;
+function readableTextForRgb(rgb) {
   const background = relativeLuminance(rgb);
   const themeDark = SEPARATOR_THEME_COLORS.bg;
   const themeLight = SEPARATOR_THEME_COLORS.text;
@@ -85,6 +100,26 @@ export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.pan
   const white = relativeLuminance([255, 255, 255]);
   const black = relativeLuminance([0, 0, 0]);
   return contrastRatio(white, background) >= contrastRatio(black, background) ? "#ffffff" : "#000000";
+}
+
+export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.panel, opacity = SEPARATOR_TINT_OPACITY) {
+  const rgb = tintRgb(color, panel, opacity);
+  if (!rgb) return SEPARATOR_THEME_COLORS.text;
+  return readableTextForRgb(rgb);
+}
+
+export function readableTextOn(color) {
+  const raw = typeof color === "string" ? color.trim() : "";
+  const foreground = parseHexColor(raw.startsWith("#") ? raw : `#${raw}`);
+  if (!foreground) return "var(--color-text)";
+  const panel = parseHexColor(SEPARATOR_THEME_COLORS.panel);
+  const alpha = foreground.a;
+  const blended = /** @type {[number, number, number]} */ ([
+    foreground.r * alpha + panel.r * (1 - alpha),
+    foreground.g * alpha + panel.g * (1 - alpha),
+    foreground.b * alpha + panel.b * (1 - alpha),
+  ]);
+  return readableTextForRgb(blended);
 }
 
 export function resolveThemeColor(color) {
