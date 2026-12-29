@@ -429,6 +429,7 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   const helperStart = tint.indexOf("function readableTextForRgb");
   assert.notEqual(helperStart, -1, "separator-tint.mjs must define readableTextForRgb");
   const helperEnd = tint.indexOf("\nexport function separatorRowForeground", helperStart);
+  assert.notEqual(helperEnd, -1, "separatorRowForeground must follow readableTextForRgb");
   const readableForRgb = tint.slice(helperStart, helperEnd);
   assert.match(readableForRgb, /SEPARATOR_THEME_COLORS/);
   assert.match(readableForRgb, /relativeLuminance/);
@@ -563,6 +564,16 @@ test("every separator color preset keeps WCAG AA contrast", () => {
   }
   const ui = readFileSync("src/components/ui.tsx", "utf8");
   assert.match(ui, /SEPARATOR_COLOR_PRESETS as COLOR_PRESETS/);
+});
+
+test("readableTextOn handles missing, invalid and translucent colors", () => {
+  for (const input of [null, undefined, "", "   ", "not-a-color", "#12"]) {
+    assert.equal(readableTextOn(input), "var(--color-text)", `invalid input ${JSON.stringify(input)} must use the CSS fallback`);
+  }
+  assert.equal(readableTextOn("#f1c40f"), "#121311");
+  assert.equal(readableTextOn("f1c40f"), "#121311", "hex input without # keeps working");
+  assert.equal(readableTextOn("#f1c40f80"), "#ffffff", "translucent color blends over the panel before choosing text");
+  assert.equal(readableTextOn("#00000080"), "#e9e5d8", "translucent dark color composites over the panel");
 });
 
 test("marker contrast outline guards dark scrollbar markers without changing their fill", () => {

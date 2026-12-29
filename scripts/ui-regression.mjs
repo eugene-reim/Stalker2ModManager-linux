@@ -339,6 +339,34 @@ try {
   );
   console.log("PASS right-click keeps the details panel closed; Open opens it");
 
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === "Open").click());
+  await page.waitForSelector("aside");
+  await page.click('aside button[aria-label="Edit"]');
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Edit mod"));
+  const editNameInput = '[role="dialog"] input';
+  await page.click(editNameInput, { count: 3 });
+  await page.type(editNameInput, "Overhaul Renamed");
+  await clickButton("Save");
+  await page.waitForSelector('[data-mod-id="Overhaul Renamed"]');
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  const renameState = await page.evaluate(() => {
+    const row = document.querySelector('[data-mod-id="Overhaul Renamed"]');
+    const aside = document.querySelector("aside");
+    return {
+      oldRow: Boolean(document.querySelector('[data-mod-id="overhaul"]')),
+      selected: Boolean(row?.classList.contains("bg-raised")),
+      asideText: aside?.textContent ?? "",
+    };
+  });
+  assert.equal(renameState.oldRow, false, "renamed mod folder replaces the old row id");
+  assert.equal(renameState.selected, true, "renamed mod stays selected in the list");
+  assert.ok(renameState.asideText.includes("Overhaul Renamed"), "details panel stays open for the renamed mod");
+  console.log("PASS editing a mod name keeps selection and closes the edit dialog");
+
   // Shared row trigger/context behavior with real pointerdown + contextmenu events.
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
