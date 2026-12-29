@@ -442,7 +442,9 @@ v2Test("V3: project agents document runtime and instruction permissions", () => 
     /Instruction-only boundaries:[\s\S]*Do not update GitHub issue, commit, push or merge\./,
   );
 });
+
 const DECISION_24 = "docs/decisions/decision-24 - Local task claims and per-session state.md";
+
 v2Test("V4: concurrent sessions claim tasks before activation", () => {
   const agents = v2File(AGENTS);
   const start = v2File(".opencode/commands/start.md");
@@ -515,6 +517,7 @@ v2Test("V4: concurrent sessions claim tasks before activation", () => {
   v2Assert.ok(claim < comment, "claim must precede the claim comment");
   v2Assert.ok(comment < status, "claim comment must precede Status In Progress");
 });
+
 v2Test("V4: shared mutable STATE instruction is gone", () => {
   const stale = [
     "Update ignored docs/STATE.md",

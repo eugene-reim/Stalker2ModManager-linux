@@ -2,8 +2,10 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  closeSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -14,6 +16,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BRANCH_PREFIXES = ["feat", "fix", "chore", "docs", "release"];
+const DEFAULT_LOCK_TIMEOUT_MS = 5000;
+const LOCK_RETRY_DELAY_MS = 10;
 
 export class CliError extends Error {
   constructor(message) {
@@ -98,14 +102,7 @@ function serialize(claim) {
   return `${JSON.stringify(claim, null, 2)}\n`;
 }
 
-function readClaimIfExists(file, issue) {
-  let raw;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw new CliError(`cannot read claim file for issue #${issue} (${file}): ${error.message}`);
-  }
+function parseClaimRaw(raw, file, issue) {
   let data;
   try {
     data = JSON.parse(raw);
@@ -119,6 +116,22 @@ function readClaimIfExists(file, issue) {
     throw new CliError(`corrupted claim file for issue #${issue} (${file}): missing sessionId`);
   }
   return data;
+}
+
+function readClaimSnapshotIfExists(file, issue) {
+  let raw;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw new CliError(`cannot read claim file for issue #${issue} (${file}): ${error.message}`);
+  }
+  return { claim: parseClaimRaw(raw, file, issue), raw };
+}
+
+function readClaimIfExists(file, issue) {
+  const snapshot = readClaimSnapshotIfExists(file, issue);
+  return snapshot ? snapshot.claim : null;
 }
 
 function readClaim(claimDir, issue) {
@@ -167,6 +180,87 @@ function writeExclusiveAtomic(file, content) {
   }
 }
 
+function claimLockPath(claimDir, issue) {
+  return join(claimsSubdir(claimDir), `.lock-${issue}`);
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function resolveLockTimeoutMs(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_LOCK_TIMEOUT_MS;
+}
+
+function acquireClaimLock(claimDir, issue, lockTimeoutMs) {
+  mkdirSync(claimsSubdir(claimDir), { recursive: true });
+  const file = claimLockPath(claimDir, issue);
+  const deadline = Date.now() + lockTimeoutMs;
+  for (;;) {
+    let fd;
+    try {
+      fd = openSync(file, "wx");
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        throw new CliError(`could not acquire claim lock for issue #${issue} (${file}): ${error.message}`);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new CliError(
+          `could not acquire claim lock for issue #${issue} within ${lockTimeoutMs}ms; another claim operation may be running or the lock is stale (${file})`,
+        );
+      }
+      sleepMs(Math.min(LOCK_RETRY_DELAY_MS, remaining));
+      continue;
+    }
+    try {
+      writeFileSync(fd, `${process.pid}\n`);
+    } catch (error) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best effort cleanup only.
+      }
+      try {
+        unlinkSync(file);
+      } catch {
+        // Best effort cleanup only.
+      }
+      throw new CliError(`could not acquire claim lock for issue #${issue} (${file}): ${error.message}`);
+    }
+    closeSync(fd);
+    return file;
+  }
+}
+
+function releaseClaimLock(file) {
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw new CliError(`could not release claim lock (${file}): ${error.message}`);
+    }
+  }
+}
+
+function withClaimLock(claimDir, issue, lockTimeoutMs, action) {
+  const lock = acquireClaimLock(claimDir, issue, lockTimeoutMs);
+  try {
+    return action();
+  } finally {
+    releaseClaimLock(lock);
+  }
+}
+
+function assertClaimUnchanged(file, issue, snapshot) {
+  const current = readClaimSnapshotIfExists(file, issue);
+  if (!current || current.raw !== snapshot.raw) {
+    throw new CliError(`claim for issue #${issue} changed concurrently; retry the operation`);
+  }
+  return current.claim;
+}
+
 export function claimTask({
   claimDir,
   issue,
@@ -176,81 +270,112 @@ export function claimTask({
   defaultWorktree = null,
   note,
   now = Date.now(),
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  afterRead = null,
 }) {
   if (!sessionId) throw new CliError("OPENCODE_SESSION_ID is required for claim");
   const branchValue = String(branch ?? "").trim();
   if (!branchValue) throw new CliError("--branch is required for claim");
   const worktreeValue = worktree == null ? null : String(worktree).trim() || null;
   const defaultWorktreeValue = defaultWorktree == null ? null : String(defaultWorktree).trim() || null;
-  mkdirSync(claimsSubdir(claimDir), { recursive: true });
-  const file = claimPath(claimDir, issue);
-  const timestamp = new Date(now).toISOString();
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const existing = readClaimIfExists(file, issue);
-    if (existing) {
-      if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
-      const updated = {
-        ...existing,
+  return withClaimLock(claimDir, issue, lockTimeoutMs, () => {
+    const file = claimPath(claimDir, issue);
+    const timestamp = new Date(now).toISOString();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const snapshot = readClaimSnapshotIfExists(file, issue);
+      if (snapshot) {
+        const existing = snapshot.claim;
+        if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
+        if (afterRead) afterRead({ file, claim: existing, raw: snapshot.raw });
+        assertClaimUnchanged(file, issue, snapshot);
+        const updated = {
+          ...existing,
+          issue,
+          sessionId,
+          branch: branchValue,
+          worktree: worktreeValue ?? existing.worktree ?? null,
+          note: note ?? existing.note ?? "",
+          updatedAt: timestamp,
+          transfers: Array.isArray(existing.transfers) ? existing.transfers : [],
+        };
+        writeReplaceAtomic(file, serialize(updated));
+        return { claim: updated, updated: true };
+      }
+      const created = {
         issue,
         sessionId,
         branch: branchValue,
-        worktree: worktreeValue ?? existing.worktree ?? null,
-        note: note ?? existing.note ?? "",
+        worktree: worktreeValue ?? defaultWorktreeValue ?? null,
+        createdAt: timestamp,
         updatedAt: timestamp,
-        transfers: Array.isArray(existing.transfers) ? existing.transfers : [],
+        note: note ?? "",
+        transfers: [],
       };
-      writeReplaceAtomic(file, serialize(updated));
-      return { claim: updated, updated: true };
+      if (writeExclusiveAtomic(file, serialize(created))) return { claim: created, updated: false };
     }
-    const created = {
-      issue,
-      sessionId,
-      branch: branchValue,
-      worktree: worktreeValue ?? defaultWorktreeValue ?? null,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      note: note ?? "",
-      transfers: [],
-    };
-    if (writeExclusiveAtomic(file, serialize(created))) return { claim: created, updated: false };
-  }
-  throw new CliError(`could not claim issue #${issue}: concurrent claim attempts did not settle`);
+    throw new CliError(`could not claim issue #${issue}: concurrent claim attempts did not settle`);
+  });
 }
 
-export function releaseClaim({ claimDir, issue, sessionId, force = false, now = Date.now() }) {
-  const file = claimPath(claimDir, issue);
-  const existing = readClaimIfExists(file, issue);
-  if (!existing) throw new CliError(`no active claim for issue #${issue}`);
-  if (!force) {
-    if (!sessionId) {
-      throw new CliError("OPENCODE_SESSION_ID is required to release a claim; use --force to override");
+export function releaseClaim({
+  claimDir,
+  issue,
+  sessionId,
+  force = false,
+  now = Date.now(),
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  afterRead = null,
+}) {
+  return withClaimLock(claimDir, issue, lockTimeoutMs, () => {
+    const file = claimPath(claimDir, issue);
+    const snapshot = readClaimSnapshotIfExists(file, issue);
+    if (!snapshot) throw new CliError(`no active claim for issue #${issue}`);
+    const existing = snapshot.claim;
+    if (!force) {
+      if (!sessionId) {
+        throw new CliError("OPENCODE_SESSION_ID is required to release a claim; use --force to override");
+      }
+      if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
     }
-    if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
-  }
-  unlinkSync(file);
-  return { claim: existing, forced: Boolean(force) };
+    if (afterRead) afterRead({ file, claim: existing, raw: snapshot.raw });
+    assertClaimUnchanged(file, issue, snapshot);
+    unlinkSync(file);
+    return { claim: existing, forced: Boolean(force) };
+  });
 }
 
-export function transferClaim({ claimDir, issue, sessionId, to, now = Date.now() }) {
+export function transferClaim({
+  claimDir,
+  issue,
+  sessionId,
+  to,
+  now = Date.now(),
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  afterRead = null,
+}) {
   if (!sessionId) throw new CliError("OPENCODE_SESSION_ID is required for transfer");
   const target = String(to ?? "").trim();
   if (!target) throw new CliError("--to is required for transfer");
-  const file = claimPath(claimDir, issue);
-  const existing = readClaimIfExists(file, issue);
-  if (!existing) throw new CliError(`no active claim for issue #${issue}`);
-  if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
-  const timestamp = new Date(now).toISOString();
-  const transfers = Array.isArray(existing.transfers) ? [...existing.transfers] : [];
-  transfers.push({ from: existing.sessionId, to: target, at: timestamp });
-  const updated = {
-    ...existing,
-    sessionId: target,
-    updatedAt: timestamp,
-    transfers,
-  };
-  writeReplaceAtomic(file, serialize(updated));
-  return { claim: updated, previous: existing };
+  return withClaimLock(claimDir, issue, lockTimeoutMs, () => {
+    const file = claimPath(claimDir, issue);
+    const snapshot = readClaimSnapshotIfExists(file, issue);
+    if (!snapshot) throw new CliError(`no active claim for issue #${issue}`);
+    const existing = snapshot.claim;
+    if (existing.sessionId !== sessionId) throw new ClaimConflictError(issue, existing, now);
+    if (afterRead) afterRead({ file, claim: existing, raw: snapshot.raw });
+    assertClaimUnchanged(file, issue, snapshot);
+    const timestamp = new Date(now).toISOString();
+    const transfers = Array.isArray(existing.transfers) ? [...existing.transfers] : [];
+    transfers.push({ from: existing.sessionId, to: target, at: timestamp });
+    const updated = {
+      ...existing,
+      sessionId: target,
+      updatedAt: timestamp,
+      transfers,
+    };
+    writeReplaceAtomic(file, serialize(updated));
+    return { claim: updated, previous: existing };
+  });
 }
 
 export function listClaims({ claimDir, now = Date.now() }) {
@@ -465,6 +590,7 @@ export function runCli(argv, options = {}) {
   const runGit = options.runGit ?? defaultRunGit;
   const runGh = options.runGh ?? defaultRunGh;
   const sessionId = typeof env.OPENCODE_SESSION_ID === "string" ? env.OPENCODE_SESSION_ID.trim() : "";
+  const lockTimeoutMs = options.lockTimeoutMs ?? resolveLockTimeoutMs(env.S2MM_CLAIM_LOCK_TIMEOUT_MS);
 
   try {
     const [command, ...rest] = argv;
@@ -491,6 +617,7 @@ export function runCli(argv, options = {}) {
         defaultWorktree: cwd,
         note: flags.note,
         now,
+        lockTimeoutMs,
       });
       const verb = result.updated ? "updated" : "claimed";
       writeOut(
@@ -532,7 +659,7 @@ export function runCli(argv, options = {}) {
       if (positional.length !== 1) throw new CliError("usage: s2mm-claim.mjs release <issue> [--force]");
       const issue = parseIssue(positional[0]);
       const force = Boolean(flags.force);
-      const result = releaseClaim({ claimDir, issue, sessionId, force, now });
+      const result = releaseClaim({ claimDir, issue, sessionId, force, now, lockTimeoutMs });
       writeOut(`released claim for issue #${issue}${result.forced ? " (forced)" : ""}`);
       return 0;
     }
@@ -544,7 +671,7 @@ export function runCli(argv, options = {}) {
         throw new CliError("usage: s2mm-claim.mjs transfer <issue> --to <sessionId>");
       }
       const issue = parseIssue(positional[0]);
-      const result = transferClaim({ claimDir, issue, sessionId, to: flags.to, now });
+      const result = transferClaim({ claimDir, issue, sessionId, to: flags.to, now, lockTimeoutMs });
       writeOut(`transferred issue #${issue} from session ${result.previous.sessionId} to session ${result.claim.sessionId}`);
       return 0;
     }

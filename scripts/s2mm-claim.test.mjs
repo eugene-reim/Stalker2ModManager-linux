@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { resolveClaimDir, runCli } from "./s2mm-claim.mjs";
+import { claimTask, releaseClaim, resolveClaimDir, runCli } from "./s2mm-claim.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./s2mm-claim.mjs", import.meta.url));
 
@@ -20,16 +20,16 @@ function makeStore() {
   };
 }
 
-function buildEnv(store, sessionId) {
-  const env = { ...process.env, S2MM_CLAIM_DIR: store.claimDir };
+function buildEnv(store, sessionId, extraEnv = {}) {
+  const env = { ...process.env, S2MM_CLAIM_DIR: store.claimDir, ...extraEnv };
   if (!sessionId) delete env.OPENCODE_SESSION_ID;
   else env.OPENCODE_SESSION_ID = sessionId;
   return env;
 }
 
-function runCliProcess(store, args, { sessionId, cwd = store.root } = {}) {
+function runCliProcess(store, args, { sessionId, cwd = store.root, extraEnv } = {}) {
   return spawnSync(process.execPath, [SCRIPT, ...args], {
-    env: buildEnv(store, sessionId),
+    env: buildEnv(store, sessionId, extraEnv),
     cwd,
     encoding: "utf8",
   });
@@ -57,7 +57,18 @@ function spawnCliProcess(store, args, { sessionId } = {}) {
 
 const output = (result) => `${result.stdout}${result.stderr}`;
 const claimFile = (store, issue) => join(store.claimDir, "claims", `${issue}.json`);
+const lockFile = (store, issue) => join(store.claimDir, "claims", `.lock-${issue}`);
 const readClaim = (store, issue) => JSON.parse(readFileSync(claimFile(store, issue), "utf8"));
+const replacementClaim = (issue, sessionId) => ({
+  issue,
+  sessionId,
+  branch: `feat/${issue}-${sessionId}`,
+  worktree: `/work/${issue}-${sessionId}`,
+  createdAt: "2026-12-29T00:00:00.000Z",
+  updatedAt: "2026-12-29T00:00:00.000Z",
+  note: "",
+  transfers: [],
+});
 
 function makePreflightOptions(
   store,
@@ -231,6 +242,7 @@ test("same-session re-claim without --worktree preserves the recorded worktree",
     store.cleanup();
   }
 });
+
 test("claim trims branch and worktree input", () => {
   const store = makeStore();
   try {
@@ -254,6 +266,7 @@ test("claim trims branch and worktree input", () => {
     store.cleanup();
   }
 });
+
 test("concurrent claims by two sessions have exactly one winner", async () => {
   for (let round = 0; round < 3; round++) {
     const store = makeStore();
@@ -284,6 +297,153 @@ test("concurrent claims by two sessions have exactly one winner", async () => {
     } finally {
       store.cleanup();
     }
+  }
+});
+
+test("claim mutations leave no lock files after normal operations", () => {
+  const store = makeStore();
+  try {
+    const claim = runCliProcess(
+      store,
+      ["claim", "225", "--branch", "feat/225-a", "--worktree", "/work/225-a"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(claim.status, 0, output(claim));
+    const update = runCliProcess(
+      store,
+      ["claim", "225", "--branch", "feat/225-b", "--worktree", "/work/225-b"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(update.status, 0, output(update));
+    const transfer = runCliProcess(
+      store,
+      ["transfer", "225", "--to", "sess-b"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(transfer.status, 0, output(transfer));
+    const release = runCliProcess(store, ["release", "225"], { sessionId: "sess-b" });
+    assert.equal(release.status, 0, output(release));
+    assert.deepEqual(readdirSync(join(store.claimDir, "claims")), []);
+    assert.equal(existsSync(lockFile(store, 225)), false);
+  } finally {
+    store.cleanup();
+  }
+});
+
+test("status ignores lock files in the claims directory", () => {
+  const store = makeStore();
+  try {
+    mkdirSync(join(store.claimDir, "claims"), { recursive: true });
+    writeFileSync(lockFile(store, 221), "123\n");
+    const text = runCliProcess(store, ["status"]);
+    assert.equal(text.status, 0, output(text));
+    assert.match(text.stdout, /no active claims/);
+    const json = runCliProcess(store, ["status", "--json"]);
+    assert.equal(json.status, 0, output(json));
+    assert.deepEqual(JSON.parse(json.stdout), []);
+    assert.equal(existsSync(lockFile(store, 221)), true);
+  } finally {
+    store.cleanup();
+  }
+});
+
+test("claim mutations fail with a bounded wait when the lock is held by another process", () => {
+  const store = makeStore();
+  const lock = lockFile(store, 220);
+  try {
+    mkdirSync(join(store.claimDir, "claims"), { recursive: true });
+    writeFileSync(lock, `${process.pid}\n`);
+    const blocked = runCliProcess(
+      store,
+      ["claim", "220", "--branch", "feat/220-a", "--worktree", "/work/220-a"],
+      { sessionId: "sess-a", extraEnv: { S2MM_CLAIM_LOCK_TIMEOUT_MS: "50" } },
+    );
+    assert.equal(blocked.status, 1, output(blocked));
+    assert.match(output(blocked), /could not acquire claim lock/i);
+    assert.match(output(blocked), /within 50ms/);
+    assert.equal(existsSync(claimFile(store, 220)), false);
+    assert.equal(readFileSync(lock, "utf8"), `${process.pid}\n`);
+    unlinkSync(lock);
+    const claimed = runCliProcess(
+      store,
+      ["claim", "220", "--branch", "feat/220-a", "--worktree", "/work/220-a"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(claimed.status, 0, output(claimed));
+    assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(claimFile(store, 220)), true);
+    const released = runCliProcess(store, ["release", "220"], { sessionId: "sess-a" });
+    assert.equal(released.status, 0, output(released));
+    assert.equal(existsSync(lock), false);
+  } finally {
+    store.cleanup();
+  }
+});
+
+test("release --force refuses stale mutation when a new claim appears after read", () => {
+  const store = makeStore();
+  try {
+    const first = runCliProcess(
+      store,
+      ["claim", "210", "--branch", "feat/210-old", "--worktree", "/work/210-old"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(first.status, 0, output(first));
+    const replacement = replacementClaim(210, "sess-new");
+    let interleaved = false;
+    assert.throws(
+      () =>
+        releaseClaim({
+          claimDir: store.claimDir,
+          issue: 210,
+          sessionId: "sess-b",
+          force: true,
+          afterRead: ({ file }) => {
+            writeFileSync(file, `${JSON.stringify(replacement, null, 2)}\n`);
+            interleaved = true;
+          },
+        }),
+      /changed concurrently/,
+    );
+    assert.equal(interleaved, true);
+    assert.deepEqual(readClaim(store, 210), replacement);
+    assert.equal(existsSync(lockFile(store, 210)), false);
+  } finally {
+    store.cleanup();
+  }
+});
+
+test("same-session update refuses stale mutation when a new claim replaces the file", () => {
+  const store = makeStore();
+  try {
+    const first = runCliProcess(
+      store,
+      ["claim", "211", "--branch", "feat/211-old", "--worktree", "/work/211-old"],
+      { sessionId: "sess-a" },
+    );
+    assert.equal(first.status, 0, output(first));
+    const replacement = replacementClaim(211, "sess-new");
+    let interleaved = false;
+    assert.throws(
+      () =>
+        claimTask({
+          claimDir: store.claimDir,
+          issue: 211,
+          sessionId: "sess-a",
+          branch: "feat/211-updated",
+          worktree: "/work/211-updated",
+          afterRead: ({ file }) => {
+            writeFileSync(file, `${JSON.stringify(replacement, null, 2)}\n`);
+            interleaved = true;
+          },
+        }),
+      /changed concurrently/,
+    );
+    assert.equal(interleaved, true);
+    assert.deepEqual(readClaim(store, 211), replacement);
+    assert.equal(existsSync(lockFile(store, 211)), false);
+  } finally {
+    store.cleanup();
   }
 });
 
@@ -384,6 +544,7 @@ test("transfer trims the target session ID", () => {
     store.cleanup();
   }
 });
+
 test("status lists and details active claims with age in text and json", () => {
   const store = makeStore();
   try {
@@ -522,6 +683,7 @@ test("preflight passes on a clean fixture and reports json shape", () => {
     store.cleanup();
   }
 });
+
 test("preflight fails incomplete when GitHub checks fail", () => {
   const store = makeStore();
   try {
@@ -548,6 +710,7 @@ test("preflight fails incomplete when GitHub checks fail", () => {
     store.cleanup();
   }
 });
+
 test("preflight fails incomplete when git checks fail", () => {
   const store = makeStore();
   try {
@@ -574,6 +737,7 @@ test("preflight fails incomplete when git checks fail", () => {
     store.cleanup();
   }
 });
+
 test("preflight reports a corrupted claim as a claim-error conflict", () => {
   const store = makeStore();
   try {
@@ -690,6 +854,7 @@ test("preflight reports a remote-tracking branch matching the issue number", () 
     store.cleanup();
   }
 });
+
 test("preflight reports a worktree matching the issue number", () => {
   const store = makeStore();
   try {
@@ -754,6 +919,8 @@ test("preflight is read-only for git, GitHub fixtures and stored claims", () => 
     );
     assert.equal(claim.status, 0, output(claim));
     const file = claimFile(store, 153);
+    const heldLock = lockFile(store, 153);
+    writeFileSync(heldLock, "held\n");
     const beforeContent = readFileSync(file, "utf8");
     const beforeEntries = readdirSync(join(store.claimDir, "claims"));
 
@@ -767,6 +934,7 @@ test("preflight is read-only for git, GitHub fixtures and stored claims", () => 
     assert.equal(result.status, 1);
 
     assert.equal(readFileSync(file, "utf8"), beforeContent);
+    assert.equal(readFileSync(heldLock, "utf8"), "held\n");
     assert.deepEqual(readdirSync(join(store.claimDir, "claims")), beforeEntries);
     assert.deepEqual(options.gitCalls, [
       ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"],
