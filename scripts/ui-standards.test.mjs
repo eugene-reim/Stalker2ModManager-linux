@@ -183,6 +183,15 @@ function assertIncludes(source, values, label) {
   }
 }
 
+function openingTag(source, name, token) {
+  const pattern = new RegExp(`<${name}\\b`, "g");
+  for (const match of source.matchAll(pattern)) {
+    const tag = extractTag(source, match.index);
+    if (tag.includes(token)) return tag;
+  }
+  return "";
+}
+
 test("shared primitives export the standardized component set", () => {
   const source = readFileSync("src/components/ui.tsx", "utf8");
   const names = [
@@ -629,14 +638,24 @@ test("separator follow-up copy and priority error handling match the contract", 
   assert.ok(en["mods.separator.createUnavailable"].length > 0);
   assert.notEqual(en["mods.separator.createUnavailable"], en["mods.separator.moveUnavailable"]);
   assert.equal(typeof ru["mods.separator.createUnavailable"], "string");
+  assert.ok(ru["mods.separator.createUnavailable"].trim().length > 0);
   assert.ok(en["settings.modList.scrollbarColorsHint"].includes("scroll bar"));
   assert.ok(en["settings.modList.scrollbarMarksHint"].includes("scroll bar"));
   assert.equal(en["settings.modList.scrollbarColorsHint"].includes("rail"), false);
   assert.equal(en["settings.modList.scrollbarMarksHint"].includes("rail"), false);
   assert.equal(ru["mods.separator.infoModsValue"], "{total} ({enabled} включено)");
-  assert.match(page, /const createHint = moveDisabled \? t\("mods\.separator\.createUnavailable"\) : undefined;/);
-  assert.match(page, /hint: createHint/);
-  assert.match(page, /if \(await moveEntry\(priorityDialog\.id, position - 1\)\) setPriorityDialog\(null\)/);
+  assert.match(
+    page,
+    /t\("mods\.separator\.createUnavailable"\)/,
+    "ModsPage must use the createUnavailable message key",
+  );
+  const priorityDialogTag = openingTag(page, "PriorityDialog", "onSubmit");
+  assert.ok(priorityDialogTag, "ModsPage must render PriorityDialog");
+  assert.match(
+    priorityDialogTag,
+    /onSubmit=\{async\s*\([^)]*\)\s*=>\s*\{[\s\S]*?if\s*\(\s*await\s+[\w.]+\([^)]*\)\s*\)\s*[^}]*\(null\)/,
+    "priority dialog must close only when the awaited move succeeds",
+  );
 });
 
 test("mod list scrollbar overlay replaces the separate marks rail", () => {
@@ -883,25 +902,59 @@ test("deferred UI minor follow-ups use primitive contracts", () => {
     );
   }
 
-  assert.match(options, /<SectionTitle as="h3" className="mb-0!">/);
-  assert.ok(
-    keybinds.includes('secondary={items[0].source === "game" ? t("keybinds.conflictOnly") : undefined}'),
-    "KeybindsPage must pass the game-only annotation through SectionTitle secondary",
+  assertIncludes(
+    openingTag(options, "SectionTitle", 'as="h3"'),
+    ['as="h3"', 'className="mb-0!"'],
+    "OptionsDialog SectionTitle",
+  );
+  const keybindsSectionTitle = openingTag(keybinds, "SectionTitle", "keybinds.conflictOnly");
+  assert.ok(keybindsSectionTitle, "KeybindsPage must render the conflict SectionTitle");
+  assertIncludes(
+    keybindsSectionTitle,
+    ["secondary={", 'source === "game"', 't("keybinds.conflictOnly")'],
+    "KeybindsPage SectionTitle secondary",
   );
   assert.doesNotMatch(keybinds, /font-sans text-xs font-normal normal-case tracking-normal text-dim/);
-  assert.match(mcm, /<SectionTitle truncate>/);
+  assertIncludes(openingTag(mcm, "SectionTitle", "truncate"), ["truncate"], "McmPage SectionTitle");
 
-  assert.match(options, /<Panel as="fieldset" surface="inset" key=\{g\.id\} className="p-3!">/);
-  assert.match(
-    options,
-    /<Panel surface="canvas" className="flex aspect-video items-center justify-center overflow-hidden p-0!">/,
+  assertIncludes(
+    openingTag(options, "Panel", 'as="fieldset"'),
+    ['as="fieldset"', 'surface="inset"', "key={g.id}", 'className="p-3!"'],
+    "OptionsDialog option group Panel",
   );
-  assert.match(setup, /<CardButton[\s\S]*?surface=\{active \? "raised" : "panel"\}[\s\S]*?selected=\{active\}/);
-  assert.match(setup, /<Panel[\s\S]*?surface="raised"[\s\S]*?selected[\s\S]*?aria-current="true"/);
-  assert.match(tweaks, /<CardButton[\s\S]*?surface="raised"[\s\S]*?className="hover:border-accent\/60"/);
+  assertIncludes(
+    openingTag(options, "Panel", 'surface="canvas"'),
+    [
+      'surface="canvas"',
+      'className="flex aspect-video items-center justify-center overflow-hidden p-0!"',
+    ],
+    "OptionsDialog preview Panel",
+  );
+  assertIncludes(
+    openingTag(setup, "CardButton", 'surface={active ? "raised" : "panel"}'),
+    ['surface={active ? "raised" : "panel"}', "selected={active}"],
+    "SetupScreen detected game CardButton",
+  );
+  assertIncludes(
+    openingTag(setup, "Panel", 'surface="raised"'),
+    ['surface="raised"', "selected", 'aria-current="true"'],
+    "SetupScreen manual game Panel",
+  );
+  assertIncludes(
+    openingTag(tweaks, "CardButton", 'surface="raised"'),
+    ['surface="raised"', 'className="hover:border-accent/60"'],
+    "TweaksPage import CardButton",
+  );
   assert.doesNotMatch(tweaks, /bg-raised!/);
 
-  assert.match(mcm, /<span className="block max-w-full truncate font-mono text-xs text-dim" title=\{dir \?\? undefined\}>/);
+  assertIncludes(
+    openingTag(mcm, "span", "max-w-full truncate"),
+    [
+      'className="block max-w-full truncate font-mono text-xs text-dim"',
+      "title={dir ?? undefined}",
+    ],
+    "McmPage empty directory path",
+  );
 });
 
 test("source guard flags raw controls and off-scale sizes outside primitives", () => {

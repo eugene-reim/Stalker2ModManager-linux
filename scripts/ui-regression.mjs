@@ -1011,6 +1011,7 @@ try {
   await page.keyboard.press("ArrowRight");
   await page.waitForSelector('[role="menu"][data-parent-item]');
   const createPoint = await rootItemPoint("Create separator");
+  assert.ok(createPoint, "Create separator trigger should be present");
   await page.mouse.move(createPoint.x, createPoint.y);
   await page.mouse.move(createPoint.x + 1, createPoint.y);
   await page.waitForFunction(

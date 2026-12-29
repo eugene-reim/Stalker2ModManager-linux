@@ -451,24 +451,9 @@ test("Dropdown supports nested action submenus with ARIA and side positioning", 
   assert.doesNotMatch(submenuBlock, /"Escape"/, "Escape dismissal is owned by the root capture handler");
 });
 
-test("Dropdown submenu focus and root scroll state stay owned by the root menu", () => {
-  const source = readFileSync("src/components/Dropdown.tsx", "utf8");
-  assert.match(
-    source,
-    /if \(current && current\.index === index && current\.key === item\.key\) \{[\s\S]*?focus: false/,
-    "hovering an already-open submenu clears its focus ownership",
-  );
-  assert.match(
-    source,
-    /if \(!item \|\| item\.key !== submenuState\.key \|\| !item\.submenu\?\.length\) \{[\s\S]*?closeSubmenu\(false\)/,
-    "disappearing submenu items return focus through closeSubmenu",
-  );
-  assert.match(
-    source,
-    /if \(target instanceof Node && menuEl\?\.contains\(target\)\) \{[^}]*closeSubmenu\(false\)[^}]*return;[^}]*\}/,
-    "root menu scroll closes an open submenu instead of leaving a stale anchor",
-  );
-});
+// Submenu focus ownership on hover, focus return when submenu items disappear,
+// and root menu scroll closing an open submenu are exercised end-to-end by the
+// browser fixtures in scripts/ui-regression.mjs.
 
 test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   const source = readFileSync("src/components/Select.tsx", "utf8");
