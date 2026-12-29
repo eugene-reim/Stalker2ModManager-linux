@@ -10,9 +10,20 @@ S2MM data directory:
 
 ```text
 ~/.local/share/de.s2mm.stalker2modmanager/
-  state.json              # mods, profiles, settings
+  state.json              # v2 state: settings, active profile, S2MM-only metadata, tools
+  state.recovery.json     # latest reloadable state snapshot
+  state.backup.json       # previous v2 state snapshot
+  state.v1.backup.json    # v1 state archived before layout migration
+  layout-migration.json   # temporary journal while a migration recovery is pending
   downloads.json          # persistent download history
   downloads/              # downloaded archives
+  meta-ini-backups/       # backups of invalid meta.ini files replaced by scan or migration
+  profiles/<Name>/modlist.txt  # MO2 profile mod list, highest priority first
+  profiles/<Name>/settings.ini # MO2 profile settings, including collapsed_separators
+  mods/<Name>/            # mod library content root; folder name is mod id and name
+  mods/<Name>/meta.ini    # MO2 metadata shared with MO2
+  mods/<Name>/<root>/<rel> # root-layout mod (`rootLayout: true`)
+  mods/<Display>_separator/meta.ini # separator folder; color is a raw MO2 QColor
   vfs/s2mm-vfs.so         # extracted 64-bit LD_PRELOAD shim
   vfs/s2mm-vfs32.so       # extracted 32-bit LD_PRELOAD shim
   vfs/layers/merged/      # hard-linked merged mod layer
@@ -23,19 +34,25 @@ S2MM data directory:
   overwrite/Win64/<rel>   # Overwrite files for Stalker2/Binaries/Win64
   overwrite/GameRoot/<rel> # Overwrite files for all other game-relative paths
   overwrite/.s2mm-whiteout/<game-rel> # delete markers keyed by full game-relative path
-  mods/<id>/files/        # extracted mod library
-  mods/<id>/files/<root>/<rel> # root-layout mod (`rootLayout: true`)
   mangohud.conf           # generated MangoHud overlay config (when enabled)
 ```
+
+The mod library is MO2-compatible: each folder name under `mods/` is the mod
+id and display name, and the folder itself is the mod content root with
+`meta.ini` at its top level. Separator pseudo-mods end in `_separator`. The
+`library_dir` setting may move the library folder to a custom absolute path;
+profiles always stay under `<data>/profiles`. `state.json` version 2 keeps
+settings, the active profile name, external tools and S2MM-only mod metadata;
+it no longer stores profiles or writes per-mod `mod.json`.
 
 Overwrite physical storage is root-keyed (`~mods`, `Win64`, `GameRoot`); plan
 targets, Overwrite listings and `overwrite` CLI paths remain full
 game-relative paths. Two mod-file UI labels (mod config file lists and
-keybinding file labels) are relative to the mod's `files/` directory and
-therefore root-prefixed for root-layout mods (for example
-`Win64/UE4SS-settings.ini`); the physical path remains the request value. Old
-logical-layout mods (`rootLayout: false`, the default) keep their existing
-`files/` layout.
+keybinding file labels) are relative to the mod's content root
+(`mods/<Name>/`) and therefore root-prefixed for root-layout mods (for example
+`Win64/UE4SS-settings.ini`); the physical path remains the request value.
+Classifier-layout mods (`rootLayout: false`, the default) keep their logical
+layout resolved from the content root.
 
 Lutris game configs live under `~/.local/share/lutris/games/*.yml`.
 Do not hardcode the user's game path; use detection/settings.
@@ -72,15 +89,126 @@ attributed by paths/receipts, never by mod-name heuristics.
 ## Design rationale
 
 The durable reasoning for the VFS and the launch path is in the decision
-records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
+records: `decision-7` (VFS) is the entry point in `docs/decisions/`. The MO2
+library, profile and separator layout is recorded in `decision-23`.
 
 ## Current behavior notes
 
-- Profiles hold separate mod sets over one global game installation. The only
-  built-in profile is the editable Default profile; there is no Vanilla profile,
-  no vanilla restore flow and no `vanilla-sicherung` backup folder. Existing
-  state with an old `vanilla` profile id or `firstRunDone` field loads without
+- Profiles are MO2-style folders under `<data>/profiles/<Name>/` with
+  `modlist.txt` and `settings.ini`; the folder name is the profile id and name.
+  Profiles hold separate mod sets over one global game installation. The only
+  built-in profile is the editable Default folder, created only when no
+  profile folder with `modlist.txt` exists; there is no Vanilla profile, no
+  vanilla restore flow and no `vanilla-sicherung` backup folder. Existing state
+  with an old `vanilla` profile id or `firstRunDone` field loads without
   migration, and stale fields are dropped on the next save.
+- MO2 library layout and metadata: mod folders are `mods/<Name>/` content
+  roots with `meta.ini`; the folder name is the mod id and display name (no
+  UUID). New names are sanitized for Windows-invalid characters, trimmed, and
+  unique case-insensitively with a ` (2)` style suffix; `.s2mm-` prefixes and
+  the `_separator` suffix are reserved. `meta.ini` is authoritative for
+  `[General]` `modid`, `version`, `author`, `notes`, `installationFile` and
+  separator `color`; unknown keys, sections and line endings are preserved,
+  and cleared values remove their keys (`notes` is written even when empty).
+  S2MM-only metadata stays in `state.json` v2:
+  layout, FOMOD selection, exclusions, DLL targets, forced files and folders,
+  fixed targets, `generatedFrom`, summary, category, picture URL, update info,
+  setup flag, Nexus `fileId`, settings, external tools and `activeProfile`.
+  `state.json` v2 has no `profiles` array and no `mod.json` sidecar is written.
+- Profile modlists use `profiles/<Name>/modlist.txt`: the MO2 header, CRLF
+  line endings, highest priority first (reversed from S2MM top-to-bottom entry
+  order), `+` for enabled mods, `-` for disabled mods, `+` for separators, and
+  `*` accepted as enabled when reading. Comments, blank lines, BOM and
+  duplicate names are ignored; bare names read as enabled. Loading or saving
+  normalizes against known folders: case-insensitive names map to the current
+  folder name, unknown or duplicate entries are dropped, and missing folders
+  are appended as disabled mods or separators. Profile names follow the folder
+  rules (including no trailing `_separator` and no `.s2mm-` prefix); creating a
+  profile can copy the active profile directory intact or start with all
+  current mods disabled plus existing separators; rename, delete and switch
+  update `activeProfile`, and the last remaining profile cannot be deleted.
+  Profile commands are `create_profile`, `rename_profile`, `delete_profile`
+  and `switch_profile`.
+- Profile `settings.ini` stores `[UserInterface] collapsed_separators` as a
+  QSettings string list of separator display names (without `_separator`);
+  updates rewrite only that key and preserve unknown keys, sections and line
+  endings. Collapsed state is per profile.
+- Separators are full-parity list entries: `mods/<Display>_separator/meta.ini`
+  stores an optional `[General] color` as a raw MO2 `@Variant` QColor; S2MM
+  accepts `#RRGGBB` and `#RRGGBBAA` hex values and exposes `#rrggbb` or
+  `#rrggbbaa`. Backend commands are `create_separator`, `rename_separator`,
+  `remove_separator`, `set_separator_color`, `set_collapsed`,
+  `send_mods_to_separator` and `reorder_entries`. Create makes the folder and
+  `meta.ini`, uses `lastSeparatorColor`, inserts above a target or at the end
+  in the active profile, and normalizes other profiles. Rename renames the
+  folder (including case-only renames), preserves `meta.ini` content, updates
+  every profile modlist and `collapsed_separators` display name, rejects
+  case-insensitive collisions and rolls back on failure. Remove deletes the
+  folder and removes the entry and collapsed name from every profile; its
+  mods stay in the list. Color writes the raw QColor and remembers
+  `lastSeparatorColor` in settings; reset removes the key. Send moves selected
+  mods, in current list order, to the end of the target separator group.
+  Reorder accepts the combined mod and separator order and appends missing
+  entries. Invalid, missing and non-separator targets are rejected.
+- Separator UI: rows show name, mod count, drag handle, collapse chevron and
+  an actions menu; double-click toggles collapse. Menus offer create above,
+  rename, remove with confirmation, select color, reset color, move
+  up/top/down/bottom, collapse/expand and collapse all/expand all; the mod and
+  selection menus offer Send to separator, and the background menu offers
+  create separator and collapse/expand all. Dragging a mod onto a separator
+  inserts it at the end of that group; dragging is disabled while filtering
+  or selecting. While a search or filter is active a separator mode control
+  chooses Filter (show separators with matching mods or a name match),
+  Show all, or Hide; collapsing is disabled while filtering. Collapsed groups
+  hide their child mods. With the separator settings on, collapsed separators
+  show summary badges (wins, losses, updates, warning) computed from their
+  children, hovering or selecting a separator tints its child rows, and the
+  scrollbar rail shows clickable separator marks and mod status marks. The
+  color dialog has preset swatches, a picker, a validated hex field, live
+  preview, reset and labelled controls; row text contrast is derived from the
+  separator color. Settings toggles in the Mod list section control
+  collapsible separators, collapsed separator summary, separator group
+  highlight, separator colors in the scroll bar and mod status marks in the
+  scroll bar (all default on); `lastSeparatorColor` stores the last color.
+- Mod priority is dense over mods only: profile entry order defines priority
+  (first entry is priority 1); disabled mods keep a slot, while separators are
+  skipped and never enter the plan, conflicts or obsolete checks. Inserting
+  or moving separators does not change mod priorities, flat pak numbering,
+  fixed targets or generated patch targets; Overwrite remains the
+  highest-priority pseudo-mod.
+- Rescan / Refresh (`rescan_state`) scans the mod library and profiles, adopts
+  valid foreign folders as mods from `meta.ini` plus content analysis (with
+  FOMOD setup not required) and `_separator` folders as separators, syncs
+  `meta.ini`, drops state entries whose folders are gone, normalizes every
+  profile modlist and ensures a Default profile when none exists. Stray files
+  are ignored; reserved `.s2mm-*`, non-UTF-8 and modlist-invalid folder names
+  are skipped with localized warnings; an invalid root `meta.ini` is backed up
+  to `<data>/meta-ini-backups/` and replaced with fresh metadata.
+- Layout migration v1 to v2 runs automatically on normal startup (GUI and
+  non-dry CLI) when a v1 state or pending journal is found; read-only dry-run
+  CLI loading refuses while a migration is pending and writes nothing. Before
+  changing files it writes `state.v1.backup.json` and the
+  `layout-migration.json` journal; a failure before v2 commit rolls everything
+  back, an interrupted load reports the restoration message and the next
+  start retries, and a crash after commit finishes cleanup. Migration moves
+  each `mods/<id>/files` content into a sanitized unique `mods/<Name>` folder,
+  writes `meta.ini` (backing up an invalid root `meta.ini`), skips state mods
+  without a files folder with a warning, recovers v1 orphan library folders
+  (optional `mod.json`) as disabled mods, converts legacy profiles into
+  `profiles/<Name>` with reversed modlist order, maps the active profile,
+  rewrites `generatedFrom`, library paths in external tools and
+  `downloads.json` replace ids, preserves a custom `library_dir`, and archives
+  v1 recovery candidates as `state.v1.recovery.json` and
+  `state.v1.state-backup.json`. A fresh empty data directory becomes v2 with a
+  Default profile and creates no migration artifacts.
+- Active-run guard: path-changing operations (rename or remove mod, rename or
+  remove separator, rescan and moving the mod library) refuse with a localized
+  message while an owned game or tool run is active or the game is running.
+  Library move rejects paths inside the current library or game folder and
+  non-empty targets, and updates `library_dir` only after a successful move;
+  generic settings saves never change `library_dir`. Tool path saving maps
+  paths inside the mod library (including a custom library folder) to their
+  active virtual plan target instead of storing physical library paths.
 - First-run setup appears when no valid game is configured (`!game ||
   !game.valid`). Detection scans Steam libraries and Lutris only; other
   installations use manual folder selection. Startup never auto-selects a
@@ -138,9 +266,9 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   `Win64/<rel>` and `GameRoot/<game-relative path>`. Physical root folders and
   `.s2mm-*` metadata are hidden from Overwrite listings, plan and CLI listings;
   plan targets and `overwrite` CLI paths remain game-relative. Mod config and
-  keybinding file labels are relative to the mod's `files/` directory and
-  root-prefixed for root-layout mods; the physical relative path stays the
-  request value.
+  keybinding file labels are relative to the mod's content root
+  (`mods/<Name>/`) and root-prefixed for root-layout mods; the physical
+  relative path stays the request value.
 - Overwrite layout migration: startup (GUI setup) and non-dry CLI commands run
   a one-time migration under the operation lock before using Overwrite. Old
   flat entries move from `Stalker2/Content/Paks/~mods/<rel>` to `~mods/<rel>`,
@@ -153,13 +281,14 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   migration failure and closes; dry-run launch/run commands read an unmigrated
   Overwrite read-only without migrating). No backup migration/restoration or
   automatic game-folder migration is added.
-- Root-layout mods store files as `mods/<id>/files/<root>/<rel>` with
+- Root-layout mods store files as `mods/<Name>/<root>/<rel>` with
   `ModEntry.root_layout` (`rootLayout` in JSON, default `false`). Create-mod
   from Overwrite moves files into their root folders, sets root layout and
   preserves wrapper folders and file names; sync into a root-layout mod writes
-  `<root>/<rel>`. Existing logical-layout mods keep the classifier and their
-  current `files/` layout; exclusions, forced files/dirs, fixed targets, plan
-  mapping and keybind scanning work for both.
+  `<root>/<rel>`. Existing classifier-layout mods keep the classifier over
+  their content root; exclusions, forced files/dirs, fixed targets, plan
+  mapping and keybind scanning work for both. A root `meta.ini` and
+  `.s2mm-*` entries are never deployed.
 - VFS write routing is MO2/USVFS-compatible: an existing Overwrite file is
   updated in place; an existing active mod-layer file is written in place to the
   winning mod source in the mod library (including mod configs), including
@@ -253,8 +382,8 @@ records: `decision-7` (VFS) is the entry point in `docs/decisions/`.
   (`__overwrite__`) and participates in every Run. Physical storage is
   root-keyed (`~mods/`, `Win64/`, `GameRoot/`) with the `.s2mm-layout` marker;
   the Overwrite page and plan show logical game-relative paths, while mod
-  config and keybinding labels stay relative to `files/` and root-prefixed for
-  root-layout mods. Writes reach Overwrite (or
+  config and keybinding labels stay relative to the content root and
+  root-prefixed for root-layout mods. Writes reach Overwrite (or
   the winning mod source for active mod files) while the game runs and stay
   there after finish. The real game folder is never modified by S2MM;
   manual/baseline game files are preserved, never deleted by S2MM.
