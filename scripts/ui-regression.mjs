@@ -145,7 +145,15 @@ try {
     await page.waitForFunction(
       (selector) => {
         const element = document.querySelector(selector);
-        return !!element && !element.disabled && document.readyState === "complete";
+        if (!(element instanceof HTMLElement) || element.hasAttribute("disabled")) return false;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          style.display !== "none" &&
+          style.visibility !== "hidden"
+        );
       },
       {},
       selector,
@@ -425,9 +433,16 @@ try {
     const box = el.getBoundingClientRect();
     return { left: box.left, top: box.top, bottom: box.bottom };
   });
-  await page.$eval(moreButton, (el) =>
-    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })),
-  );
+  try {
+    await page.keyboard.press("ContextMenu");
+  } catch (error) {
+    if (!String(error).includes('Unknown key: "ContextMenu"')) throw error;
+    // puppeteer-core's Firefox BiDi key map has no ContextMenu entry, so fall
+    // back to the keydown that the menu trigger consumes.
+    await page.$eval(moreButton, (el) =>
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })),
+    );
+  }
   await page.waitForSelector('[role="menu"]');
   await waitRoleFocus("menu");
   const anchoredMenu = await page.$eval('[role="menu"]', (el) => {
@@ -1683,6 +1698,8 @@ try {
     const trigger = document.querySelector('[aria-haspopup="listbox"][aria-label="Language"]');
     const activeId = menu.getAttribute("aria-activedescendant");
     const options = [...menu.querySelectorAll('[role="option"]')];
+    const menuRect = menu.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
     return {
       menuFocused: document.activeElement === menu,
       menuId: menu.id,
@@ -1696,9 +1713,24 @@ try {
       expanded: trigger.getAttribute("aria-expanded"),
       controls: trigger.getAttribute("aria-controls"),
       triggerFocusVisible: trigger.matches(":focus-visible"),
+      viewportWidth: window.innerWidth,
+      menuRect: { left: menuRect.left, width: menuRect.width },
+      triggerRect: { left: triggerRect.left, width: triggerRect.width },
     };
   });
   assert.equal(selectOpen.menuFocused, true, "opening Select must focus the visible listbox");
+  assert.ok(
+    selectOpen.menuRect.width >= selectOpen.triggerRect.width - 0.5,
+    `trigger-opened listbox must honor trigger min width: ${JSON.stringify(selectOpen)}`,
+  );
+  const expectedSelectLeft = Math.min(
+    Math.max(selectOpen.triggerRect.left + selectOpen.triggerRect.width - selectOpen.menuRect.width, 8),
+    selectOpen.viewportWidth - 8 - selectOpen.menuRect.width,
+  );
+  assert.ok(
+    Math.abs(selectOpen.menuRect.left - expectedSelectLeft) <= 1.5,
+    `trigger-opened listbox must align end to its trigger: ${JSON.stringify({ selectOpen, expectedSelectLeft })}`,
+  );
   assert.equal(selectOpen.haspopup, "listbox");
   assert.equal(selectOpen.expanded, "true");
   assert.equal(selectOpen.controls, selectOpen.menuId);
@@ -1859,12 +1891,18 @@ try {
   const englishOption = await page.evaluateHandle(() =>
     [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "English"),
   );
-  const englishBox = await englishOption.asElement().boundingBox();
+  const englishElement = englishOption.asElement();
+  assert.ok(englishElement, "English option must exist for the mouse selection check");
+  const englishBox = await englishElement.boundingBox();
   assert.ok(englishBox, "English option must be visible for the mouse selection check");
   await page.mouse.click(englishBox.x + englishBox.width / 2, englishBox.y + englishBox.height / 2);
   await englishOption.dispose();
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
-  await delay(50);
+  await page.waitForFunction(
+    (selector) => document.activeElement === document.querySelector(selector),
+    {},
+    languageSelect,
+  );
   const selectionFocus = await page.evaluate((selector) => {
     const trigger = document.querySelector(selector);
     const style = getComputedStyle(trigger);

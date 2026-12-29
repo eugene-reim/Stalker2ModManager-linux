@@ -353,8 +353,6 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.match(source, /initialActiveIndex/);
   assert.match(source, /computeDropdownPosition/);
   assert.match(source, /clampDropdownMinWidth/);
-  assert.match(source, /minWidth:\s*rect\.width/);
-  assert.match(source, /align:\s*optionsRef\.current\.align \?\? "start"/);
   assert.match(source, /shouldRestoreFocus\(reason\)/);
   assert.match(source, /\[activeId, menuId\]/);
   assert.doesNotMatch(source, /\[active, menuId\]/);
