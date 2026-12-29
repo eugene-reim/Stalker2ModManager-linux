@@ -34,6 +34,10 @@ export function computeDropdownPosition({
   return { left, top, placement, maxHeight };
 }
 
+// The submenu surface uses the same 4px padding as the root menu, so offsetting
+// its top by that inset aligns the first submenu row with the anchor row.
+const SUBMENU_TOP_INSET = 4;
+
 export function computeSubmenuPosition({
   anchor,
   menuHeight,
@@ -65,7 +69,7 @@ export function computeSubmenuPosition({
 
   const maxHeight = Math.max(0, viewport.height - margin * 2);
   const renderedHeight = Math.min(menuHeight, maxHeight);
-  let top = anchor.top - 4;
+  let top = anchor.top - SUBMENU_TOP_INSET;
   if (top + renderedHeight > viewport.height - margin) {
     top = viewport.height - margin - renderedHeight;
   }

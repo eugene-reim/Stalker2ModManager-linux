@@ -187,12 +187,12 @@ library, profile and separator layout is recorded in `decision-23`.
   colors show markers (no gray marker for uncolored separators; dark fills
   keep their real color and gain a 1px readable theme outline when contrast
   against the track is insufficient), clicking a marker centers its row, and
-  geometry updates on scroll, resize, row, collapse and filter changes. The color dialog has preset swatches, a picker,
-  a validated hex field, live preview, reset and labelled controls. Settings
-  toggles in the Mod list section control collapsible separators, collapsed
-  separator summary, separator colors in the scroll bar and mod status marks
-  in the scroll bar (all default on); `lastSeparatorColor` stores the last
-  color.
+  geometry updates on scroll, resize, row, collapse and filter changes. The
+  color dialog has preset swatches, a picker, a validated hex field, live
+  preview, reset and labelled controls. Settings toggles in the Mod list
+  section control collapsible separators, collapsed separator summary,
+  separator colors in the scroll bar and mod status marks in the scroll bar
+  (all default on); `lastSeparatorColor` stores the last color.
 - Entry priority slots and dense mod priority: profile entry order numbers
   mods and separators sequentially for display (`StateView.entries` and
   `ModView` expose those slots; mod and separator rows show aligned two-digit

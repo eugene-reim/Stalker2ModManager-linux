@@ -37,6 +37,15 @@ export interface DropdownNavItem {
 
 export function computeDropdownPosition(input: ComputeDropdownPositionInput): DropdownPosition;
 
+export interface ComputeSubmenuPositionInput {
+  anchor: DropdownAnchor;
+  menuHeight: number;
+  menuWidth: number;
+  viewport: DropdownViewport;
+  margin?: number;
+  offset?: number;
+}
+
 export interface DropdownSubmenuPosition {
   left: number;
   top: number;
@@ -44,7 +53,7 @@ export interface DropdownSubmenuPosition {
   maxHeight: number;
 }
 
-export function computeSubmenuPosition(input: ComputeDropdownPositionInput): DropdownSubmenuPosition;
+export function computeSubmenuPosition(input: ComputeSubmenuPositionInput): DropdownSubmenuPosition;
 
 export function initialActiveIndex(items: readonly DropdownNavItem[]): number | null;
 

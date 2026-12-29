@@ -5,10 +5,21 @@
  */
 
 export const SEPARATOR_TINT_OPACITY = 0.42;
+
+// Mirrors the --color-bg, --color-panel and --color-text tokens in
+// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
 export const SEPARATOR_THEME_COLORS = {
   bg: "#121311",
   panel: "#191a16",
   text: "#e9e5d8",
+};
+
+// Mirrors the --color-ok, --color-danger and --color-info tokens used by mod
+// status markers. ui-standards.test.mjs keeps these in sync with styles.css.
+export const SEPARATOR_STATUS_COLORS = {
+  ok: "#8bb662",
+  danger: "#d9654a",
+  info: "#7fb0c4",
 };
 
 function parseHexColor(value) {
@@ -29,11 +40,11 @@ function srgbToLinear(channel) {
   return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
 }
 
-function relativeLuminance([red, green, blue]) {
+export function relativeLuminance([red, green, blue]) {
   return 0.2126 * srgbToLinear(red) + 0.7152 * srgbToLinear(green) + 0.0722 * srgbToLinear(blue);
 }
 
-function contrastRatio(first, second) {
+export function contrastRatio(first, second) {
   const lighter = Math.max(first, second);
   const darker = Math.min(first, second);
   return (lighter + 0.05) / (darker + 0.05);
@@ -76,18 +87,28 @@ export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.pan
   return contrastRatio(white, background) >= contrastRatio(black, background) ? "#ffffff" : "#000000";
 }
 
+export function resolveThemeColor(color) {
+  if (typeof color !== "string") return color;
+  const match = color.trim().match(/^var\(--color-([a-z0-9-]+)\)$/i);
+  if (!match) return color;
+  const key = match[1];
+  if (Object.prototype.hasOwnProperty.call(SEPARATOR_THEME_COLORS, key)) return SEPARATOR_THEME_COLORS[key];
+  if (Object.prototype.hasOwnProperty.call(SEPARATOR_STATUS_COLORS, key)) return SEPARATOR_STATUS_COLORS[key];
+  return color;
+}
+
 /**
- * Scrollbar markers keep their real fill color; compositing translucent fills
- * over the track first, add a readable theme-colored 1px ring when contrast
- * does not reach 3:1.
+ * Scrollbar markers keep their real fill color. Translucent fills are
+ * composited over the track before contrast is measured, and a readable
+ * theme-colored 1px ring is added when contrast does not reach 3:1.
  */
 export function markerContrastOutline(
   color,
   track = SEPARATOR_THEME_COLORS.bg,
   minContrast = 3,
 ) {
-  const fill = parseHexColor(color);
-  const background = parseHexColor(track);
+  const fill = parseHexColor(resolveThemeColor(color));
+  const background = parseHexColor(resolveThemeColor(track));
   if (!fill || !background) return null;
   const trackLum = relativeLuminance(rgbTuple(background));
   const composited = /** @type {[number, number, number]} */ ([

@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
+  SEPARATOR_STATUS_COLORS,
+  SEPARATOR_THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
   markerContrastOutline,
+  resolveThemeColor,
   separatorRowBackground,
   separatorRowForeground,
 } from "../src/components/separator-tint.mjs";
@@ -381,23 +384,46 @@ test("ColorModal exposes accessible preset, custom and hex controls", () => {
 
 test("separator contrast derives from theme tokens with WCAG luminance", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const tint = readFileSync("src/components/separator-tint.mjs", "utf8");
   const styles = readFileSync("src/styles.css", "utf8");
   for (const token of ["--color-bg: #121311", "--color-panel: #191a16", "--color-text: #e9e5d8"]) {
     assert.ok(styles.includes(token), `styles.css must define ${token}`);
   }
+  assert.deepEqual(SEPARATOR_THEME_COLORS, {
+    bg: "#121311",
+    panel: "#191a16",
+    text: "#e9e5d8",
+  });
+  assert.deepEqual(SEPARATOR_STATUS_COLORS, {
+    ok: "#8bb662",
+    danger: "#d9654a",
+    info: "#7fb0c4",
+  });
+  for (const [token, value] of [
+    ["--color-ok", SEPARATOR_STATUS_COLORS.ok],
+    ["--color-danger", SEPARATOR_STATUS_COLORS.danger],
+    ["--color-info", SEPARATOR_STATUS_COLORS.info],
+  ]) {
+    assert.ok(styles.includes(`${token}: ${value}`), `styles.css must match separator status token ${token}`);
+  }
   assert.match(
-    ui,
-    /const THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
-    "ui.tsx must document theme token constants matching styles.css",
+    tint,
+    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
+    "separator-tint.mjs must document theme token constants matching styles.css",
   );
+  assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
   const readable = exportedBlock(ui, "readableTextOn");
   assert.match(readable, /THEME_COLORS/);
   assert.match(readable, /relativeLuminance/);
   assert.match(readable, /contrastRatio/);
   assert.doesNotMatch(readable, />\s*142/, "contrast must not use the old 0..255 threshold");
   for (const value of ["0.03928", "2.4", "0.2126", "0.7152", "0.0722", "0.05"]) {
-    assert.ok(ui.includes(value), `ui.tsx must use WCAG contrast value ${value}`);
+    assert.ok(tint.includes(value), `separator-tint.mjs must use WCAG contrast value ${value}`);
   }
+  assert.doesNotMatch(ui, /const THEME_COLORS = \{/);
+  assert.doesNotMatch(ui, /function srgbToLinear/);
+  assert.doesNotMatch(ui, /function relativeLuminance/);
+  assert.doesNotMatch(ui, /function contrastRatio/);
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   assertIncludes(
     page,
@@ -465,6 +491,9 @@ test("types and devMock share the separator contracts", () => {
   assert.match(mock, /case "remove_mod"/);
   assert.match(mock, /case "remove_mods"/);
   assert.match(mock, /priority: index \+ 1|priority: position \+ 1|priority: .*\+ 1/);
+  assert.doesNotMatch(mock, /\bpriority:\s*0\b/);
+  const createSeparator = mock.slice(mock.indexOf('case "create_separator":'), mock.indexOf('case "rename_separator":'));
+  assert.match(createSeparator, /entries = withEntryPriorities\(next\)/);
 });
 
 test("soft separator tint mixes colors with the panel at 42% and keeps readable contrast", () => {
@@ -511,7 +540,18 @@ test("marker contrast outline guards dark scrollbar markers without changing the
     "#e9e5d8",
     "translucent fills composite over a custom track color too",
   );
-  assert.equal(markerContrastOutline("var(--color-danger)"), null, "unparseable runtime colors keep their fill");
+  assert.equal(resolveThemeColor("var(--color-danger)"), "#d9654a", "status theme tokens resolve for contrast checks");
+  assert.equal(
+    markerContrastOutline("var(--color-bg)"),
+    "#e9e5d8",
+    "CSS variable marker fills resolve before measuring contrast",
+  );
+  assert.equal(
+    markerContrastOutline("var(--color-danger)"),
+    markerContrastOutline("#d9654a"),
+    "status markers are evaluated through their resolved theme token",
+  );
+  assert.equal(markerContrastOutline("var(--color-unknown)"), null, "unknown runtime colors keep their fill");
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   assert.match(page, /markerContrastOutline\(/);
   assert.match(page, /backgroundColor: mark\.color/);
@@ -579,6 +619,24 @@ test("separator menu uses approved submenus and modal actions", () => {
   }
   assert.doesNotMatch(page, /mods\.separator\.resetColor/);
   assert.match(page, /setCreateDialog\(\{ aboveId: [^}]*entries\[index \+ 1\]/);
+});
+
+test("separator follow-up copy and priority error handling match the contract", () => {
+  const en = JSON.parse(readFileSync("src/locales/en.json", "utf8"));
+  const ru = JSON.parse(readFileSync("src/locales/ru.json", "utf8"));
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assert.equal(typeof en["mods.separator.createUnavailable"], "string");
+  assert.ok(en["mods.separator.createUnavailable"].length > 0);
+  assert.notEqual(en["mods.separator.createUnavailable"], en["mods.separator.moveUnavailable"]);
+  assert.equal(typeof ru["mods.separator.createUnavailable"], "string");
+  assert.ok(en["settings.modList.scrollbarColorsHint"].includes("scroll bar"));
+  assert.ok(en["settings.modList.scrollbarMarksHint"].includes("scroll bar"));
+  assert.equal(en["settings.modList.scrollbarColorsHint"].includes("rail"), false);
+  assert.equal(en["settings.modList.scrollbarMarksHint"].includes("rail"), false);
+  assert.equal(ru["mods.separator.infoModsValue"], "{total} ({enabled} включено)");
+  assert.match(page, /const createHint = moveDisabled \? t\("mods\.separator\.createUnavailable"\) : undefined;/);
+  assert.match(page, /hint: createHint/);
+  assert.match(page, /if \(await moveEntry\(priorityDialog\.id, position - 1\)\) setPriorityDialog\(null\)/);
 });
 
 test("mod list scrollbar overlay replaces the separate marks rail", () => {

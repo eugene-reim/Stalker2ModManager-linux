@@ -168,6 +168,26 @@ test("computeSubmenuPosition clamps top near the bottom edge", () => {
   assert.equal(result.top, 800 - 8 - 160);
 });
 
+test("computeSubmenuPosition uses a dedicated input contract and named top inset", () => {
+  const logic = readFileSync("src/components/dropdown-logic.mjs", "utf8");
+  const declarations = readFileSync("src/components/dropdown-logic.d.mts", "utf8");
+  assert.match(logic, /const SUBMENU_TOP_INSET = 4;/);
+  const body = logic.slice(
+    logic.indexOf("export function computeSubmenuPosition"),
+    logic.indexOf("export function initialActiveIndex"),
+  );
+  assert.ok(body, "computeSubmenuPosition must be exported from dropdown-logic.mjs");
+  assert.match(body, /anchor\.top - SUBMENU_TOP_INSET/);
+  assert.doesNotMatch(body, /\balign\b/);
+  const input = declarations.match(/export interface ComputeSubmenuPositionInput \{[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(input, "dropdown-logic.d.mts must declare ComputeSubmenuPositionInput");
+  assert.match(input, /menuWidth: number;/);
+  assert.doesNotMatch(input, /menuWidth\?:/);
+  assert.doesNotMatch(input, /\balign\?/);
+  assert.match(declarations, /computeSubmenuPosition\(input: ComputeSubmenuPositionInput\): DropdownSubmenuPosition;/);
+  assert.doesNotMatch(declarations, /computeSubmenuPosition\(input: ComputeDropdownPositionInput\)/);
+});
+
 test("initialActiveIndex prefers checked enabled items, then the first enabled item", () => {
   assert.equal(initialActiveIndex([{ label: "a" }, { label: "b" }]), 0);
   assert.equal(initialActiveIndex([{ label: "a" }, { label: "b", checked: true }]), 1);
@@ -411,7 +431,9 @@ test("Dropdown supports nested action submenus with ARIA and side positioning", 
   const source = readFileSync("src/components/Dropdown.tsx", "utf8");
   assert.match(source, /ARIA active-descendant pattern/);
   assert.match(source, /inset focus ring/);
-  assert.match(source, /submenu\?: DropdownItem\[\]/);
+  assert.match(source, /export type DropdownSubmenuItem = DropdownItemBase;/);
+  assert.match(source, /submenu\?: DropdownSubmenuItem\[\]/);
+  assert.doesNotMatch(source, /submenu\?: DropdownItem\[\]/);
   assert.match(source, /\bDropdownSubmenu\b/);
   assert.match(source, /aria-haspopup=\{item\.submenu \? "menu" : undefined\}/);
   assert.match(source, /aria-expanded=\{item\.submenu \? submenuOpen : undefined\}/);
@@ -424,6 +446,28 @@ test("Dropdown supports nested action submenus with ARIA and side positioning", 
   assert.match(source, /ChevronRight|chevron/i);
   assert.match(source, /submenuRef/);
   assert.match(source, /createPortal\(/);
+  const submenuBlock = source.slice(source.indexOf("function DropdownSubmenu("), source.indexOf("const FOCUSABLE_SELECTOR"));
+  assert.ok(submenuBlock, "DropdownSubmenu must be present");
+  assert.doesNotMatch(submenuBlock, /"Escape"/, "Escape dismissal is owned by the root capture handler");
+});
+
+test("Dropdown submenu focus and root scroll state stay owned by the root menu", () => {
+  const source = readFileSync("src/components/Dropdown.tsx", "utf8");
+  assert.match(
+    source,
+    /if \(current && current\.index === index && current\.key === item\.key\) \{[\s\S]*?focus: false/,
+    "hovering an already-open submenu clears its focus ownership",
+  );
+  assert.match(
+    source,
+    /if \(!item \|\| item\.key !== submenuState\.key \|\| !item\.submenu\?\.length\) \{[\s\S]*?closeSubmenu\(false\)/,
+    "disappearing submenu items return focus through closeSubmenu",
+  );
+  assert.match(
+    source,
+    /if \(target instanceof Node && menuEl\?\.contains\(target\)\) \{[^}]*closeSubmenu\(false\)[^}]*return;[^}]*\}/,
+    "root menu scroll closes an open submenu instead of leaving a stale anchor",
+  );
 });
 
 test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
@@ -567,6 +611,17 @@ test("ModsPage row and context menus use shared Dropdown controller", () => {
   assert.doesNotMatch(source, /\bMenuItem\b/);
   assert.doesNotMatch(source, /\bconst \[menu,\s*setMenu\]/);
   assert.doesNotMatch(source, /onMenu=\{/);
+  const scrollbarSource = source.slice(
+    source.indexOf("function ModListScrollbar"),
+    source.indexOf("export function ModsPage"),
+  );
+  const geometryCalls = source.match(/getBoundingClientRect/g) ?? [];
+  assert.ok(geometryCalls.length > 0, "ModsPage scrollbar measures row geometry");
+  assert.equal(
+    (scrollbarSource.match(/getBoundingClientRect/g) ?? []).length,
+    geometryCalls.length,
+    "ModsPage geometry reads stay confined to the scrollbar overlay component",
+  );
   for (const token of [
     "mods.row.menu",
     "mods.menu.selected",

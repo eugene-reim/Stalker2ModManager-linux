@@ -1209,13 +1209,15 @@ export function ModsPage() {
   const reorderTo = async (entryIds: string[]) => {
     const next = await run(() => api.reorderEntries(entryIds));
     if (next) setState(next);
+    return Boolean(next);
   };
 
   const moveEntry = async (id: string, to: number) => {
     const ids = entries.map((entry) => entry.id);
     const from = ids.indexOf(id);
-    if (from < 0 || to < 0 || to >= ids.length || to === from) return;
-    await reorderTo(arrayMove(ids, from, to));
+    if (from < 0 || to < 0 || to >= ids.length) return false;
+    if (to === from) return true;
+    return reorderTo(arrayMove(ids, from, to));
   };
 
   const setCollapsedEntries = async (ids: string[], collapsed: boolean) => {
@@ -1686,6 +1688,7 @@ export function ModsPage() {
         : undefined;
     const moveDisabled = !draggable;
     const moveHint = moveDisabled ? t("mods.separator.moveUnavailable") : undefined;
+    const createHint = moveDisabled ? t("mods.separator.createUnavailable") : undefined;
     const allIds = separatorEntries.map((entry) => entry.id);
     const otherIds = allIds.filter((id) => id !== separator.id);
     const atTop = index <= 0;
@@ -1709,14 +1712,14 @@ export function ModsPage() {
           label: t("mods.separator.create"),
           icon: <Plus size={14} />,
           disabled: moveDisabled,
-          hint: moveHint,
+          hint: createHint,
           submenu: [
             {
               key: "create-above",
               label: t("mods.separator.menuAbove"),
               icon: <ChevronUp size={14} />,
               disabled: moveDisabled,
-              hint: moveHint,
+              hint: createHint,
               onSelect: () => setCreateDialog({ aboveId: separator.id }),
             },
             {
@@ -1724,7 +1727,7 @@ export function ModsPage() {
               label: t("mods.separator.menuBelow"),
               icon: <ChevronDown size={14} />,
               disabled: moveDisabled,
-              hint: moveHint,
+              hint: createHint,
               onSelect: () => setCreateDialog({ aboveId: entries[index + 1]?.id ?? null }),
             },
           ],
@@ -2305,8 +2308,7 @@ export function ModsPage() {
           max={entries.length}
           onCancel={() => setPriorityDialog(null)}
           onSubmit={async (position) => {
-            await moveEntry(priorityDialog.id, position - 1);
-            setPriorityDialog(null);
+            if (await moveEntry(priorityDialog.id, position - 1)) setPriorityDialog(null);
           }}
         />
       )}

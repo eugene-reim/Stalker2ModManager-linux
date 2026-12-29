@@ -13,8 +13,11 @@ import {
 import { Check, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
 import {
+  SEPARATOR_THEME_COLORS as THEME_COLORS,
   SEPARATOR_TINT_OPACITY,
+  contrastRatio,
   markerContrastOutline as markerContrastOutlineTint,
+  relativeLuminance,
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
@@ -591,14 +594,6 @@ const COLOR_PRESETS = [
   "#5d4037",
 ];
 
-// Mirrors the --color-bg, --color-panel and --color-text tokens in
-// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
-const THEME_COLORS = {
-  bg: "#121311",
-  panel: "#191a16",
-  text: "#e9e5d8",
-} as const;
-
 export function normalizeHexColor(value: string): string | null {
   const raw = value.trim();
   if (!raw) return null;
@@ -613,21 +608,6 @@ function hexToRgb(hex: string): [number, number, number] {
     parseInt(hex.slice(3, 5), 16),
     parseInt(hex.slice(5, 7), 16),
   ];
-}
-
-function srgbToLinear(channel: number): number {
-  const value = channel / 255;
-  return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
-}
-
-function relativeLuminance([red, green, blue]: [number, number, number]): number {
-  return 0.2126 * srgbToLinear(red) + 0.7152 * srgbToLinear(green) + 0.0722 * srgbToLinear(blue);
-}
-
-function contrastRatio(first: number, second: number): number {
-  const lighter = Math.max(first, second);
-  const darker = Math.min(first, second);
-  return (lighter + 0.05) / (darker + 0.05);
 }
 
 export function readableTextOn(color: string | null | undefined): string {
