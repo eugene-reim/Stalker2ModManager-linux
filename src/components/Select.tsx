@@ -78,7 +78,7 @@ export function Select({
             className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors disabled:opacity-50 ${
               open
                 ? "border-border-accent shadow-[inset_0_0_0_1px_var(--color-border-accent)]"
-                : "border-border-strong hover:border-border-control hover:bg-elevated"
+                : "border-border-strong enabled:hover:border-border-control enabled:hover:bg-elevated"
             } ${className}`}
           >
             <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-text-tertiary"}`}>

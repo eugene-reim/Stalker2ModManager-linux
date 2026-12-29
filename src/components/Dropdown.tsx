@@ -18,6 +18,8 @@ import {
   edgeActiveIndex,
   initialActiveIndex,
   nextActiveIndex,
+  nextTypeaheadQuery,
+  shouldResetTypeahead,
   shouldRestoreFocus,
   typeaheadIndex,
   type DropdownAnchor,
@@ -102,6 +104,18 @@ interface OpenState {
 /** Last usable non-menu focus target, so replacing an open menu still restores it. */
 let rememberedReturnFocus: HTMLElement | null = null;
 
+// Memory is scoped to one pointer gesture replacing an open menu. Clear any
+// stale target before the new gesture closes its menu or opens a replacement.
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      rememberedReturnFocus = null;
+    },
+    true,
+  );
+}
+
 /**
  * Shared dropdown controller: owns open state, trigger/keyboard/pointer
  * anchoring, outside dismissal, focus policy and ARIA ids. Callers render a
@@ -130,6 +144,8 @@ export function useDropdown(options: UseDropdownOptions = {}) {
       if (!state) return;
       if (reason === "outside") {
         rememberReturnFocus(usableReturnFocus(state.returnFocus ?? state.trigger));
+      } else {
+        rememberedReturnFocus = null;
       }
       openStateRef.current = null;
       setOpenState(null);
@@ -162,7 +178,7 @@ export function useDropdown(options: UseDropdownOptions = {}) {
       if (optionsRef.current.disabled || !element.isConnected) return;
       const rect = element.getBoundingClientRect();
       const contextTrigger = optionsRef.current.getContextTrigger?.(element) ?? null;
-      rememberReturnFocus(element);
+      rememberedReturnFocus = null;
       openWith({
         anchor: {
           left: rect.left,
@@ -196,8 +212,8 @@ export function useDropdown(options: UseDropdownOptions = {}) {
           ? null
           : usableReturnFocus(activeElement);
       const remembered = usableReturnFocus(rememberedReturnFocus);
+      rememberedReturnFocus = null;
       const returnFocus = explicit ?? preserved ?? active ?? remembered;
-      rememberReturnFocus(returnFocus);
       openWith({
         anchor: { left: x, top: y, right: x, bottom: y, width: 0, height: 0, pointer: true },
         trigger: opts.trigger ?? null,
@@ -505,7 +521,14 @@ function DropdownSurface({
     void item.onSelect();
   };
 
+  const resetTypeahead = () => {
+    if (typeaheadRef.current.timer !== null) window.clearTimeout(typeaheadRef.current.timer);
+    typeaheadRef.current.query = "";
+    typeaheadRef.current.timer = null;
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (shouldResetTypeahead(event.key)) resetTypeahead();
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -565,13 +588,14 @@ function DropdownSurface({
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();
+      const step = nextTypeaheadQuery(typeaheadRef.current.query, event.key);
       if (typeaheadRef.current.timer !== null) window.clearTimeout(typeaheadRef.current.timer);
-      typeaheadRef.current.query += event.key;
+      typeaheadRef.current.query = step.query;
       typeaheadRef.current.timer = window.setTimeout(() => {
         typeaheadRef.current.query = "";
         typeaheadRef.current.timer = null;
       }, TYPEAHEAD_RESET_MS);
-      const next = typeaheadIndex(items, typeaheadRef.current.query, active);
+      const next = typeaheadIndex(items, step.query, active, step.extend);
       if (next !== null) {
         setActive(next);
         setKeyboard(true);
@@ -590,7 +614,7 @@ function DropdownSurface({
       ref={menuRef}
       id={menuId}
       role={role}
-      aria-label={heading ?? label}
+      aria-label={label ?? heading}
       aria-activedescendant={activeId}
       aria-multiselectable={role === "listbox" ? false : undefined}
       tabIndex={-1}
