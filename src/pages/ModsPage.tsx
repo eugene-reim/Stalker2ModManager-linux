@@ -49,7 +49,7 @@ import {
   kindLabel,
 } from "../components/ui";
 import { confirmDialog } from "../components/ConfirmDialog";
-import { Menu, type MenuItem } from "../components/Menu";
+import { useDropdown, type DropdownItem, type DropdownTriggerProps } from "../components/Dropdown";
 import type { ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { t, tp, type MessageKey } from "../i18n";
@@ -107,7 +107,8 @@ function ModRow({
   selecting,
   checked,
   onToggle,
-  onMenu,
+  menuTriggerProps,
+  onContextMenu,
 }: {
   mod: ModView;
   selected: boolean;
@@ -115,7 +116,8 @@ function ModRow({
   selecting: boolean;
   checked: boolean;
   onToggle: (shift: boolean) => void;
-  onMenu: (x: number, y: number) => void;
+  menuTriggerProps: DropdownTriggerProps;
+  onContextMenu: (x: number, y: number, trigger: HTMLElement, returnFocus: HTMLElement | null) => void;
 }) {
   const { state: appState, setSelectedMod, setOptionsFor } = useStore();
   const steamOnly = appState?.settings.platform === "gog" && /Magazines Rechambered/i.test(mod.name);
@@ -126,16 +128,37 @@ function ModRow({
   });
   const style = { transform: CSS.Translate.toString(transform), transition };
   const checkboxShift = useRef(false);
+  const contextReturnFocus = useRef<HTMLElement | null>(null);
+  const captureContextFocus = () => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !active.closest('[role="menu"], [role="listbox"]')
+    ) {
+      contextReturnFocus.current = active;
+    }
+  };
 
   return (
     <div
       ref={setNodeRef}
       style={style}
       data-mod-id={mod.id}
+      tabIndex={-1}
+      onPointerDown={(e) => {
+        if (e.button === 2) captureContextFocus();
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 2) captureContextFocus();
+      }}
       onClick={(e) => (selecting ? onToggle(e.shiftKey) : setSelectedMod(mod.id))}
       onContextMenu={(e) => {
         e.preventDefault();
-        onMenu(e.clientX, e.clientY);
+        const returnFocus = contextReturnFocus.current;
+        contextReturnFocus.current = null;
+        onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
       className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-line px-3 transition-colors ${
         checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
@@ -245,22 +268,14 @@ function ModRow({
         ))}
       </div>
       <IconButton
+        {...menuTriggerProps}
         type="button"
         label={t("mods.row.menu", { name: mod.name })}
-        aria-haspopup="menu"
         onClick={(e) => {
           e.stopPropagation();
-          const box = e.currentTarget.getBoundingClientRect();
-          onMenu(box.left, box.bottom + 4);
+          menuTriggerProps.onClick(e);
         }}
-        onKeyDown={(e) => {
-          if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
-          e.preventDefault();
-          e.stopPropagation();
-          const box = e.currentTarget.getBoundingClientRect();
-          onMenu(box.left, box.bottom + 4);
-        }}
-        className="-mr-1 opacity-0 focus:opacity-100 group-hover:opacity-100"
+        className="-mr-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
       >
         <MoreVertical size={15} />
       </IconButton>
@@ -277,7 +292,12 @@ export function ModsPage() {
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [lastChecked, setLastChecked] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ mod: ModView; ids: string[]; x: number; y: number } | null>(null);
+  const modMenu = useDropdown({
+    role: "menu",
+    size: "sm",
+    align: "start",
+    getContextTrigger: (trigger) => trigger.closest<HTMLElement>("[data-mod-id]"),
+  });
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -295,6 +315,17 @@ export function ModsPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selecting]);
+
+  useEffect(() => {
+    if (!selecting || !modMenu.openKey) return;
+    const modId = modMenu.openKey;
+    setChecked((previous) => {
+      if (previous.has(modId)) return previous;
+      const next = new Set(previous);
+      next.add(modId);
+      return next;
+    });
+  }, [selecting, modMenu.openKey]);
 
   const mods = state?.mods ?? [];
   const duplicatePair = useMemo(() => {
@@ -337,6 +368,14 @@ export function ModsPage() {
   const updates = mods.filter((m) => m.update?.available).length;
   const active = mods.filter((m) => m.enabled).length;
   const dllConflictFiles = [...new Set(state.dllConflicts.map((c) => c.file.split("/").pop() ?? c.file))];
+  const menuMod = modMenu.openKey ? (mods.find((m) => m.id === modMenu.openKey) ?? null) : null;
+  const menuIds = menuMod
+    ? selecting
+      ? checked.has(menuMod.id)
+        ? [...checked]
+        : [...checked, menuMod.id]
+      : [menuMod.id]
+    : [];
 
   const clearSelection = () => {
     setChecked(new Set());
@@ -420,16 +459,29 @@ export function ModsPage() {
     await reorderTo(arrayMove(ids, ids.indexOf(String(e.active.id)), ids.indexOf(String(e.over.id))));
   };
 
-  const openModMenu = (mod: ModView, x: number, y: number) => {
-    if (selecting) {
-      const ids = checked.has(mod.id) ? checked : new Set([...checked, mod.id]);
-      if (ids !== checked) setChecked(ids);
-      setMenu({ mod, ids: [...ids], x, y });
+  const openModMenu = (
+    mod: ModView,
+    x: number,
+    y: number,
+    trigger?: HTMLElement | null,
+    returnFocus?: HTMLElement | null,
+  ) => {
+    if (modMenu.open && modMenu.openKey === mod.id) {
+      modMenu.close("toggle");
       return;
     }
     // Right-click only targets the mod; the details panel opens on left click
-    // or from the "Open" entry.
-    setMenu({ mod, ids: [mod.id], x, y });
+    // or from the "Open" entry. Right-click opens at the pointer while the
+    // shared controller tracks the row for context toggling, including menus
+    // opened from the row button or keyboard.
+    modMenu.openAt(x, y, {
+      key: mod.id,
+      trigger: trigger ?? undefined,
+      returnFocus: returnFocus ?? undefined,
+      align: "start",
+      keyboard: false,
+      contextMenu: true,
+    });
   };
 
   const openTab = (mod: ModView, tab: ModTab) => {
@@ -476,7 +528,7 @@ export function ModsPage() {
     if (next) setState(next);
   };
 
-  const menuGroups = (entry: { mod: ModView; ids: string[] }): MenuItem[][] => {
+  const menuGroups = (entry: { mod: ModView; ids: string[] }): DropdownItem[][] => {
     const mod = entry.mod;
     if (entry.ids.length > 1) {
       return [
@@ -652,7 +704,7 @@ export function ModsPage() {
   };
 
   // Groups keep separators consistent after inapplicable entries are dropped.
-  const menuItems = (entry: { mod: ModView; ids: string[] }): MenuItem[] => {
+  const menuItems = (entry: { mod: ModView; ids: string[] }): DropdownItem[] => {
     const groups = menuGroups(entry).filter((group) => group.length > 0);
     return groups.flatMap((group, groupIndex) =>
       group.map((item, itemIndex) => (groupIndex > 0 && itemIndex === 0 ? { ...item, separated: true } : item)),
@@ -878,7 +930,8 @@ export function ModsPage() {
                     selecting={selecting}
                     checked={checked.has(m.id)}
                     onToggle={(shift) => toggleChecked(m.id, shift)}
-                    onMenu={(x, y) => openModMenu(m, x, y)}
+                    menuTriggerProps={modMenu.triggerProps(m.id)}
+                    onContextMenu={(x, y, trigger, returnFocus) => openModMenu(m, x, y, trigger, returnFocus)}
                   />
                 ))}
               </SortableContext>
@@ -888,16 +941,12 @@ export function ModsPage() {
         </div>
       </section>
       {selected && <ModDetail key={selected.id} mod={selected} />}
-      {menu && (
-        <Menu
-          x={menu.x}
-          y={menu.y}
-          size="sm"
-          heading={menu.ids.length > 1 ? tp("mods.menu.selected", menu.ids.length) : menu.mod.name}
-          items={menuItems(menu)}
-          onClose={() => setMenu(null)}
-        />
-      )}
+      {modMenu.open && menuMod
+        ? modMenu.renderMenu({
+            heading: menuIds.length > 1 ? tp("mods.menu.selected", menuIds.length) : menuMod.name,
+            items: menuItems({ mod: menuMod, ids: menuIds }),
+          })
+        : null}
     </div>
   );
 }

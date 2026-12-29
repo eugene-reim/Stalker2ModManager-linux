@@ -37,18 +37,15 @@ export const Button = forwardRef<
   );
 });
 
-export function IconButton({
-  label,
-  size = "sm",
-  tone = "muted",
-  children,
-  className = "",
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md"; tone?: "muted" | "dim" }) {
+export const IconButton = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md"; tone?: "muted" | "dim" }
+>(function IconButton({ label, size = "sm", tone = "muted", children, className = "", ...rest }, ref) {
   const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
   const toneClass = tone === "dim" ? "text-dim" : "text-muted";
   return (
     <button
+      ref={ref}
       aria-label={label}
       title={label}
       className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md ${toneClass} transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
@@ -57,7 +54,7 @@ export function IconButton({
       {children}
     </button>
   );
-}
+});
 
 export function Toggle({
   checked,

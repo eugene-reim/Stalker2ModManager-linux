@@ -11,7 +11,7 @@
   --color-muted: #a3a092;
   --color-dim: #6f6d62;
   --color-accent: #e0a526;
-  --color-accent-soft: #e0a5261f;
+  --color-accent-soft: rgba(224,165,38,0.14);
   --color-accent-ink: #1b1404;
   --color-ok: #8bb662;
   --color-ok-soft: #8bb6621c;
@@ -19,6 +19,24 @@
   --color-danger-soft: #d9654a1f;
   --color-info: #7fb0c4;
   --color-info-soft: #7fb0c41c;
+
+  /* Dropdown/Select semantic tokens from design/tokens.json (issue #127). */
+  --color-control: #24261E;
+  --color-elevated: #2A2C24;
+  --color-overlay: #32342B;
+  --color-border-subtle: #5C5E4F;
+  --color-border-strong: #787A66;
+  --color-border-control: #8A8C77;
+  --color-border-accent: #E0A526;
+  --color-border-overlay: rgba(236,232,219,0.16);
+  --color-text-primary: #ECE8DB;
+  --color-text-secondary: #B9B5A6;
+  --color-text-tertiary: #939183;
+  --color-text-disabled: #66685D;
+  --color-overlay-hover: rgba(236,232,219,0.07);
+  --color-focus-ring: rgba(224,165,38,0.9);
+  --color-shadow: rgba(0,0,0,0.55);
+  --color-shadow-soft: rgba(0,0,0,0.35);
 
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
   --font-display: "Barlow Condensed", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
@@ -64,6 +82,13 @@ textarea {
 :focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+/* Flush keyboard focus ring for Select/dropdown triggers; mouse leaves no ring. */
+.dropdown-trigger:focus-visible {
+  outline: none;
+  border-color: var(--color-border-accent);
+  box-shadow: 0 0 0 2px var(--color-focus-ring);
 }
 
 .label-caps {
