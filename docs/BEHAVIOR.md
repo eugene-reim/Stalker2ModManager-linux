@@ -17,7 +17,8 @@ S2MM data directory:
   layout-migration.json   # temporary journal while a migration recovery is pending
   downloads.json          # persistent download history
   downloads/              # downloaded archives
-  meta-ini-backups/       # invalid meta.ini backups (scan/adoption, migration, install/update, mod/separator writes)
+  meta-ini-backups/       # invalid meta.ini backups from scan/adoption,
+                          # migration, install/update and mod/separator writes
   profiles/<Name>/modlist.txt  # MO2 profile mod list, highest priority first
   profiles/<Name>/settings.ini # MO2 profile settings, including collapsed_separators
   mods/<Name>/            # mod library content root; folder name is mod id and name
@@ -118,10 +119,11 @@ library, profile and separator layout is recorded in `decision-23`.
 - Profile modlists use `profiles/<Name>/modlist.txt`: the MO2 header, CRLF
   line endings, highest priority first (the first line is highest priority;
   S2MM entry order is reversed, so `entries[0]`/priority 1 is the top,
-  lowest-priority row and the last mod entry wins), `+` for enabled mods,
-  `-` for disabled mods, `+` for separators, and `*` accepted as enabled when
-  reading. Comments, blank lines, BOM and duplicate names are ignored; bare
-  names read as enabled. Loading or saving normalizes against known folders:
+  lowest-priority row and the last enabled mod entry wins), `+` for enabled
+  mods, `-` for disabled mods, `+` for separators, and `*` accepted as
+  enabled when reading. Comments, blank lines, BOM and duplicate names are
+  ignored; bare names read as enabled. Loading or saving normalizes against
+  known folders:
   case-insensitive names map to the current folder name, unknown or duplicate
   entries are dropped, and missing folders are appended as disabled mods or
   separators. Existing profile folders with `modlist.txt` are adopted when

@@ -42,9 +42,9 @@ produced a second source of truth for shared metadata.
   The folder name is the profile id and name. `modlist.txt` uses the MO2
   header, CRLF, highest priority first (the first line is highest priority;
   S2MM entry order is reversed, so `entries[0]`/priority 1 is the top,
-  lowest-priority row and the last mod entry wins), `+`/`-` for disabled
-  state and always `+` for separators; `*` reads as enabled, and comments,
-  blank lines and duplicates are ignored.
+  lowest-priority row and the last enabled mod entry wins), `+`/`-` for
+  disabled state and always `+` for separators; `*` reads as enabled, and
+  comments, blank lines and duplicates are ignored.
   Normalization maps names case-insensitively to library folders, drops
   unknown entries and appends missing folders as disabled mods or separators.
   `settings.ini` stores `[UserInterface] collapsed_separators` as a QSettings
