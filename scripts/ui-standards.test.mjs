@@ -188,6 +188,7 @@ test("shared primitives export the standardized component set", () => {
     "NavItem",
     "Radio",
     "Overlay",
+    "ColorModal",
   ];
   for (const name of names) {
     assert.match(source, new RegExp(`export function ${name}\\b`), `ui.tsx must export ${name}`);
@@ -298,6 +299,74 @@ test("shared primitives export the standardized component set", () => {
     ],
     "Textarea",
   );
+});
+
+test("ColorModal exposes accessible preset, custom and hex controls", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const modal = exportedBlock(ui, "ColorModal");
+  assert.match(modal, /<Modal\b/);
+  assert.match(modal, /type="color"/);
+  assert.match(modal, /aria-pressed=/);
+  assert.match(modal, /role="group"/);
+  assert.match(modal, /normalizeHexColor/);
+  assert.match(modal, /readableTextOn/);
+  assertIncludes(
+    modal,
+    [
+      "common.action.reset",
+      "common.action.cancel",
+      "common.action.ok",
+      "color.presets",
+      "color.hex",
+      "color.invalid",
+    ],
+    "ColorModal",
+  );
+  const normalize = exportedBlock(ui, "normalizeHexColor");
+  assert.match(normalize, /\{6\}/);
+  assert.match(normalize, /\{8\}/);
+});
+
+test("ModsPage consumes ordered entries and separator commands", () => {
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  for (const value of [
+    "state?.entries",
+    "api.reorderEntries",
+    "api.createSeparator",
+    "api.renameSeparator",
+    "api.removeSeparator",
+    "api.setSeparatorColor",
+    "api.setCollapsed",
+    "api.sendModsToSeparator",
+    "api.rescanState",
+    "<ColorModal",
+    "<Checkbox",
+  ]) {
+    assert.ok(page.includes(value), `ModsPage must use ${value}`);
+  }
+  assert.doesNotMatch(page, /api\.reorderMods\b/, "ModsPage must use reorderEntries");
+});
+
+test("types and devMock share the separator contracts", () => {
+  const types = readFileSync("src/types.ts", "utf8");
+  assert.match(types, /export type ListEntry\s*=/);
+  assert.match(types, /\{ kind: "separator"; id: string; name: string; color: string \| null; collapsed: boolean \}/);
+  assert.match(types, /\bentries: ListEntry\[\]/);
+  for (const field of [
+    "collapsibleSeparators",
+    "separatorSummary",
+    "separatorHighlightGroup",
+    "separatorScrollbarColors",
+    "modScrollbarMarks",
+    "lastSeparatorColor",
+  ]) {
+    assert.ok(types.includes(`${field}:`), `types.ts must declare Settings.${field}`);
+  }
+  const mock = readFileSync("src/devMock.ts", "utf8");
+  assert.doesNotMatch(mock, /\b(MockListEntry|MockSettings|MockState)\b/);
+  assert.match(mock, /\bListEntry\b/);
+  assert.match(mock, /case "remove_mod"/);
+  assert.match(mock, /case "remove_mods"/);
 });
 
 test("control primitives use only sm/md canonical sizes", () => {

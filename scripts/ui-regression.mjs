@@ -361,6 +361,132 @@ try {
   await menuClosed();
   console.log("PASS left click outside closes the row menu");
 
+  // Separator parity: create, collapse summary, filter modes, color, send, remove, settings.
+  const sepMenu = (id) =>
+    page.evaluate((id) => {
+      const row = document.querySelector(`[data-separator-id="${id}"]`);
+      const box = row.getBoundingClientRect();
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: box.left + 60,
+          clientY: box.top + 20,
+        }),
+      );
+    }, id);
+  const clickMenuItem = async (label) => {
+    const found = await page.evaluate((label) => {
+      const el = [...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent.trim().startsWith(label));
+      if (!el) return false;
+      el.click();
+      return true;
+    }, label);
+    assert.ok(found, `menu item not found: ${label}`);
+  };
+  const entryOrder = () => page.evaluate(() => [...document.querySelectorAll("[data-entry-id]")].map((el) => el.getAttribute("data-entry-id")));
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Create separator above");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await page.type('input[placeholder="For example, Gameplay"]', "Gameplay");
+  await clickButton("Create");
+  await page.waitForSelector('[data-separator-id="Gameplay_separator"]');
+  const createdOrder = await entryOrder();
+  assert.ok(
+    createdOrder.indexOf("Gameplay_separator") < createdOrder.indexOf("overhaul") &&
+      createdOrder.indexOf("Gameplay_separator") > createdOrder.indexOf("mcm"),
+    "separator should be inserted above the clicked mod",
+  );
+  await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
+  assert.equal(await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => el.getAttribute("aria-expanded")), "false");
+  assert.ok((await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => el.innerText)).includes("6 mods"));
+  await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Expand Gameplay"]');
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.type('[aria-label="Search mods"]', "hud");
+  await page.waitForFunction(() => document.body.innerText.includes("Separators:"));
+  assert.equal(await page.$('[data-mod-id="overhaul"]'), null, "filter should hide non-matching mods");
+  assert.ok(await page.$('[data-separator-id="Gameplay_separator"]'));
+  await clickButton("Hide");
+  await page.waitForFunction(() => !document.querySelector('[data-separator-id="Gameplay_separator"]'));
+  assert.ok(await page.$('[data-mod-id="hud"]'));
+  await page.click('[aria-label="Search mods"]', { count: 3 });
+  await page.keyboard.press("Backspace");
+  await page.waitForFunction(() => !document.body.innerText.includes("Separators:"));
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await sepMenu("Gameplay_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Select color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #2980b9"]');
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Gameplay_separator"]')?.style.backgroundColor));
+  assert.equal(
+    await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => getComputedStyle(el).backgroundColor),
+    "rgb(41, 128, 185)",
+  );
+  await sepMenu("Gameplay_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Rename separator");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Rename separator"));
+  await page.click('input[placeholder="For example, Gameplay"]', { count: 3 });
+  await page.type('input[placeholder="For example, Gameplay"]', "Utilities");
+  await clickButton("Rename");
+  await page.waitForSelector('[data-separator-id="Utilities_separator"]');
+  await clickButton("Select");
+  await page.click('[data-mod-id="ue4ss"] [role="checkbox"]');
+  await clickButton("Send to separator...");
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Send to separator"));
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim().startsWith("Utilities"));
+    button.click();
+  });
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  const sentOrder = await entryOrder();
+  assert.ok(sentOrder.indexOf("ue4ss") > sentOrder.indexOf("Utilities_separator"), "sent mod should join the separator group");
+  await clickButton("Done");
+  await sepMenu("Utilities_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Remove separator");
+  await page.waitForSelector('[role="alertdialog"]');
+  await clickButton("Remove");
+  await page.waitForFunction(() => !document.querySelector('[data-separator-id="Utilities_separator"]'));
+  await page.evaluate(() => {
+    const list = document.querySelector("[data-entry-id]").parentElement;
+    list.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 700 }));
+  });
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Create separator");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await page.type('input[placeholder="For example, Gameplay"]', "Kept");
+  await clickButton("Create");
+  await page.waitForSelector('[data-separator-id="Kept_separator"]');
+  const keptOrder = await entryOrder();
+  assert.equal(keptOrder[keptOrder.length - 1], "Kept_separator", "background create should append at the end");
+  await clickNav("Settings");
+  await page.waitForFunction(() => document.body.innerText.toLowerCase().includes("mod list"));
+  const collapseToggle = 'button[role="switch"][aria-label="Collapse separator groups"]';
+  await page.waitForSelector(collapseToggle);
+  assert.equal(await page.$eval(collapseToggle, (el) => el.getAttribute("aria-checked")), "true");
+  await page.click(collapseToggle);
+  await page.waitForFunction((s) => document.querySelector(s)?.getAttribute("aria-checked") === "false", {}, collapseToggle);
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("nav button")].find((b) => b.innerText.trim().startsWith("Mods"));
+    button.click();
+  });
+  await page.waitForSelector('[data-separator-id="Kept_separator"]');
+  assert.equal(
+    await page.$('[data-separator-id="Kept_separator"] button[aria-label^="Collapse"]'),
+    null,
+    "turning collapsible separators off should hide the chevron",
+  );
+  assert.ok((await page.$$('[aria-label^="Separator:"]')).length >= 1, "scrollbar rail should show a separator mark");
+  console.log("PASS separator create, collapse, filter, color, rename, send, remove and settings flows");
+
   await open("lang=en");
   await clickNav("Settings");
   const language = '[aria-haspopup="listbox"]';

@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useId,
+  useState,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
@@ -458,6 +459,146 @@ export function Modal({
         {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
       </div>
     </Overlay>
+  );
+}
+
+const COLOR_PRESETS = [
+  "#c0392b",
+  "#d35400",
+  "#e67e22",
+  "#f1c40f",
+  "#27ae60",
+  "#16a085",
+  "#2980b9",
+  "#2c3e50",
+  "#7f8c8d",
+  "#8e44ad",
+  "#c2185b",
+  "#5d4037",
+];
+
+export function normalizeHexColor(value: string): string | null {
+  const raw = value.trim();
+  if (!raw) return null;
+  const withHash = raw.startsWith("#") ? raw : `#${raw}`;
+  if (!/^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(withHash)) return null;
+  return withHash.toLowerCase();
+}
+
+export function readableTextOn(color: string | null | undefined): string {
+  const hex = color ? normalizeHexColor(color) : null;
+  if (!hex) return "var(--color-text)";
+  const red = parseInt(hex.slice(1, 3), 16);
+  const green = parseInt(hex.slice(3, 5), 16);
+  const blue = parseInt(hex.slice(5, 7), 16);
+  const alpha = hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1;
+  const panel = [0x19, 0x1a, 0x16];
+  const blend = (channel: number, base: number) => channel * alpha + base * (1 - alpha);
+  const luminance =
+    0.2126 * blend(red, panel[0]) + 0.7152 * blend(green, panel[1]) + 0.0722 * blend(blue, panel[2]);
+  return luminance > 142 ? "#14140f" : "#f5f1e4";
+}
+
+export function ColorModal({
+  title,
+  initialColor,
+  onCancel,
+  onReset,
+  onApply,
+}: {
+  title: string;
+  initialColor: string | null;
+  onCancel: () => void;
+  onReset: () => void;
+  onApply: (color: string) => void;
+}) {
+  const [text, setText] = useState(initialColor ?? "");
+  const normalized = normalizeHexColor(text);
+  const initial = initialColor ? normalizeHexColor(initialColor) : null;
+  const selected = normalized ?? initial;
+  const pickerValue = (normalized ?? initial ?? "#e0a526").slice(0, 7);
+  const invalid = text.trim().length > 0 && normalized === null;
+  return (
+    <Modal
+      title={title}
+      onClose={onCancel}
+      width="max-w-md"
+      footer={
+        <>
+          <Button variant="ghost" className="mr-auto" onClick={onReset}>
+            {t("common.action.reset")}
+          </Button>
+          <Button variant="ghost" onClick={onCancel}>
+            {t("common.action.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!normalized}
+            onClick={() => {
+              if (normalized) onApply(normalized);
+            }}
+          >
+            {t("common.action.ok")}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-muted">{t("color.presets")}</div>
+          <div role="group" aria-label={t("color.presets")} className="flex flex-wrap gap-2">
+            {COLOR_PRESETS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={t("color.swatch", { color })}
+                title={color}
+                aria-pressed={selected?.toLowerCase() === color}
+                onClick={() => setText(color)}
+                className={`h-7 w-7 rounded-md border transition-transform hover:scale-105 ${
+                  selected?.toLowerCase() === color ? "border-text ring-2 ring-accent" : "border-line-strong"
+                }`}
+                style={{ backgroundColor: color }}
+              />
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-start gap-3">
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-muted">{t("color.custom")}</span>
+            <input
+              type="color"
+              aria-label={t("color.custom")}
+              value={pickerValue}
+              onChange={(e) => setText(e.target.value)}
+              className="h-9 w-14 cursor-pointer rounded-md border border-line-strong bg-bg p-1"
+            />
+          </label>
+          <div className="min-w-0 flex-1">
+            <Field label={t("color.hex")} hint={invalid ? t("color.invalid") : undefined}>
+              <Input
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={t("color.hexPlaceholder")}
+                aria-label={t("color.hex")}
+                aria-invalid={invalid}
+                className="font-mono"
+              />
+            </Field>
+          </div>
+        </div>
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-muted">{t("color.preview")}</div>
+          <div
+            className="flex h-10 items-center gap-2 rounded-md border border-line-strong px-3 text-sm"
+            style={{ backgroundColor: selected ?? "var(--color-raised)", color: readableTextOn(selected) }}
+          >
+            <span className="font-medium">{t("color.preview")}</span>
+            <span className="ml-auto font-mono text-xs">{selected ?? "-"}</span>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

@@ -29,8 +29,18 @@ export interface Settings {
   libraryDir: string | null;
   language: string;
   protectEngineIni: boolean;
+  collapsibleSeparators: boolean;
+  separatorSummary: boolean;
+  separatorHighlightGroup: boolean;
+  separatorScrollbarColors: boolean;
+  modScrollbarMarks: boolean;
+  lastSeparatorColor: string | null;
   mangohud: MangoHudSettings;
 }
+
+export type ListEntry =
+  | { kind: "mod"; id: string }
+  | { kind: "separator"; id: string; name: string; color: string | null; collapsed: boolean };
 
 export interface MangoHudSettings {
   enabled: boolean;
@@ -266,6 +276,7 @@ export interface AppState {
   game: GameInfo | null;
   detected: DetectedInstall[];
   mods: ModView[];
+  entries: ListEntry[];
   profiles: { id: string; name: string }[];
   activeProfile: string;
   unmanaged: string[];

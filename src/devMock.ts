@@ -2,24 +2,19 @@
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
 // URL parameters: ?lang=en|ru  ?lutris  ?setup=steam|fail|fail-setup
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AppState, Binding, ConflictReport, ModDetails, ModView, RunView, SaveView, Tool, TweakState } from "./types";
-
-// Contract shapes produced by the Task 3 backend; Task 4 moves them into types.ts.
-type MockListEntry =
-  | { kind: "mod"; id: string }
-  | { kind: "separator"; id: string; name: string; color: string | null; collapsed: boolean };
-type MockSettings = AppState["settings"] & {
-  collapsibleSeparators: boolean;
-  separatorSummary: boolean;
-  separatorHighlightGroup: boolean;
-  separatorScrollbarColors: boolean;
-  modScrollbarMarks: boolean;
-  lastSeparatorColor: string | null;
-};
-type MockState = Omit<AppState, "settings"> & {
-  settings: MockSettings;
-  entries: MockListEntry[];
-};
+import type {
+  AppState,
+  Binding,
+  ConflictReport,
+  ListEntry,
+  ModDetails,
+  ModView,
+  RunView,
+  SaveView,
+  Settings,
+  Tool,
+  TweakState,
+} from "./types";
 
 const params = new URLSearchParams(location.search);
 const setupFixture = params.get("setup");
@@ -32,7 +27,7 @@ const mockLanguage = setupFixture !== null ? "auto" : (requestedLanguage ?? "en"
 let protectEngineIni = true;
 // Settings saved through the dev preview are session-local and override the
 // values derived from URL parameters.
-let settingsOverride: Partial<AppState["settings"]> = {};
+let settingsOverride: Partial<Settings> = {};
 let mockRun: RunView = { kind: "none" };
 const NEXUS = "stalker2heartofchornobyl";
 
@@ -238,12 +233,72 @@ let mods: ModView[] = [
   },
 ];
 
-let entries: MockListEntry[] = mods.map((m) => ({ kind: "mod", id: m.id }));
+let entries: ListEntry[] = mods.map((m) => ({ kind: "mod", id: m.id }));
 let lastSeparatorColor: string | null = null;
+
+const SEPARATOR_SUFFIX = "_separator";
+
+function normalizeMockHexColor(value: string): string | null {
+  const trimmed = value.trim();
+  if (!/^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/.test(trimmed)) return null;
+  return trimmed.toLowerCase();
+}
+
+function sanitizeFolderComponent(input: string): string {
+  let cleaned = "";
+  for (const ch of input) {
+    const code = ch.codePointAt(0) ?? 0;
+    const invalid = /[/\\<>:"|?*]/.test(ch) || code < 0x20 || code === 0x7f;
+    if (!invalid) cleaned += ch;
+  }
+  let name = cleaned.trim();
+  while (name.endsWith(".") || name.endsWith(" ")) name = name.slice(0, -1);
+  if (!name || name === "." || name === "..") return "mod";
+  return name;
+}
+
+function separatorFolderName(display: string): string {
+  return `${sanitizeFolderComponent(display)}${SEPARATOR_SUFFIX}`;
+}
+
+function separatorDisplayName(id: string): string {
+  return id.endsWith(SEPARATOR_SUFFIX) ? id.slice(0, -SEPARATOR_SUFFIX.length) : id;
+}
+
+function separatorNameError(name: string): string | null {
+  if (!name.trim()) {
+    return mockUiLanguage() === "ru"
+      ? "Имя разделителя не должно быть пустым"
+      : "Separator name must not be empty";
+  }
+  return null;
+}
+
+function separatorFolderError(display: string): string {
+  return mockUiLanguage() === "ru"
+    ? `Недопустимое имя разделителя: ${display}`
+    : `Invalid separator name: ${display}`;
+}
+
+function separatorExistsError(id: string): string {
+  return mockUiLanguage() === "ru" ? `Разделитель не найден: ${id}` : `Separator not found: ${id}`;
+}
+
+function separatorDuplicateError(folder: string): string {
+  return mockUiLanguage() === "ru"
+    ? `Папка библиотеки с именем «${folder}» уже существует`
+    : `A library folder named “${folder}” already exists`;
+}
+
+function separatorColorError(color: string): string {
+  return mockUiLanguage() === "ru"
+    ? `Недопустимый цвет разделителя: ${color}`
+    : `Invalid separator color: ${color}`;
+}
 
 function syncModsFromEntries() {
   const order = entries
-    .filter((entry): entry is Extract<MockListEntry, { kind: "mod" }> => entry.kind === "mod")
+    .filter((entry): entry is Extract<ListEntry, { kind: "mod" }> => entry.kind === "mod")
     .map((entry) => entry.id);
   const byId = new Map(mods.map((m) => [m.id, m]));
   mods = order
@@ -271,8 +326,8 @@ const state = (): AppState => {
   const activePath = setupPathOverride ?? mockGamePath;
   const platform = settingsOverride.platform ?? (params.has("lutris") ? "gog" : "steam");
   const gameProfile = waiting ? null : (settingsOverride.gameProfile ?? defaultProfile);
-  const overrideSettings = settingsOverride as Partial<MockSettings>;
-  const snapshot: MockState = {
+  const overrideSettings = settingsOverride as Partial<Settings>;
+  const snapshot: AppState = {
     recoveryWarnings: params.has("recovery")
       ? [mockUiLanguage() === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
       : [],
@@ -641,7 +696,7 @@ export function install() {
       case "get_downloads":
         return [];
       case "save_settings":
-        settingsOverride = { ...settingsOverride, ...(a.settings as Partial<AppState["settings"]>) };
+        settingsOverride = { ...settingsOverride, ...(a.settings as Partial<Settings>) };
         return state();
       case "get_keybinds":
         return keybinds;
@@ -722,7 +777,7 @@ export function install() {
         settingsOverride = {
           ...settingsOverride,
           gamePath: a.path as string,
-          platform: (a.platform as AppState["settings"]["platform"] | null) ?? "unknown",
+          platform: (a.platform as Settings["platform"] | null) ?? "unknown",
           gameProfile: null,
         };
         return state();
@@ -767,9 +822,23 @@ export function install() {
       case "set_enabled":
         mods = mods.map((m) => ((a.ids as string[]).includes(m.id) ? { ...m, enabled: a.enabled as boolean } : m));
         return state();
+      case "remove_mod": {
+        const id = a.id as string;
+        mods = mods.filter((m) => m.id !== id);
+        entries = entries.filter((entry) => !(entry.kind === "mod" && entry.id === id));
+        syncModsFromEntries();
+        return state();
+      }
+      case "remove_mods": {
+        const ids = new Set(a.ids as string[]);
+        mods = mods.filter((m) => !ids.has(m.id));
+        entries = entries.filter((entry) => !(entry.kind === "mod" && ids.has(entry.id)));
+        syncModsFromEntries();
+        return state();
+      }
       case "reorder_entries": {
         const ids = a.ids as string[];
-        const ordered: MockListEntry[] = [];
+        const ordered: ListEntry[] = [];
         for (const id of ids) {
           const found = entries.find((entry) => entry.id === id);
           if (found && !ordered.some((entry) => entry.id === id)) ordered.push(found);
@@ -782,67 +851,74 @@ export function install() {
         return state();
       }
       case "create_separator": {
-        const name = (a.name as string).trim();
-        const id = `${name}_separator`;
-        if (!name) throw new Error(mockUiLanguage() === "ru" ? "Имя разделителя не должно быть пустым" : "Separator name must not be empty");
+        const rawName = a.name as string;
+        const nameEmpty = separatorNameError(rawName);
+        if (nameEmpty) throw new Error(nameEmpty);
+        const display = rawName.trim();
+        const id = separatorFolderName(display);
+        if (id.toLowerCase().startsWith(".s2mm-")) throw new Error(separatorFolderError(display));
         if (entries.some((entry) => entry.id.toLowerCase() === id.toLowerCase())) {
-          throw new Error(
-            mockUiLanguage() === "ru"
-              ? `Папка библиотеки с именем «${id}» уже существует`
-              : `A library folder named “${id}” already exists`,
-          );
+          throw new Error(separatorDuplicateError(id));
         }
-        const separator: MockListEntry = {
+        const color = lastSeparatorColor ? normalizeMockHexColor(lastSeparatorColor) : null;
+        const separator: ListEntry = {
           kind: "separator",
           id,
-          name,
-          color: lastSeparatorColor,
+          name: separatorDisplayName(id),
+          color,
           collapsed: false,
         };
         const aboveId = (a.aboveId as string | null) ?? null;
         const at = aboveId ? entries.findIndex((entry) => entry.id === aboveId) : -1;
-        if (at >= 0) entries.splice(at, 0, separator);
-        else entries.push(separator);
+        const next = [...entries];
+        if (at >= 0) next.splice(at, 0, separator);
+        else next.push(separator);
+        entries = next;
         return state();
       }
       case "rename_separator": {
         const id = a.id as string;
-        const name = (a.name as string).trim();
         const current = entries.find((entry) => entry.kind === "separator" && entry.id === id);
-        if (!current || current.kind !== "separator" || !name) {
-          throw new Error(mockUiLanguage() === "ru" ? `Разделитель не найден: ${id}` : `Separator not found: ${id}`);
-        }
-        const newId = `${name}_separator`;
+        if (!current || current.kind !== "separator") throw new Error(separatorExistsError(id));
+        const rawName = a.name as string;
+        const nameEmpty = separatorNameError(rawName);
+        if (nameEmpty) throw new Error(nameEmpty);
+        const display = rawName.trim();
+        const newId = separatorFolderName(display);
+        if (newId.toLowerCase().startsWith(".s2mm-")) throw new Error(separatorFolderError(display));
         if (
-          newId.toLowerCase() !== id.toLowerCase() &&
-          entries.some((entry) => entry.id.toLowerCase() === newId.toLowerCase())
+          entries.some(
+            (entry) =>
+              entry.id.toLowerCase() !== id.toLowerCase() &&
+              entry.id.toLowerCase() === newId.toLowerCase(),
+          )
         ) {
-          throw new Error(
-            mockUiLanguage() === "ru"
-              ? `Папка библиотеки с именем «${newId}» уже существует`
-              : `A library folder named “${newId}” already exists`,
-          );
+          throw new Error(separatorDuplicateError(newId));
         }
+        if (newId === id) return state();
         entries = entries.map((entry) =>
-          entry.kind === "separator" && entry.id === id ? { ...entry, id: newId, name } : entry,
+          entry.kind === "separator" && entry.id === id
+            ? { ...entry, id: newId, name: separatorDisplayName(newId) }
+            : entry,
         );
         return state();
       }
-      case "remove_separator":
-        entries = entries.filter((entry) => !(entry.kind === "separator" && entry.id === a.id));
+      case "remove_separator": {
+        const id = a.id as string;
+        const exists = entries.some((entry) => entry.kind === "separator" && entry.id === id);
+        if (!exists || !id.endsWith(SEPARATOR_SUFFIX)) throw new Error(separatorExistsError(id));
+        entries = entries.filter((entry) => !(entry.kind === "separator" && entry.id === id));
         return state();
+      }
       case "set_separator_color": {
-        const color = (a.color as string | null) ?? null;
-        const exists = entries.some((entry) => entry.kind === "separator" && entry.id === a.id);
-        if (!exists) {
-          throw new Error(
-            mockUiLanguage() === "ru"
-              ? `Разделитель не найден: ${a.id}`
-              : `Separator not found: ${a.id}`,
-          );
-        }
+        const id = a.id as string;
+        const exists = entries.some((entry) => entry.kind === "separator" && entry.id === id);
+        if (!exists) throw new Error(separatorExistsError(id));
+        const raw = a.color as string | null | undefined;
+        const color = raw == null ? null : normalizeMockHexColor(raw);
+        if (raw != null && color === null) throw new Error(separatorColorError(raw));
         entries = entries.map((entry) =>
-          entry.kind === "separator" && entry.id === a.id ? { ...entry, color } : entry,
+          entry.kind === "separator" && entry.id === id ? { ...entry, color } : entry,
         );
         lastSeparatorColor = color;
         return state();
@@ -860,15 +936,9 @@ export function install() {
         const ids = new Set(a.ids as string[]);
         const separatorId = a.separatorId as string;
         const targetExists = entries.some((entry) => entry.kind === "separator" && entry.id === separatorId);
-        if (!targetExists) {
-          throw new Error(
-            mockUiLanguage() === "ru"
-              ? `Разделитель не найден: ${separatorId}`
-              : `Separator not found: ${separatorId}`,
-          );
-        }
+        if (!targetExists) throw new Error(separatorExistsError(separatorId));
         const moved = entries.filter(
-          (entry): entry is Extract<MockListEntry, { kind: "mod" }> =>
+          (entry): entry is Extract<ListEntry, { kind: "mod" }> =>
             entry.kind === "mod" && ids.has(entry.id),
         );
         if (moved.length === 0) return state();
