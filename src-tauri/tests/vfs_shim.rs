@@ -186,10 +186,13 @@ fn probe_compile_links_libraries_after_source() {
     let source = Path::new("/tmp/probe.c");
     let command = probe_compile_command("cc", helper, source, &["-shared", "-fPIC", "-ldl"]);
     let args: Vec<_> = command.get_args().collect();
-    let output = args.iter().position(|arg| *arg == "-o").unwrap();
+    let output_flag_pos = args.iter().position(|arg| *arg == "-o").unwrap();
     let source_pos = args.iter().position(|arg| *arg == source).unwrap();
     let libdl_pos = args.iter().position(|arg| *arg == "-ldl").unwrap();
-    assert!(output < source_pos, "-o must precede source: {args:?}");
+    assert!(
+        output_flag_pos < source_pos,
+        "-o must precede source: {args:?}"
+    );
     assert!(
         source_pos < libdl_pos,
         "library flags must follow source: {args:?}"
