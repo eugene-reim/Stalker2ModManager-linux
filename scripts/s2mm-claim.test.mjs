@@ -61,13 +61,24 @@ const readClaim = (store, issue) => JSON.parse(readFileSync(claimFile(store, iss
 
 function makePreflightOptions(
   store,
-  { sessionId = "sess-a", issueState = "OPEN", prs = [], branches = [], worktrees = [], now = Date.now() } = {},
+  {
+    sessionId = "sess-a",
+    issueState = "OPEN",
+    prs = [],
+    branches = [],
+    remoteBranches = [],
+    worktrees = [],
+    now = Date.now(),
+  } = {},
 ) {
   const gitCalls = [];
   const ghCalls = [];
   const runGit = (args) => {
     gitCalls.push(args);
-    if (args[0] === "for-each-ref") return branches.length ? `${branches.join("\n")}\n` : "";
+    if (args[0] === "for-each-ref") {
+      const refs = [...branches, ...remoteBranches];
+      return refs.length ? `${refs.join("\n")}\n` : "";
+    }
     if (args[0] === "worktree" && args[1] === "list") {
       return worktrees.map((worktree) => `worktree ${worktree}\nHEAD 0000000\nbranch refs/heads/main\n`).join("\n");
     }
@@ -504,6 +515,26 @@ test("preflight reports a branch matching the issue number", () => {
   }
 });
 
+test("preflight reports a remote-tracking branch matching the issue number", () => {
+  const store = makeStore();
+  try {
+    const fixture = {
+      branches: ["main"],
+      remoteBranches: ["origin/feat/153-pushed", "origin/feat/152-other", "upstream/fix/1530-not-mine"],
+    };
+    const result = runCoreCli(["preflight", "153"], makePreflightOptions(store, fixture));
+    assert.equal(result.status, 1);
+    assert.match(result.output, /remote branch origin\/feat\/153-pushed/);
+    const json = runCoreCli(["preflight", "153", "--json"], makePreflightOptions(store, fixture));
+    assert.equal(json.status, 1);
+    const report = JSON.parse(json.stdout);
+    assert.equal(report.conflicts.length, 1);
+    assert.equal(report.conflicts[0].type, "branch");
+    assert.equal(report.conflicts[0].branch, "origin/feat/153-pushed");
+  } finally {
+    store.cleanup();
+  }
+});
 test("preflight reports a worktree matching the issue number", () => {
   const store = makeStore();
   try {
@@ -583,7 +614,7 @@ test("preflight is read-only for git, GitHub fixtures and stored claims", () => 
     assert.equal(readFileSync(file, "utf8"), beforeContent);
     assert.deepEqual(readdirSync(join(store.claimDir, "claims")), beforeEntries);
     assert.deepEqual(options.gitCalls, [
-      ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+      ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"],
       ["worktree", "list", "--porcelain"],
     ]);
     assert.deepEqual(options.ghCalls, [

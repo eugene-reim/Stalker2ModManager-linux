@@ -22,17 +22,20 @@ directory but not their worktree files.
   `OPENCODE_SESSION_ID`, creates the claim atomically, refuses another
   session's claim with owner details, and allows idempotent same-session
   updates. `release <issue>` is owner-only; `transfer` is owner-only and
-  records the transfer; `preflight` reads issue state, open PRs, local
-  branches, worktrees and the active claim without mutating anything.
+  records the transfer; `preflight` reads issue state, open PRs, local and
+  remote-tracking branches, worktrees and the active claim without mutating
+  anything.
 - Each session writes and reads only its own
   `sessions/<sessionId>.md` with issue, branch/HEAD, phase, pending workers,
   worktree paths, scratch artifacts and next action. It never overwrites
   another session's file. Session IDs, paths, hostnames and other machine
   details are never published to GitHub. `docs/STATE.md` is legacy and is no
   longer a shared mutable snapshot.
-- Activation timing: `s2mm-task` Issue lifecycle step 0 runs preflight and
-  claim before Status In Progress, branch or worktree creation, or code
-  changes. `/start` stays read-only and only shows `status` and conflict
+- Activation timing: `s2mm-task` Issue lifecycle runs duplicate search and
+  dependency review first; once the issue is eligible and unblocked, step 3
+  runs preflight, claim and the public claim comment before Status In
+  Progress, branch or worktree creation, or code changes. `/start` stays
+  read-only and only shows `status` and conflict
   warnings; it never claims or releases. `/handoff` writes the session state,
   updates the issue, posts a release comment and then runs
   `node scripts/s2mm-claim.mjs release <issue>` with its own session ID,
@@ -48,7 +51,8 @@ directory but not their worktree files.
   `feat/<issue>-slug`, `fix/<issue>-slug`, `chore/<issue>-slug`,
   `docs/<issue>-slug` or `release/<issue>-slug`; worktree directories contain
   `<issue>-slug`. Existing branches are not renamed. Other clones and machines
-  remain covered by preflight reading remote branches and open PRs.
+  remain covered by preflight reading remote-tracking branches, open PRs and
+  issue comments.
 - The orchestrator claims before dispatch and owns claims; implementers never
   create, change or release claims. Because the session state path is outside
   the repository, the orchestrator edit allowlist explicitly permits
@@ -73,7 +77,8 @@ directory but not their worktree files.
 - A second session stops at preflight or claim with the owner session, branch,
   worktree and age before touching the board, branches, worktrees or code.
 - Local claims are visible only within one clone; other clones and machines
-  rely on open PRs, remote branch names and issue comments for coordination.
+  rely on open PRs, remote-tracking branch names and issue comments for
+  coordination.
 - Concurrent sessions never overwrite each other's recovery state, and handoff
   with a fresh parent session recovers from the previous session's own file.
 - `docs/STATE.md` remains only as a legacy ignored path; active instructions

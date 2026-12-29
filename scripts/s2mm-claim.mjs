@@ -281,6 +281,19 @@ function isIssueBranch(branch, issue) {
   const pattern = new RegExp(`^(?:${BRANCH_PREFIXES.join("|")})/${issue}(?:-|$)`);
   return pattern.test(branch);
 }
+function parseBranchRef(ref) {
+  if (BRANCH_PREFIXES.some((prefix) => ref.startsWith(`${prefix}/`))) {
+    return { branch: ref, remote: false };
+  }
+  const slash = ref.indexOf("/");
+  if (slash > 0) {
+    const rest = ref.slice(slash + 1);
+    if (BRANCH_PREFIXES.some((prefix) => rest.startsWith(`${prefix}/`))) {
+      return { branch: rest, remote: true };
+    }
+  }
+  return null;
+}
 
 function worktreeMatchesIssue(worktree, issue) {
   const pattern = new RegExp(`(?:^|[/\\\\])${issue}-`);
@@ -334,18 +347,23 @@ export function preflightTask({
   }
 
   try {
-    const raw = runGit(["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd);
-    const branches = String(raw)
+    const raw = runGit(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"], cwd);
+    const refs = String(raw)
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    for (const branch of branches) {
-      if (isIssueBranch(branch, issue)) {
-        conflicts.push({ type: "branch", message: `branch ${branch} matches issue #${issue}`, branch });
+    for (const ref of refs) {
+      const parsed = parseBranchRef(ref);
+      if (parsed && isIssueBranch(parsed.branch, issue)) {
+        conflicts.push({
+          type: "branch",
+          message: `${parsed.remote ? "remote branch" : "branch"} ${ref} matches issue #${issue}`,
+          branch: ref,
+        });
       }
     }
   } catch (error) {
-    warnings.push({ type: "git-error", message: `could not list local branches: ${error.message}` });
+    warnings.push({ type: "git-error", message: `could not list local and remote-tracking branches: ${error.message}` });
   }
 
   try {
