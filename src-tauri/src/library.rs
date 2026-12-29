@@ -1,6 +1,6 @@
-//! MO2-style mod library folders, root `meta.ini` metadata and folder scans.
+//! S2MM mod library folders, root `meta.ini` metadata and folder scans.
 
-use crate::mo2;
+use crate::storage_format;
 use crate::model::{ModEntry, NexusRef};
 use crate::tr;
 use crate::util;
@@ -31,10 +31,10 @@ pub fn mod_content_dir(mods_root: &Path, id: &str) -> PathBuf {
     mods_root.join(id)
 }
 
-/// Turns a display name into a safe new MO2 folder name. Reserved `.s2mm-`
+/// Turns a display name into a safe new mod folder name. Reserved `.s2mm-`
 /// prefixes and the `_separator` suffix are handled by the caller helpers.
 pub fn safe_mod_folder_name(display: &str) -> String {
-    let name = mo2::sanitize_mod_folder_name(display);
+    let name = storage_format::sanitize_mod_folder_name(display);
     if name.to_ascii_lowercase().starts_with(".s2mm-") {
         format!("_{}", name.trim_start_matches('.'))
     } else {
@@ -115,7 +115,7 @@ struct ParsedMeta {
 }
 
 fn parse_meta_text(text: &str) -> ParsedMeta {
-    let get = |key: &str| mo2::ini_get(text, "General", key);
+    let get = |key: &str| storage_format::ini_get(text, "General", key);
     let raw_mod_id = get("modid");
     let raw_version = get("version");
     let raw_author = get("author");
@@ -139,7 +139,7 @@ fn parse_meta_text(text: &str) -> ParsedMeta {
             author: non_empty(raw_author),
             notes: raw_notes,
             installation_file: non_empty(raw_installation),
-            color: raw_color.as_deref().and_then(mo2::parse_mo2_color),
+            color: raw_color.as_deref().and_then(storage_format::parse_meta_color),
         },
     }
 }
@@ -213,14 +213,14 @@ fn apply_mod_meta(text: &str, entry: &ModEntry) -> String {
         .map(|nexus| nexus.mod_id)
         .filter(|id| *id > 0)
         .map(|id| id.to_string());
-    text = mo2::ini_set(&text, "General", "modid", mod_id.as_deref());
+    text = storage_format::ini_set(&text, "General", "modid", mod_id.as_deref());
     let version = entry.version.as_deref().filter(|v| !v.is_empty());
-    text = mo2::ini_set(&text, "General", "version", version);
+    text = storage_format::ini_set(&text, "General", "version", version);
     let author = entry.author.as_deref().filter(|v| !v.is_empty());
-    text = mo2::ini_set(&text, "General", "author", author);
+    text = storage_format::ini_set(&text, "General", "author", author);
     let archive = entry.archive_name.as_deref().filter(|v| !v.is_empty());
-    text = mo2::ini_set(&text, "General", "installationFile", archive);
-    text = mo2::ini_set(&text, "General", "notes", Some(entry.notes.as_str()));
+    text = storage_format::ini_set(&text, "General", "installationFile", archive);
+    text = storage_format::ini_set(&text, "General", "notes", Some(entry.notes.as_str()));
     text
 }
 
@@ -312,10 +312,10 @@ pub fn write_separator_color(
     let old = std::fs::read_to_string(path).ok();
     text = match color {
         Some(argb) => {
-            let raw = mo2::encode_mo2_color(argb);
-            mo2::ini_set_variant_raw(&text, "General", "color", &raw)
+            let raw = storage_format::encode_meta_color(argb);
+            storage_format::ini_set_variant_raw(&text, "General", "color", &raw)
         }
-        None => mo2::ini_set(&text, "General", "color", None),
+        None => storage_format::ini_set(&text, "General", "color", None),
     };
     if old.as_deref() != Some(text.as_str()) {
         util::write_bytes(path, text.as_bytes())?;
@@ -381,7 +381,7 @@ fn scan_impl(
             ));
             continue;
         }
-        if !mo2::is_modlist_name_valid(&name) {
+        if !storage_format::is_modlist_name_valid(&name) {
             result.warnings.push(tr!(
                 "Skipped library entry “{}” that cannot be stored in modlist.txt.",
                 "Пропущена запись библиотеки «{}», которую нельзя записать в modlist.txt.",
@@ -390,7 +390,7 @@ fn scan_impl(
             continue;
         }
         let meta_path = path.join("meta.ini");
-        if mo2::is_separator_folder(&name) {
+        if storage_format::is_separator_folder(&name) {
             if write {
                 match validate_separator_meta(&meta_path, backup_dir) {
                     Ok(Some(warning)) => result.warnings.push(warning),
@@ -510,20 +510,20 @@ pub fn all_folder_names(scan: &LibraryScan) -> BTreeSet<String> {
     names
 }
 
-/// Reads the MO2 `[General] color` value of a separator folder.
+/// Reads the `[General] color` value of a separator folder.
 pub fn separator_color(mods_root: &Path, id: &str) -> Option<u32> {
     read_meta(&mods_root.join(id).join("meta.ini")).color
 }
 
 /// Creates a separator pseudo-mod folder with `meta.ini`, optionally writing
-/// the MO2 raw QVariant color.
+/// the raw QVariant color.
 pub fn create_separator_folder(
     mods_root: &Path,
     folder: &str,
     color: Option<u32>,
     backup_dir: Option<&Path>,
 ) -> Result<Option<String>> {
-    if !mo2::is_separator_folder(folder) || !mo2::is_modlist_name_valid(folder) {
+    if !storage_format::is_separator_folder(folder) || !storage_format::is_modlist_name_valid(folder) {
         bail!(tr!(
             "Invalid separator folder name",
             "Недопустимое имя папки разделителя"
@@ -542,10 +542,10 @@ pub fn rename_separator_folder(mods_root: &Path, old: &str, new: &str) -> Result
     if old == new {
         return Ok(());
     }
-    if !mo2::is_modlist_name_valid(old)
-        || !mo2::is_modlist_name_valid(new)
-        || !mo2::is_separator_folder(old)
-        || !mo2::is_separator_folder(new)
+    if !storage_format::is_modlist_name_valid(old)
+        || !storage_format::is_modlist_name_valid(new)
+        || !storage_format::is_separator_folder(old)
+        || !storage_format::is_separator_folder(new)
     {
         bail!(tr!(
             "Invalid separator folder name",
@@ -588,7 +588,7 @@ pub fn rename_separator_folder(mods_root: &Path, old: &str, new: &str) -> Result
 }
 
 pub fn remove_separator_folder(mods_root: &Path, id: &str) -> Result<()> {
-    if !mo2::is_modlist_name_valid(id) || !mo2::is_separator_folder(id) {
+    if !storage_format::is_modlist_name_valid(id) || !storage_format::is_separator_folder(id) {
         bail!(tr!(
             "Invalid separator folder name",
             "Недопустимое имя папки разделителя"
@@ -616,7 +616,7 @@ pub fn rename_mod_folder(mods_root: &Path, old: &str, new: &str) -> Result<()> {
     if old == new {
         return Ok(());
     }
-    if !mo2::is_modlist_name_valid(old) || !mo2::is_modlist_name_valid(new) {
+    if !storage_format::is_modlist_name_valid(old) || !storage_format::is_modlist_name_valid(new) {
         bail!(tr!(
             "Invalid mod folder name",
             "Недопустимое имя папки мода"
@@ -725,7 +725,7 @@ mod tests {
         assert!(meta.contains("modid=123"), "{meta}");
         assert!(
             !dir.join("files").exists(),
-            "MO2 content root must not gain a files/ wrapper"
+            "mod content root must not gain a files/ wrapper"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -891,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn separator_color_uses_raw_mo2_variant_and_reset_removes_key() {
+    fn separator_color_uses_raw_variant_and_reset_removes_key() {
         let root = temp("color");
         let dir = root.join("Group_separator");
         std::fs::create_dir_all(&dir).unwrap();
@@ -903,7 +903,7 @@ mod tests {
         let color_line = text.lines().find(|l| l.starts_with("color=")).unwrap();
         assert!(
             color_line.starts_with("color=@Variant("),
-            "MO2 raw variant must not be double-encoded: {color_line}"
+            "raw variant must not be double-encoded: {color_line}"
         );
         assert!(!color_line.starts_with("color=@@"), "{color_line}");
         assert_eq!(read_meta(&path).color, Some(0xFF112233));
