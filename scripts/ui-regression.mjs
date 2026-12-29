@@ -529,6 +529,18 @@ try {
     }, label);
     assert.ok(found, `menu item not found: ${label}`);
   };
+  const clickSubmenu = async (label) => {
+    const found = await page.evaluate((label) => {
+      const el = [...document.querySelectorAll('[role="menuitem"]')].find(
+        (node) => node.textContent.trim().startsWith(label) && node.getAttribute("aria-haspopup") === "menu",
+      );
+      if (!el) return false;
+      el.click();
+      return true;
+    }, label);
+    assert.ok(found, `submenu item not found: ${label}`);
+    await page.waitForSelector('[role="menu"][data-parent-item]');
+  };
   const entryOrder = () => page.evaluate(() => [...document.querySelectorAll("[data-entry-id]")].map((el) => el.getAttribute("data-entry-id")));
   const parseRgb = (value) => {
     const match = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -562,6 +574,22 @@ try {
       createdOrder.indexOf("Gameplay_separator") > createdOrder.indexOf("mcm"),
     "separator should be inserted above the clicked mod",
   );
+  const priorityInfo = await page.evaluate(() => {
+    const sep = document.querySelector('[data-separator-id="Gameplay_separator"] span.w-7');
+    const mod = document.querySelector('[data-mod-id="overhaul"] span.w-7');
+    return {
+      sepText: sep?.textContent.trim() ?? null,
+      modText: mod?.textContent.trim() ?? null,
+      sepLeft: sep?.getBoundingClientRect().left ?? null,
+      modLeft: mod?.getBoundingClientRect().left ?? null,
+    };
+  });
+  assert.equal(priorityInfo.sepText, "03", "separator shows its sequential entry priority");
+  assert.equal(priorityInfo.modText, "04", "following mod advances past the separator priority");
+  assert.ok(
+    priorityInfo.sepLeft !== null && Math.abs(priorityInfo.sepLeft - priorityInfo.modLeft) <= 1,
+    `mod and separator priority columns must align: ${JSON.stringify(priorityInfo)}`,
+  );
   await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
   await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
   assert.equal(
@@ -582,16 +610,20 @@ try {
   assert.ok(await page.$('[data-separator-id="Gameplay_separator"]'));
   await sepMenu("Gameplay_separator");
   await page.waitForSelector('[role="menu"]');
-  const collapseItems = await page.$$eval('[role="menuitem"]', (nodes) =>
+  await clickSubmenu("Collapse");
+  const collapseItems = await page.$$eval('[role="menu"][data-parent-item] [role="menuitem"]', (nodes) =>
     nodes
       .filter((node) => /collapse|expand/i.test(node.textContent))
       .map((node) => ({ label: node.textContent.trim(), disabled: node.getAttribute("aria-disabled") })),
   );
-  assert.ok(collapseItems.length >= 2, "separator menu should offer collapse actions");
+  assert.ok(collapseItems.length >= 4, `separator submenu should offer collapse actions: ${JSON.stringify(collapseItems)}`);
   assert.ok(
     collapseItems.every((item) => item.disabled === "true"),
     `collapse actions must be disabled while filtering: ${JSON.stringify(collapseItems)}`,
   );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  assert.ok(await page.$('[role="menu"]'), "Escape first closes the submenu and keeps the parent menu");
   await page.keyboard.press("Escape");
   await menuClosed();
   await clickButton("Hide");
@@ -603,7 +635,7 @@ try {
   await page.waitForSelector('[data-mod-id="overhaul"]');
   await sepMenu("Gameplay_separator");
   await page.waitForSelector('[role="menu"]');
-  await clickMenuItem("Select color");
+  await clickMenuItem("Color");
   await page.waitForSelector('[role="dialog"]');
   await page.click('[role="dialog"] button[aria-label="Use color #f1c40f"]');
   await clickButton("OK");
@@ -612,13 +644,19 @@ try {
   const brightColors = await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => {
     const rowStyle = getComputedStyle(el);
     const button = el.querySelector("button[aria-expanded]");
+    const priority = el.querySelector("span.w-7");
+    const count = el.querySelector("span.shrink-0.font-mono");
     return {
       background: rowStyle.backgroundColor,
       text: rowStyle.color,
       button: button ? getComputedStyle(button).color : "",
+      priorityColor: priority ? getComputedStyle(priority).color : "",
+      priorityOpacity: priority ? getComputedStyle(priority).opacity : "",
+      countColor: count ? getComputedStyle(count).color : "",
+      countOpacity: count ? getComputedStyle(count).opacity : "",
     };
   });
-  assert.equal(brightColors.background, "rgb(241, 196, 15)");
+  assert.equal(brightColors.background, "rgb(116, 97, 19)", "separator surface uses the 42% soft tint");
   assert.ok(
     contrastRatio(brightColors.text, brightColors.background) >= 4.5,
     `row text needs readable contrast on bright preset: ${JSON.stringify(brightColors)}`,
@@ -626,6 +664,16 @@ try {
   assert.ok(
     contrastRatio(brightColors.button, brightColors.background) >= 4.5,
     `separator icon must inherit readable contrast: ${JSON.stringify(brightColors)}`,
+  );
+  assert.equal(brightColors.priorityOpacity, "1", "separator priority text must not lower contrast with opacity");
+  assert.ok(
+    contrastRatio(brightColors.priorityColor, brightColors.background) >= 4.5,
+    `separator priority needs readable contrast: ${JSON.stringify(brightColors)}`,
+  );
+  assert.equal(brightColors.countOpacity, "1", "separator count text must not lower contrast with opacity");
+  assert.ok(
+    contrastRatio(brightColors.countColor, brightColors.background) >= 4.5,
+    `separator count needs readable contrast: ${JSON.stringify(brightColors)}`,
   );
   await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
   await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
@@ -699,7 +747,7 @@ try {
   await clickButton("Done");
   await sepMenu("Utilities_separator");
   await page.waitForSelector('[role="menu"]');
-  await clickMenuItem("Remove separator");
+  await clickMenuItem("Delete separator");
   await page.waitForSelector('[role="alertdialog"]');
   await clickButton("Remove");
   await page.waitForFunction(() => !document.querySelector('[data-separator-id="Utilities_separator"]'));
@@ -732,9 +780,551 @@ try {
     null,
     "turning collapsible separators off should hide the chevron",
   );
-  assert.ok((await page.$$('[aria-label^="Separator:"]')).length >= 1, "scrollbar rail should show a separator mark");
+  assert.equal(
+    await page.$('[aria-label="Separator: Kept"]'),
+    null,
+    "uncolored separators must not show a gray scrollbar marker",
+  );
   console.log("PASS separator create, collapse, filter, color, rename, send, remove and settings flows");
 
+  // Approved separator menu structure, submenus, priority/info/send modals and scrollbar overlay.
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  assert.equal(await page.$(".mod-list-scrollbar"), null, "scrollbar overlay is hidden when the list fits");
+  const createBackgroundSeparator = async (name) => {
+    await page.evaluate(() => {
+      const list = document.querySelector("[data-entry-id]").parentElement;
+      list.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 700 }));
+    });
+    await page.waitForSelector('[role="menu"]');
+    await clickMenuItem("Create separator");
+    await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+    await page.type('input[placeholder="For example, Gameplay"]', name);
+    await clickButton("Create");
+    await page.waitForSelector(`[data-separator-id="${name}_separator"]`);
+  };
+  await createBackgroundSeparator("Alpha");
+  await createBackgroundSeparator("Beta");
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  const rootLabels = await page.$$eval('[role="menu"]:not([data-parent-item]) > [role="menuitem"]', (nodes) =>
+    nodes.map((node) => ({
+      label: node.textContent.trim(),
+      hasIcon: Boolean(node.querySelector("svg")),
+      popup: node.getAttribute("aria-haspopup"),
+    })),
+  );
+  assert.deepEqual(
+    rootLabels.map((item) => item.label),
+    ["Rename separator", "Create separator", "Color", "Move", "Collapse", "Information", "Delete separator"],
+    `separator menu must match the approved structure: ${JSON.stringify(rootLabels)}`,
+  );
+  assert.ok(rootLabels.every((item) => item.hasIcon), "separator menu items carry icons");
+  assert.ok(rootLabels.every((item) => !item.label.endsWith("...")), "separator menu labels drop ellipses");
+  for (const label of ["Create separator", "Move", "Collapse"]) {
+    assert.equal(rootLabels.find((item) => item.label === label)?.popup, "menu", `${label} must open a submenu`);
+  }
+  await clickSubmenu("Create separator");
+  const submenuAria = await page.evaluate(() => {
+    const root = document.querySelector('[role="menu"]:not([data-parent-item])');
+    const trigger = [...(root?.querySelectorAll('[role="menuitem"]') ?? [])].find((node) =>
+      node.textContent.trim().startsWith("Create separator"),
+    );
+    const submenu = document.querySelector('[role="menu"][data-parent-item]');
+    return {
+      expanded: trigger?.getAttribute("aria-expanded") ?? null,
+      controls: trigger?.getAttribute("aria-controls") ?? null,
+      submenuId: submenu?.id ?? null,
+      submenuLabel: submenu?.getAttribute("aria-label") ?? null,
+    };
+  });
+  assert.equal(submenuAria.expanded, "true");
+  assert.equal(submenuAria.controls, submenuAria.submenuId);
+  assert.equal(submenuAria.submenuLabel, "Create separator");
+  const createLabels = await page.$$eval('[role="menu"][data-parent-item] [role="menuitem"]', (nodes) =>
+    nodes.map((node) => node.textContent.trim()),
+  );
+  assert.deepEqual(createLabels, ["Above", "Below"]);
+  await clickMenuItem("Below");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await clickButton("Cancel");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+
+  // Dropdown uses the ARIA active-descendant pattern: rows stay non-focusable,
+  // the menu surface owns focus and the active row shows the visible inset
+  // focus ring. "Focus-open" is therefore the keyboard-active item:
+  // ArrowRight/Enter/Space opens the submenu; hover also opens it. ArrowLeft,
+  // Escape, outside click and selection close it with focus returning to the
+  // parent menu or trigger.
+  const rootItemPoint = (label) =>
+    page.evaluate((label) => {
+      const root = document.querySelector('[role="menu"]:not([data-parent-item])');
+      const item = [...(root?.querySelectorAll('[role="menuitem"]') ?? [])].find(
+        (node) => node.textContent.trim() === label,
+      );
+      if (!item) return null;
+      const box = item.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    }, label);
+  const rootMenuFocused = () =>
+    page.evaluate(
+      () =>
+        document.activeElement !== null &&
+        document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+    );
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  const activeBeforeOpen = await activeMenuItem();
+  assert.equal(activeBeforeOpen.label, "Create separator");
+  assert.notEqual(activeBeforeOpen.boxShadow, "none", "keyboard-active item shows a visible focus state");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  const submenuActive = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"][data-parent-item]');
+    const id = menu?.getAttribute("aria-activedescendant");
+    const row = id ? document.getElementById(id) : null;
+    return { label: row?.textContent.trim() ?? null, boxShadow: row ? getComputedStyle(row).boxShadow : null };
+  });
+  assert.equal(submenuActive.label, "Above");
+  assert.notEqual(submenuActive.boxShadow, "none", "keyboard-opened submenu shows its active item focus ring");
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  const parentActive = await activeMenuItem();
+  assert.equal(parentActive.label, "Create separator");
+  await page.keyboard.press(" ");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[role="menu"][data-parent-item]') &&
+      document.activeElement === document.querySelector('[role="menu"]:not([data-parent-item])'),
+  );
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Hover opens the requested submenu; moving to a sibling closes it.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  const movePoint = await rootItemPoint("Move");
+  assert.ok(movePoint, "Move trigger should be present");
+  await page.mouse.move(movePoint.x, movePoint.y);
+  await page.waitForSelector('[role="menu"][data-parent-item]');
+  assert.equal(
+    await page.$eval('[role="menu"][data-parent-item]', (el) => el.getAttribute("aria-label")),
+    "Move",
+    "hover opens the requested submenu",
+  );
+  const colorPoint = await rootItemPoint("Color");
+  await page.mouse.move(colorPoint.x, colorPoint.y);
+  await page.mouse.move(colorPoint.x + 2, colorPoint.y);
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Root arrow navigation closes a hover-opened submenu so active state and submenu stay in sync.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  const movePoint2 = await rootItemPoint("Move");
+  await page.mouse.move(movePoint2.x, movePoint2.y);
+  await page.waitForSelector('[role="menu"][data-parent-item]');
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  const syncedActive = await activeMenuItem();
+  assert.equal(syncedActive.label, "Collapse", "root ArrowDown advances past hovered Move and closes its submenu");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => document.querySelector('[role="menu"][data-parent-item]')?.getAttribute("aria-label") === "Collapse",
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  assert.equal((await activeMenuItem()).label, "Collapse");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Pointer entering a non-submenu root item closes a focused keyboard-opened submenu and returns focus to the root menu.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  const colorPoint2 = await rootItemPoint("Color");
+  await page.mouse.move(colorPoint2.x, colorPoint2.y);
+  await page.mouse.move(colorPoint2.x + 2, colorPoint2.y);
+  await page.waitForFunction(() => !document.querySelector('[role="menu"][data-parent-item]'));
+  assert.equal(await rootMenuFocused(), true, "closing a focused submenu with the pointer returns focus to the root menu");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await activeMenuItem()).label, "Move", "root arrow keys keep working after pointer returns focus");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  // Pointer entering another submenu parent replaces the focused submenu without dropping focus to the page.
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.hasAttribute("data-parent-item"));
+  const movePoint3 = await rootItemPoint("Move");
+  await page.mouse.move(movePoint3.x, movePoint3.y);
+  await page.waitForFunction(
+    () => document.querySelector('[role="menu"][data-parent-item]')?.getAttribute("aria-label") === "Move",
+  );
+  assert.equal(await rootMenuFocused(), true, "replacing a focused submenu with the pointer keeps focus on the root menu");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("role") === "menu" && document.activeElement?.getAttribute("aria-label") === "Move",
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickSubmenu("Move");
+  const moveLabels = await page.$$eval('[role="menu"][data-parent-item] [role="menuitem"]', (nodes) =>
+    nodes.map((node) => node.textContent.trim()),
+  );
+  assert.deepEqual(moveLabels, [
+    "Move up",
+    "Move to top",
+    "Move down",
+    "Move to bottom",
+    "Move to priority",
+    "Send to separator",
+  ]);
+  await clickMenuItem("Move to priority");
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Move to priority"));
+  const priorityInput = 'input[inputmode="numeric"]';
+  await page.waitForSelector(priorityInput);
+  await page.click(priorityInput, { count: 3 });
+  await page.type(priorityInput, "06");
+  await clickButton("Move");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  const movedOrder = await entryOrder();
+  assert.equal(movedOrder[5], "Alpha_separator", `priority modal reorders entries: ${JSON.stringify(movedOrder)}`);
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #2980b9"]');
+  const previewBackground = await page.$eval('[role="dialog"] .h-10', (el) => getComputedStyle(el).backgroundColor);
+  assert.equal(previewBackground, "rgb(32, 69, 90)", "color preview uses the 42% soft tint");
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Alpha_separator"]')?.style.backgroundColor));
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Information");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="dialog"]')?.textContent.includes("Separator information"),
+  );
+  const infoText = await page.$eval('[role="dialog"]', (el) => el.innerText);
+  assert.ok(infoText.includes("Alpha"), `info modal shows the name: ${infoText}`);
+  assert.ok(infoText.includes("mods/Alpha_separator"), `info modal shows the folder: ${infoText}`);
+  assert.ok(infoText.includes("#2980b9"), `info modal shows the stored hex: ${infoText}`);
+  assert.ok(infoText.includes("3 (2 enabled)"), `info modal shows mod and enabled counts: ${infoText}`);
+  await clickButton("Close");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+
+  // No child highlight: hovered or selected separators outline only their own row.
+  await page.mouse.move(10, 10);
+  const childIds = ["weight", "lua", "nightvision"];
+  const childBackgrounds = () =>
+    page.evaluate(
+      (ids) => ids.map((id) => getComputedStyle(document.querySelector(`[data-mod-id="${id}"]`)).backgroundColor),
+      childIds,
+    );
+  const normalChildBackgrounds = await childBackgrounds();
+  const alphaPoint = await page.$eval('[data-separator-id="Alpha_separator"]', (el) => {
+    const box = el.getBoundingClientRect();
+    return { x: box.left + 160, y: box.top + box.height / 2 };
+  });
+  await page.mouse.move(alphaPoint.x, alphaPoint.y);
+  await delay(100);
+  assert.deepEqual(await childBackgrounds(), normalChildBackgrounds, "hovering a separator must not tint child mod rows");
+  const hoveredSeparatorStyle = await page.$eval('[data-separator-id="Alpha_separator"]', (el) => {
+    const style = getComputedStyle(el);
+    return { shadow: style.boxShadow, border: style.borderLeftColor };
+  });
+  assert.notEqual(hoveredSeparatorStyle.shadow, "none", "hovered separator outlines only its own row");
+  await page.mouse.click(alphaPoint.x, alphaPoint.y);
+  await delay(100);
+  assert.deepEqual(await childBackgrounds(), normalChildBackgrounds, "selecting a separator must not tint child mod rows");
+  const selectedSeparatorStyle = await page.evaluate(() => {
+    const separator = document.querySelector('[data-separator-id="Alpha_separator"]');
+    const child = document.querySelector('[data-mod-id="weight"]');
+    const sepStyle = getComputedStyle(separator);
+    const childStyle = getComputedStyle(child);
+    return {
+      shadow: sepStyle.boxShadow,
+      border: sepStyle.borderLeftColor,
+      childShadow: childStyle.boxShadow,
+    };
+  });
+  assert.notEqual(selectedSeparatorStyle.shadow, "none", "selected separator keeps its own outline");
+  assert.equal(selectedSeparatorStyle.border, "rgb(224, 165, 38)", "selected separator uses the accent border");
+  assert.equal(selectedSeparatorStyle.childShadow, "none", "child mods do not receive the separator outline");
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickSubmenu("Collapse");
+  const collapseSubmenuLabels = await page.$$eval('[role="menu"][data-parent-item] [role="menuitem"]', (nodes) =>
+    nodes.map((node) => node.textContent.trim()),
+  );
+  assert.deepEqual(collapseSubmenuLabels, ["Collapse", "Collapse others", "Collapse all", "Expand all"]);
+  await clickMenuItem("Collapse others");
+  await page.waitForFunction(() =>
+    document.querySelector('[data-separator-id="Beta_separator"] button[aria-expanded]')?.getAttribute("aria-expanded") === "false",
+  );
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickSubmenu("Collapse");
+  await clickMenuItem("Expand all");
+  await page.waitForFunction(() =>
+    document.querySelector('[data-separator-id="Beta_separator"] button[aria-expanded]')?.getAttribute("aria-expanded") === "true",
+  );
+
+  await sepMenu("Alpha_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickSubmenu("Move");
+  await clickMenuItem("Send to separator");
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Send to separator"));
+  const sendText = await page.$eval('[role="dialog"]', (el) => el.innerText);
+  assert.ok(sendText.includes("Alpha"), `separator send modal names the moving separator: ${sendText}`);
+  const targetLabels = await page.$$eval('[role="dialog"] button', (nodes) => nodes.map((node) => node.textContent.trim()));
+  assert.ok(targetLabels.some((label) => label.startsWith("Beta")), `send modal offers other separators: ${targetLabels}`);
+  assert.equal(targetLabels.some((label) => label.startsWith("Alpha")), false, "send modal excludes the current separator");
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim().startsWith("Beta"));
+    button.click();
+  });
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  const sentSeparatorOrder = await entryOrder();
+  assert.ok(
+    sentSeparatorOrder.indexOf("Beta_separator") < sentSeparatorOrder.indexOf("Alpha_separator"),
+    `sending a separator moves it into the target group end: ${JSON.stringify(sentSeparatorOrder)}`,
+  );
+  console.log("PASS separator menu submenus, priority, info, collapse and send modals");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="weight"]');
+  assert.equal(await page.$(".mod-list-scrollbar"), null, "scrollbar overlay is hidden without overflow");
+  await rowMenu("weight");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Create separator above");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await page.type('input[placeholder="For example, Gameplay"]', "Bar");
+  await clickButton("Create");
+  await page.waitForSelector('[data-separator-id="Bar_separator"]');
+  await sepMenu("Bar_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickSubmenu("Create separator");
+  await clickMenuItem("Below");
+  await page.waitForFunction(() => document.querySelector("h2")?.textContent.includes("Create separator"));
+  await page.type('input[placeholder="For example, Gameplay"]', "BelowBar");
+  await clickButton("Create");
+  await page.waitForSelector('[data-separator-id="BelowBar_separator"]');
+  const belowOrder = await entryOrder();
+  const barIndex = belowOrder.indexOf("Bar_separator");
+  assert.equal(belowOrder[barIndex + 1], "BelowBar_separator", "create below inserts before the next entry");
+  assert.equal(belowOrder[barIndex + 2], "weight", "create below keeps the following entry in place");
+  await sepMenu("Bar_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #f1c40f"]');
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Bar_separator"]')?.style.backgroundColor));
+  await createBackgroundSeparator("Dark");
+  await sepMenu("Dark_separator");
+  await page.waitForSelector('[role="menu"]');
+  await clickMenuItem("Color");
+  await page.waitForSelector('[role="dialog"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #2c3e50"]');
+  await clickButton("OK");
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Dark_separator"]')?.style.backgroundColor));
+  await page.setViewport({ width: 1320, height: 520 });
+  await page.waitForSelector(".mod-list-scrollbar");
+  await page.waitForSelector('[aria-label="Separator: Bar"]');
+  await page.waitForSelector('[aria-label="Separator: Dark"]');
+  assert.equal(
+    await page.$('[aria-label="Separator: BelowBar"]'),
+    null,
+    "uncolored separator has no gray marker",
+  );
+  const markerContrast = await page.evaluate(() => {
+    const bright = document.querySelector('[aria-label="Separator: Bar"]');
+    const dark = document.querySelector('[aria-label="Separator: Dark"]');
+    return {
+      brightFill: getComputedStyle(bright).backgroundColor,
+      brightShadow: getComputedStyle(bright).boxShadow,
+      darkFill: getComputedStyle(dark).backgroundColor,
+      darkShadow: getComputedStyle(dark).boxShadow,
+    };
+  });
+  assert.equal(markerContrast.darkFill, "rgb(44, 62, 80)", "dark marker keeps the real fill color");
+  assert.match(markerContrast.darkShadow, /rgb\(233, 229, 216\)/, "dark marker gets a readable contrast outline");
+  assert.equal(markerContrast.brightFill, "rgb(241, 196, 15)", "bright marker keeps the real fill color");
+  assert.equal(markerContrast.brightShadow, "none", "bright marker needs no contrast outline");
+  assert.ok(await page.$('[aria-label="Mod: Zone Survival Overhaul"]'), "mod status marker is present");
+  const scrollbarAlignment = await page.evaluate(() => {
+    const container = document.querySelector(".mod-list-scroll");
+    const row = document.querySelector('[data-separator-id="Bar_separator"]');
+    const marker = document.querySelector('[aria-label="Separator: Bar"]');
+    const track = marker.parentElement;
+    const thumb = track.querySelector('[aria-hidden="true"]');
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const trackRect = track.getBoundingClientRect();
+    const markerRect = marker.getBoundingClientRect();
+    const thumbRect = thumb.getBoundingClientRect();
+    const contentHeight = container.scrollHeight;
+    const rowCenter = rowRect.top - containerRect.top + container.scrollTop + rowRect.height / 2;
+    return {
+      overflow: contentHeight > container.clientHeight,
+      markerColor: getComputedStyle(marker).backgroundColor,
+      expected: (rowCenter / contentHeight) * trackRect.height,
+      actual: markerRect.top + markerRect.height / 2 - trackRect.top,
+      thumbCenter: thumbRect.top + thumbRect.height / 2 - trackRect.top,
+      visibleCenter: ((container.scrollTop + container.clientHeight / 2) / contentHeight) * trackRect.height,
+    };
+  });
+  assert.equal(scrollbarAlignment.overflow, true);
+  assert.equal(scrollbarAlignment.markerColor, "rgb(241, 196, 15)", "separator marker keeps the real separator color");
+  assert.ok(
+    Math.abs(scrollbarAlignment.actual - scrollbarAlignment.expected) <= 1.5,
+    `marker must align with the separator row: ${JSON.stringify(scrollbarAlignment)}`,
+  );
+  assert.ok(
+    Math.abs(scrollbarAlignment.thumbCenter - scrollbarAlignment.visibleCenter) <= 1.5,
+    `thumb center shares content proportion with markers: ${JSON.stringify(scrollbarAlignment)}`,
+  );
+  await page.click('[aria-label="Separator: Bar"]');
+  await page.waitForFunction(() => {
+    const container = document.querySelector(".mod-list-scroll");
+    const row = document.querySelector('[data-separator-id="Bar_separator"]');
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return Math.abs(rowRect.top + rowRect.height / 2 - (containerRect.top + container.clientHeight / 2)) <= 2;
+  });
+  const markerPosition = (markerLabel, rowId) =>
+    page.evaluate(
+      ({ markerLabel, rowId }) => {
+        const container = document.querySelector(".mod-list-scroll");
+        const row = [...container.querySelectorAll("[data-entry-id]")].find(
+          (element) => element.getAttribute("data-entry-id") === rowId,
+        );
+        const marker = document.querySelector(`[aria-label="${markerLabel}"]`);
+        if (!container || !row || !marker) return null;
+        const track = marker.parentElement;
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const trackRect = track.getBoundingClientRect();
+        const markerRect = marker.getBoundingClientRect();
+        const contentHeight = container.scrollHeight;
+        const rowCenter = rowRect.top - containerRect.top + container.scrollTop + rowRect.height / 2;
+        return {
+          contentHeight,
+          overflow: contentHeight > container.clientHeight,
+          expected: (rowCenter / contentHeight) * trackRect.height,
+          actual: markerRect.top + markerRect.height / 2 - trackRect.top,
+        };
+      },
+      { markerLabel, rowId },
+    );
+  const waitMarkerAligned = (markerLabel, rowId) =>
+    page.waitForFunction(
+      ({ markerLabel, rowId }) => {
+        const container = document.querySelector(".mod-list-scroll");
+        const row = [...container.querySelectorAll("[data-entry-id]")].find(
+          (element) => element.getAttribute("data-entry-id") === rowId,
+        );
+        const marker = document.querySelector(`[aria-label="${markerLabel}"]`);
+        if (!container || !row || !marker) return false;
+        const track = marker.parentElement;
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const trackRect = track.getBoundingClientRect();
+        const markerRect = marker.getBoundingClientRect();
+        const contentHeight = container.scrollHeight;
+        const rowCenter = rowRect.top - containerRect.top + container.scrollTop + rowRect.height / 2;
+        const expected = (rowCenter / contentHeight) * trackRect.height;
+        const actual = markerRect.top + markerRect.height / 2 - trackRect.top;
+        return Math.abs(actual - expected) <= 1.5;
+      },
+      {},
+      { markerLabel, rowId },
+    );
+
+  const beforeCollapse = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(beforeCollapse && beforeCollapse.overflow, "scrollbar marker visible before collapse");
+  await page.click('[data-separator-id="BelowBar_separator"] button[aria-label^="Collapse BelowBar"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="weight"]'));
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterCollapse = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterCollapse, "Dark separator marker remains after collapse");
+  assert.ok(afterCollapse.contentHeight < beforeCollapse.contentHeight, "collapse reduces scroll content height");
+  assert.equal(afterCollapse.overflow, true, "collapsed list still overflows in the short viewport");
+  assert.ok(
+    Math.abs(afterCollapse.actual - afterCollapse.expected) <= 1.5,
+    `marker realigns after collapse: ${JSON.stringify(afterCollapse)}`,
+  );
+  assert.ok(
+    Math.abs(afterCollapse.actual - beforeCollapse.actual) > 2,
+    "collapse updates marker position from the new DOM",
+  );
+  await page.click('[data-separator-id="BelowBar_separator"] button[aria-label^="Expand BelowBar"]');
+  await page.waitForSelector('[data-mod-id="weight"]');
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterExpand = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterExpand && afterExpand.overflow, "scrollbar marker visible after expand");
+  assert.ok(
+    Math.abs(afterExpand.contentHeight - beforeCollapse.contentHeight) <= 1,
+    "expand restores scroll content height",
+  );
+  assert.ok(
+    Math.abs(afterExpand.actual - beforeCollapse.actual) <= 1.5,
+    `expand restores marker alignment: ${JSON.stringify({ beforeCollapse, afterExpand })}`,
+  );
+  await page.type('[aria-label="Search mods"]', "hud");
+  await page.waitForFunction(() => !document.querySelector(".mod-list-scrollbar"));
+  assert.equal(await page.$(".mod-list-scrollbar"), null, "filter change hides overlay when the list no longer overflows");
+  await page.click('[aria-label="Search mods"]', { count: 3 });
+  await page.keyboard.press("Backspace");
+  await page.waitForFunction(() => !document.body.innerText.includes("Separators:"));
+  await page.waitForSelector(".mod-list-scrollbar");
+  await waitMarkerAligned("Separator: Dark", "Dark_separator");
+  const afterFilter = await markerPosition("Separator: Dark", "Dark_separator");
+  assert.ok(afterFilter && afterFilter.overflow, "scrollbar overlay returns after clearing the filter");
+  assert.ok(
+    Math.abs(afterFilter.contentHeight - beforeCollapse.contentHeight) <= 1,
+    "clearing the filter restores scroll content height",
+  );
+  assert.ok(
+    Math.abs(afterFilter.actual - afterFilter.expected) <= 1.5,
+    `filter clear restores marker alignment: ${JSON.stringify(afterFilter)}`,
+  );
+  await page.setViewport({ width: 1320, height: 840 });
+  await page.waitForFunction(() => !document.querySelector(".mod-list-scrollbar"));
+  console.log("PASS scrollbar overlay hidden without overflow, aligned markers and click centering");
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
   await rowMenu("overhaul");

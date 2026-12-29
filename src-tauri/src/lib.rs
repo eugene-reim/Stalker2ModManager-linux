@@ -321,9 +321,13 @@ impl Core {
                         priority,
                         entry: mod_entry,
                     });
-                    entries.push(ListEntry::Mod { id: id.clone() });
+                    entries.push(ListEntry::Mod {
+                        id: id.clone(),
+                        priority,
+                    });
                 }
                 ProfileEntry::Separator { id } => {
+                    priority += 1;
                     let name = storage_format::separator_display_name(id).to_string();
                     let color = library::separator_color(&library, id).map(storage_format::argb_to_hex_color);
                     let collapsed = self.profile.collapsed.contains(&name);
@@ -332,6 +336,7 @@ impl Core {
                         name,
                         color,
                         collapsed,
+                        priority,
                     });
                 }
             }
@@ -482,12 +487,16 @@ struct ProfileInfo {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ListEntry {
-    Mod { id: String },
+    Mod {
+        id: String,
+        priority: usize,
+    },
     Separator {
         id: String,
         name: String,
         color: Option<String>,
         collapsed: bool,
+        priority: usize,
     },
 }
 
@@ -1934,35 +1943,26 @@ fn send_mods_to_separator_impl(
             separator_id = separator_id
         ));
     }
-    let selected: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let selected: BTreeSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| *id != separator_id)
+        .collect();
     let moved: Vec<ProfileEntry> = c
         .profile
         .entries
         .iter()
-        .filter(|entry| match entry {
-            ProfileEntry::Mod { id, .. } => selected.contains(id.as_str()),
-            ProfileEntry::Separator { .. } => false,
-        })
+        .filter(|entry| selected.contains(profile_entry_id(entry)))
         .cloned()
         .collect();
     if moved.is_empty() {
         return Ok(());
     }
-    let moved_ids: BTreeSet<&str> = moved
-        .iter()
-        .filter_map(|entry| match entry {
-            ProfileEntry::Mod { id, .. } => Some(id.as_str()),
-            ProfileEntry::Separator { .. } => None,
-        })
-        .collect();
     let mut remaining: Vec<ProfileEntry> = c
         .profile
         .entries
         .iter()
-        .filter(|entry| match entry {
-            ProfileEntry::Mod { id, .. } => !moved_ids.contains(id.as_str()),
-            ProfileEntry::Separator { .. } => true,
-        })
+        .filter(|entry| !selected.contains(profile_entry_id(entry)))
         .cloned()
         .collect();
     let target_index = remaining
@@ -7293,11 +7293,11 @@ mod separator_tests {
         )
         .unwrap();
         let expected = vec![
-            sep_entry("Group One_separator"),
             mod_entry("Mod B", false),
             mod_entry("Mod C", true),
             sep_entry("Group Two_separator"),
             mod_entry("Mod D", true),
+            sep_entry("Group One_separator"),
             mod_entry("Mod A", true),
             mod_entry("Mod E", true),
         ];
@@ -7306,6 +7306,75 @@ mod separator_tests {
 
         assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Mod A").is_err());
         assert!(send_mods_to_separator_impl(&mut core, &["Mod B".into()], "Missing_separator").is_err());
+        assert_eq!(core.profile.entries, expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn send_moves_selected_separators_to_target_group_end_and_ignores_target_itself() {
+        let (root, mut core) = fixture("send-separators");
+        add_separator_folder(&root, "Group One_separator", None);
+        add_separator_folder(&root, "Group Two_separator", None);
+        add_separator_folder(&root, "Group Three_separator", None);
+        let entries = vec![
+            mod_entry("Mod A", true),
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", true),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod C", true),
+            sep_entry("Group Three_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        save_active(&mut core, &root, entries, Default::default());
+
+        send_mods_to_separator_impl(
+            &mut core,
+            &["Group Three_separator".into(), "Mod C".into()],
+            "Group One_separator",
+        )
+        .unwrap();
+        let expected = vec![
+            mod_entry("Mod A", true),
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", true),
+            mod_entry("Mod C", true),
+            sep_entry("Group Three_separator"),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+        let modlist =
+            std::fs::read_to_string(root.join("data/profiles/Default/modlist.txt")).unwrap();
+        assert!(modlist.contains("+Group Three_separator\r\n"), "{modlist}");
+
+        send_mods_to_separator_impl(
+            &mut core,
+            &["Group One_separator".into(), "Mod A".into()],
+            "Group One_separator",
+        )
+        .unwrap();
+        let expected = vec![
+            sep_entry("Group One_separator"),
+            mod_entry("Mod B", true),
+            mod_entry("Mod C", true),
+            mod_entry("Mod A", true),
+            sep_entry("Group Three_separator"),
+            sep_entry("Group Two_separator"),
+            mod_entry("Mod D", true),
+            mod_entry("Mod E", true),
+        ];
+        assert_eq!(core.profile.entries, expected);
+        assert_eq!(read_profile(&core, &root, "Default").entries, expected);
+
+        send_mods_to_separator_impl(
+            &mut core,
+            &["Group One_separator".into()],
+            "Group One_separator",
+        )
+        .unwrap();
         assert_eq!(core.profile.entries, expected);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -7367,30 +7436,32 @@ mod separator_tests {
             priorities,
             vec![
                 ("Mod C".to_string(), 1, true),
-                ("Mod A".to_string(), 2, true),
-                ("Mod B".to_string(), 3, false),
-                ("Mod D".to_string(), 4, true),
-                ("Mod E".to_string(), 5, true),
+                ("Mod A".to_string(), 3, true),
+                ("Mod B".to_string(), 5, false),
+                ("Mod D".to_string(), 6, true),
+                ("Mod E".to_string(), 7, true),
             ]
         );
         assert_eq!(state.entries, vec![
-            ListEntry::Mod { id: "Mod C".into() },
+            ListEntry::Mod { id: "Mod C".into(), priority: 1 },
             ListEntry::Separator {
                 id: "Group Two_separator".into(),
                 name: "Group Two".into(),
                 color: None,
                 collapsed: false,
+                priority: 2,
             },
-            ListEntry::Mod { id: "Mod A".into() },
+            ListEntry::Mod { id: "Mod A".into(), priority: 3 },
             ListEntry::Separator {
                 id: "Group One_separator".into(),
                 name: "Group One".into(),
                 color: None,
                 collapsed: false,
+                priority: 4,
             },
-            ListEntry::Mod { id: "Mod B".into() },
-            ListEntry::Mod { id: "Mod D".into() },
-            ListEntry::Mod { id: "Mod E".into() },
+            ListEntry::Mod { id: "Mod B".into(), priority: 5 },
+            ListEntry::Mod { id: "Mod D".into(), priority: 6 },
+            ListEntry::Mod { id: "Mod E".into(), priority: 7 },
         ]);
 
         reorder_entries_impl(&mut core, &["Only Unknown".into()]).unwrap();
@@ -7462,12 +7533,13 @@ mod separator_tests {
         assert_eq!(read_profile(&core, &root, "Other").entries, expected);
         let state = core.state_view();
         assert_eq!(state.entries, vec![
-            ListEntry::Mod { id: "Adopted Mod".into() },
+            ListEntry::Mod { id: "Adopted Mod".into(), priority: 1 },
             ListEntry::Separator {
                 id: "Fresh_separator".into(),
                 name: "Fresh".into(),
                 color: Some("#00aa00".into()),
                 collapsed: false,
+                priority: 2,
             },
         ]);
         assert_eq!(state.mods.len(), 1);
@@ -7513,13 +7585,13 @@ mod separator_tests {
         assert_eq!(
             entries,
             serde_json::json!([
-                { "kind": "mod", "id": "Mod A" },
-                { "kind": "separator", "id": "Group_separator", "name": "Group", "color": "#112233", "collapsed": true },
-                { "kind": "mod", "id": "Mod B" },
-                { "kind": "separator", "id": "Plain_separator", "name": "Plain", "color": null, "collapsed": false },
-                { "kind": "mod", "id": "Mod C" },
-                { "kind": "mod", "id": "Mod D" },
-                { "kind": "mod", "id": "Mod E" }
+                { "kind": "mod", "id": "Mod A", "priority": 1 },
+                { "kind": "separator", "id": "Group_separator", "name": "Group", "color": "#112233", "collapsed": true, "priority": 2 },
+                { "kind": "mod", "id": "Mod B", "priority": 3 },
+                { "kind": "separator", "id": "Plain_separator", "name": "Plain", "color": null, "collapsed": false, "priority": 4 },
+                { "kind": "mod", "id": "Mod C", "priority": 5 },
+                { "kind": "mod", "id": "Mod D", "priority": 6 },
+                { "kind": "mod", "id": "Mod E", "priority": 7 }
             ])
         );
         let mods: Vec<(String, usize, bool)> = state
@@ -7531,10 +7603,10 @@ mod separator_tests {
             mods,
             vec![
                 ("Mod A".to_string(), 1, true),
-                ("Mod B".to_string(), 2, false),
-                ("Mod C".to_string(), 3, true),
-                ("Mod D".to_string(), 4, false),
-                ("Mod E".to_string(), 5, false),
+                ("Mod B".to_string(), 3, false),
+                ("Mod C".to_string(), 5, true),
+                ("Mod D".to_string(), 6, false),
+                ("Mod E".to_string(), 7, false),
             ]
         );
         std::fs::remove_dir_all(root).unwrap();

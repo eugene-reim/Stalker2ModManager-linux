@@ -34,6 +34,46 @@ export function computeDropdownPosition({
   return { left, top, placement, maxHeight };
 }
 
+export function computeSubmenuPosition({
+  anchor,
+  menuHeight,
+  menuWidth,
+  viewport,
+  margin = 8,
+  offset = 4,
+}) {
+  const rightLeft = anchor.right + offset;
+  const leftLeft = anchor.left - offset - menuWidth;
+  const fitsRight = rightLeft + menuWidth <= viewport.width - margin;
+  const fitsLeft = leftLeft >= margin;
+  let side;
+  let left;
+  if (fitsRight) {
+    side = "right";
+    left = rightLeft;
+  } else if (fitsLeft) {
+    side = "left";
+    left = leftLeft;
+  } else {
+    const rightSpace = viewport.width - anchor.right - offset - margin;
+    const leftSpace = anchor.left - offset - margin;
+    side = rightSpace >= leftSpace ? "right" : "left";
+    left = side === "right" ? viewport.width - margin - menuWidth : margin;
+  }
+  const maxLeft = Math.max(margin, viewport.width - margin - menuWidth);
+  left = Math.min(Math.max(left, margin), maxLeft);
+
+  const maxHeight = Math.max(0, viewport.height - margin * 2);
+  const renderedHeight = Math.min(menuHeight, maxHeight);
+  let top = anchor.top - 4;
+  if (top + renderedHeight > viewport.height - margin) {
+    top = viewport.height - margin - renderedHeight;
+  }
+  if (top < margin) top = margin;
+
+  return { left, top, side, maxHeight };
+}
+
 export function initialActiveIndex(items) {
   const checked = items.findIndex((item) => item.checked && !item.disabled);
   if (checked !== -1) return checked;

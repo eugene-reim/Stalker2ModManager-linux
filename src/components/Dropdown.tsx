@@ -10,11 +10,14 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import {
   clampDropdownMinWidth,
   computeDropdownPosition,
+  computeSubmenuPosition,
   edgeActiveIndex,
   initialActiveIndex,
   nextActiveIndex,
@@ -25,6 +28,7 @@ import {
   type DropdownAnchor,
   type DropdownDismissReason,
   type DropdownPosition,
+  type DropdownSubmenuPosition,
 } from "./dropdown-logic.mjs";
 
 export type DropdownRole = "menu" | "listbox";
@@ -47,7 +51,17 @@ export interface DropdownItem {
   danger?: boolean;
   /** Draw a divider above this entry. */
   separated?: boolean;
-  onSelect: () => void | Promise<void>;
+  /**
+   * Nested action submenu for `role="menu"` surfaces. Action menus use the
+   * ARIA active-descendant pattern: rows stay non-focusable, the menu surface
+   * owns focus, and the active row shows the inset focus ring. The submenu
+   * trigger opens on hover or when the keyboard-active item receives
+   * ArrowRight/Enter/Space (the active-descendant equivalent of focus), and
+   * closes on ArrowLeft/Escape/outside click/selection with focus returning to
+   * the parent menu or trigger.
+   */
+  submenu?: DropdownItem[];
+  onSelect?: () => void | Promise<void>;
 }
 
 export interface DropdownTriggerProps {
@@ -99,6 +113,13 @@ interface OpenState {
   keyboard: boolean;
   contextMenu: boolean;
   key: string | null;
+}
+
+interface SubmenuState {
+  index: number;
+  key: string;
+  anchor: DropdownAnchor;
+  focus: boolean;
 }
 
 /** Last usable non-menu focus target, so replacing an open menu still restores it. */
@@ -382,6 +403,41 @@ function itemRole(role: DropdownRole, item: DropdownItem): "option" | "menuitem"
   return item.checked !== undefined ? "menuitemradio" : "menuitem";
 }
 
+function dropdownItemClassName({
+  item,
+  isActive,
+  selected,
+  keyboard,
+  rowSize,
+}: {
+  item: DropdownItem;
+  isActive: boolean;
+  selected: boolean;
+  keyboard: boolean;
+  rowSize: string;
+}) {
+  return [
+    "flex w-full select-none items-center gap-2 rounded-md text-left",
+    rowSize,
+    item.disabled
+      ? "cursor-default text-text-disabled"
+      : item.danger
+        ? isActive
+          ? "cursor-pointer bg-danger-soft text-danger"
+          : "cursor-pointer text-danger hover:bg-danger-soft"
+        : selected
+          ? "cursor-pointer bg-accent-soft text-text-primary"
+          : isActive
+            ? "cursor-pointer bg-overlay-hover text-text-primary"
+            : "cursor-pointer text-text-primary hover:bg-overlay-hover",
+    !item.disabled && keyboard && isActive
+      ? "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function DropdownSurface({
   menuId,
   role,
@@ -403,11 +459,68 @@ function DropdownSurface({
   const [active, setActive] = useState<number | null>(() => initialActiveIndex(items));
   const [keyboard, setKeyboard] = useState(initialKeyboard);
   const [position, setPosition] = useState<DropdownPosition | null>(null);
+  const [submenuState, setSubmenuState] = useState<SubmenuState | null>(null);
+  const submenuRef = useRef<HTMLDivElement>(null);
+  const submenuStateRef = useRef<SubmenuState | null>(null);
+  submenuStateRef.current = submenuState;
   const typeaheadRef = useRef<{ query: string; timer: number | null }>({ query: "", timer: null });
   const previousItemsRef = useRef(items);
   const clampedMinWidth = minWidth === undefined ? undefined : clampDropdownMinWidth(minWidth, window.innerWidth);
   const activeItem = active !== null ? items[active] : undefined;
   const activeId = activeItem ? itemDomId(menuId, activeItem.key) : undefined;
+
+  const openSubmenuFor = (index: number, focus: boolean) => {
+    if (role !== "menu") return;
+    const item = items[index];
+    if (!item || item.disabled || !item.submenu?.length) return;
+    const current = submenuStateRef.current;
+    const activeNode = document.activeElement;
+    const focusWasInSubmenu =
+      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
+    if (current && current.index === index && current.key === item.key) {
+      if (focus) {
+        setSubmenuState((previous) => (previous ? { ...previous, focus: true } : previous));
+        submenuRef.current?.focus({ preventScroll: true });
+      } else if (focusWasInSubmenu) {
+        menuRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const node = document.getElementById(itemDomId(menuId, item.key));
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    setSubmenuState({
+      index,
+      key: item.key,
+      focus,
+      anchor: {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
+    });
+    if (focusWasInSubmenu && !focus) {
+      menuRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const closeSubmenu = (focusParent: boolean) => {
+    const current = submenuStateRef.current;
+    if (!current) return;
+    const activeNode = document.activeElement;
+    const focusWasInSubmenu =
+      activeNode instanceof Node && !!submenuRef.current?.contains(activeNode);
+    setSubmenuState(null);
+    if (focusParent) {
+      setActive(current.index);
+      menuRef.current?.focus({ preventScroll: true });
+    } else if (focusWasInSubmenu) {
+      menuRef.current?.focus({ preventScroll: true });
+    }
+  };
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -457,19 +570,30 @@ function DropdownSurface({
   }, [activeId, menuId]);
 
   useEffect(() => {
+    if (!submenuState) return;
+    const item = items[submenuState.index];
+    if (!item || item.key !== submenuState.key || !item.submenu?.length) {
+      setSubmenuState(null);
+    }
+  }, [items, submenuState]);
+
+  useEffect(() => {
     if (!position) return;
     const menuEl = menuRef.current;
     if (!menuEl) return;
     if (document.activeElement === menuEl || menuEl.contains(document.activeElement)) return;
+    if (submenuRef.current?.contains(document.activeElement)) return;
     menuEl.focus({ preventScroll: true });
   }, [position]);
 
   useEffect(() => {
     const menuEl = menuRef.current;
+    const submenuEl = submenuRef.current;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (menuEl?.contains(target)) return;
+      if (submenuEl?.contains(target)) return;
       if (trigger?.contains(target) && (!contextMenu || event.button === 2)) return;
       if (contextTrigger?.contains(target) && event.button === 2) return;
       onClose("outside");
@@ -477,6 +601,7 @@ function DropdownSurface({
     const onScroll = (event: Event) => {
       const target = event.target;
       if (target instanceof Node && menuEl?.contains(target)) return;
+      if (target instanceof Node && submenuEl?.contains(target)) return;
       if (target === window || target instanceof Document) {
         onClose("scroll");
         return;
@@ -489,6 +614,10 @@ function DropdownSurface({
       if (event.key !== "Escape") return;
       event.stopPropagation();
       event.preventDefault();
+      if (submenuState) {
+        closeSubmenu(true);
+        return;
+      }
       onClose("escape");
     };
     const onResize = () => onClose("resize");
@@ -505,7 +634,7 @@ function DropdownSurface({
       window.removeEventListener("resize", onResize);
       window.removeEventListener("blur", onBlur);
     };
-  }, [contextMenu, contextTrigger, onClose, trigger]);
+  }, [contextMenu, contextTrigger, onClose, trigger, submenuState]);
 
   useEffect(
     () => () => {
@@ -517,8 +646,13 @@ function DropdownSurface({
   const selectIndex = (index: number) => {
     const item = items[index];
     if (!item || item.disabled) return;
+    if (item.submenu?.length) {
+      setActive(index);
+      openSubmenuFor(index, true);
+      return;
+    }
     onClose("select");
-    void item.onSelect();
+    void item.onSelect?.();
   };
 
   const resetTypeahead = () => {
@@ -527,30 +661,72 @@ function DropdownSurface({
     typeaheadRef.current.timer = null;
   };
 
+  const leaveByTab = (backward: boolean) => {
+    const menuEl = menuRef.current;
+    const reference = resolveTabReference(trigger, returnFocus, menuEl);
+    const target = findAdjacentFocusable(reference, backward, menuEl);
+    onClose("tab");
+    const fallback =
+      reference && canFocusElement(reference)
+        ? reference
+        : returnFocus && canFocusElement(returnFocus)
+          ? returnFocus
+          : trigger && canFocusElement(trigger)
+            ? trigger
+            : null;
+    const finalTarget = target ?? fallback;
+    if (finalTarget?.isConnected) finalTarget.focus({ preventScroll: true });
+    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (shouldResetTypeahead(event.key)) resetTypeahead();
     switch (event.key) {
+      case "ArrowRight": {
+        if (active === null) return;
+        const item = items[active];
+        if (!item?.submenu?.length || item.disabled) {
+          if (submenuStateRef.current) closeSubmenu(false);
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        setKeyboard(true);
+        openSubmenuFor(active, true);
+        return;
+      }
+      case "ArrowLeft": {
+        if (!submenuState) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeSubmenu(true);
+        return;
+      }
       case "ArrowDown":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive((current) => nextActiveIndex(items, current, 1));
         setKeyboard(true);
         return;
       case "ArrowUp":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive((current) => nextActiveIndex(items, current, -1));
         setKeyboard(true);
         return;
       case "Home":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(edgeActiveIndex(items, false));
         setKeyboard(true);
         return;
       case "End":
         event.preventDefault();
         event.stopPropagation();
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(edgeActiveIndex(items, true));
         setKeyboard(true);
         return;
@@ -565,21 +741,7 @@ function DropdownSurface({
       case "Tab": {
         event.preventDefault();
         event.stopPropagation();
-        const menuEl = menuRef.current;
-        const reference = resolveTabReference(trigger, returnFocus, menuEl);
-        const target = findAdjacentFocusable(reference, event.shiftKey, menuEl);
-        onClose("tab");
-        const fallback =
-          reference && canFocusElement(reference)
-            ? reference
-            : returnFocus && canFocusElement(returnFocus)
-              ? returnFocus
-              : trigger && canFocusElement(trigger)
-                ? trigger
-                : null;
-        const finalTarget = target ?? fallback;
-        if (finalTarget?.isConnected) finalTarget.focus({ preventScroll: true });
-        else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        leaveByTab(event.shiftKey);
         return;
       }
       default:
@@ -597,6 +759,7 @@ function DropdownSurface({
       }, TYPEAHEAD_RESET_MS);
       const next = typeaheadIndex(items, step.query, active, step.extend);
       if (next !== null) {
+        if (submenuStateRef.current) closeSubmenu(false);
         setActive(next);
         setKeyboard(true);
       }
@@ -638,26 +801,9 @@ function DropdownSurface({
       {items.map((item, index) => {
         const isActive = active === index;
         const selected = !!item.checked;
-        const rowClass = [
-          "flex w-full select-none items-center gap-2 rounded-md text-left",
-          rowSize,
-          item.disabled
-            ? "cursor-default text-text-disabled"
-            : item.danger
-              ? isActive
-                ? "cursor-pointer bg-danger-soft text-danger"
-                : "cursor-pointer text-danger hover:bg-danger-soft"
-              : selected
-                ? "cursor-pointer bg-accent-soft text-text-primary"
-                : isActive
-                  ? "cursor-pointer bg-overlay-hover text-text-primary"
-                  : "cursor-pointer text-text-primary hover:bg-overlay-hover",
-          !item.disabled && keyboard && isActive
-            ? "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]"
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
+        const submenuOpen = submenuState?.index === index && submenuState.key === item.key;
+        const rowClass = dropdownItemClassName({ item, isActive, selected, keyboard, rowSize });
+        const submenuMenuId = `${menuId}-submenu-${sanitizeItemKey(item.key)}`;
         return (
           <Fragment key={item.key}>
             {item.separated && (
@@ -672,6 +818,258 @@ function DropdownSurface({
               role={itemRole(role, item)}
               aria-selected={role === "listbox" ? selected : undefined}
               aria-checked={role === "menu" && item.checked !== undefined ? item.checked : undefined}
+              aria-haspopup={item.submenu ? "menu" : undefined}
+              aria-expanded={item.submenu ? submenuOpen : undefined}
+              aria-controls={item.submenu && submenuOpen ? submenuMenuId : undefined}
+              aria-disabled={item.disabled || undefined}
+              title={item.disabled ? item.hint : undefined}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => {
+                if (item.disabled) return;
+                setActive(index);
+                setKeyboard(false);
+                if (item.submenu?.length) openSubmenuFor(index, false);
+              }}
+              onMouseMove={() => {
+                if (!item.submenu?.length && submenuStateRef.current) closeSubmenu(false);
+              }}
+              onClick={() => selectIndex(index)}
+              className={rowClass}
+            >
+              {item.icon !== undefined && (
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">{item.icon}</span>
+              )}
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {item.trailing && <span className="shrink-0 text-text-secondary">{item.trailing}</span>}
+              {item.submenu?.length ? (
+                <span className="shrink-0 text-text-secondary">
+                  <ChevronRight size={14} />
+                </span>
+              ) : null}
+            </div>
+          </Fragment>
+        );
+      })}
+      {submenuState && role === "menu" && items[submenuState.index]?.key === submenuState.key ? (
+        <DropdownSubmenu
+          key={`${submenuState.key}:${submenuState.anchor.left}:${submenuState.anchor.top}`}
+          menuId={`${menuId}-submenu-${sanitizeItemKey(submenuState.key)}`}
+          parentItemId={itemDomId(menuId, submenuState.key)}
+          label={items[submenuState.index].label}
+          items={items[submenuState.index].submenu ?? []}
+          size={size}
+          anchor={submenuState.anchor}
+          requestFocus={submenuState.focus}
+          surfaceRef={submenuRef}
+          onCloseSubmenu={(focusParent) => closeSubmenu(focusParent)}
+          onSelectItem={(item) => {
+            onClose("select");
+            void item.onSelect?.();
+          }}
+          onTab={leaveByTab}
+        />
+      ) : null}
+    </div>,
+    document.body,
+  );
+}
+
+interface DropdownSubmenuProps {
+  menuId: string;
+  parentItemId: string;
+  label: string;
+  items: DropdownItem[];
+  size: DropdownSize;
+  anchor: DropdownAnchor;
+  requestFocus: boolean;
+  surfaceRef: RefObject<HTMLDivElement>;
+  onCloseSubmenu: (focusParent: boolean) => void;
+  onSelectItem: (item: DropdownItem) => void;
+  onTab: (backward: boolean) => void;
+}
+
+function DropdownSubmenu({
+  menuId,
+  parentItemId,
+  label,
+  items,
+  size,
+  anchor,
+  requestFocus,
+  surfaceRef,
+  onCloseSubmenu,
+  onSelectItem,
+  onTab,
+}: DropdownSubmenuProps) {
+  const [position, setPosition] = useState<DropdownSubmenuPosition | null>(null);
+  const [active, setActive] = useState<number | null>(() => initialActiveIndex(items));
+  const [keyboard, setKeyboard] = useState(requestFocus);
+  const typeaheadRef = useRef<{ query: string; timer: number | null }>({ query: "", timer: null });
+  const activeItem = active !== null ? items[active] : undefined;
+  const activeId = activeItem ? itemDomId(menuId, activeItem.key) : undefined;
+
+  useLayoutEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    const contentHeight = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+    const next = computeSubmenuPosition({
+      anchor,
+      menuHeight: contentHeight,
+      menuWidth: box.width,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      margin: 8,
+      offset: 4,
+    });
+    setPosition((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.maxHeight === next.maxHeight &&
+      prev.side === next.side
+        ? prev
+        : next,
+    );
+  }, [anchor, items, size, surfaceRef]);
+
+  useEffect(() => {
+    if (!requestFocus) return;
+    setKeyboard(true);
+    if (!position) return;
+    const el = surfaceRef.current;
+    if (!el) return;
+    if (document.activeElement === el || el.contains(document.activeElement)) return;
+    el.focus({ preventScroll: true });
+  }, [position, requestFocus, surfaceRef]);
+
+  useEffect(() => {
+    if (!activeId) return;
+    document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId, menuId]);
+
+  useEffect(
+    () => () => {
+      if (typeaheadRef.current.timer !== null) window.clearTimeout(typeaheadRef.current.timer);
+    },
+    [],
+  );
+
+  const selectSubmenuIndex = (index: number) => {
+    const item = items[index];
+    if (!item || item.disabled) return;
+    onSelectItem(item);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (shouldResetTypeahead(event.key)) {
+      if (typeaheadRef.current.timer !== null) window.clearTimeout(typeaheadRef.current.timer);
+      typeaheadRef.current.query = "";
+      typeaheadRef.current.timer = null;
+    }
+    switch (event.key) {
+      case "ArrowLeft":
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseSubmenu(true);
+        return;
+      case "Escape":
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseSubmenu(true);
+        return;
+      case "ArrowDown":
+        event.preventDefault();
+        event.stopPropagation();
+        setActive((current) => nextActiveIndex(items, current, 1));
+        setKeyboard(true);
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        event.stopPropagation();
+        setActive((current) => nextActiveIndex(items, current, -1));
+        setKeyboard(true);
+        return;
+      case "Home":
+        event.preventDefault();
+        event.stopPropagation();
+        setActive(edgeActiveIndex(items, false));
+        setKeyboard(true);
+        return;
+      case "End":
+        event.preventDefault();
+        event.stopPropagation();
+        setActive(edgeActiveIndex(items, true));
+        setKeyboard(true);
+        return;
+      case "Enter":
+      case " ":
+      case "Spacebar": {
+        event.preventDefault();
+        event.stopPropagation();
+        if (active !== null) selectSubmenuIndex(active);
+        return;
+      }
+      case "Tab": {
+        event.preventDefault();
+        event.stopPropagation();
+        onTab(event.shiftKey);
+        return;
+      }
+      default:
+        break;
+    }
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = nextTypeaheadQuery(typeaheadRef.current.query, event.key);
+      if (typeaheadRef.current.timer !== null) window.clearTimeout(typeaheadRef.current.timer);
+      typeaheadRef.current.query = step.query;
+      typeaheadRef.current.timer = window.setTimeout(() => {
+        typeaheadRef.current.query = "";
+        typeaheadRef.current.timer = null;
+      }, TYPEAHEAD_RESET_MS);
+      const next = typeaheadIndex(items, step.query, active, step.extend);
+      if (next !== null) {
+        setActive(next);
+        setKeyboard(true);
+      }
+    }
+  };
+
+  const rowSize = size === "sm" ? "h-7 px-2 text-xs" : "h-9 px-2.5 text-sm";
+
+  return createPortal(
+    <div
+      ref={surfaceRef}
+      id={menuId}
+      role="menu"
+      aria-label={label}
+      aria-activedescendant={activeId}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      data-parent-item={parentItemId}
+      style={{
+        left: position?.left ?? 0,
+        top: position?.top ?? 0,
+        maxHeight: position?.maxHeight,
+        visibility: position ? "visible" : "hidden",
+        outline: "none",
+      }}
+      className="dropdown-menu fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(352px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_8px_24px_var(--color-shadow),0_2px_4px_var(--color-shadow-soft)]"
+    >
+      {items.map((item, index) => {
+        const isActive = active === index;
+        const selected = !!item.checked;
+        const rowClass = dropdownItemClassName({ item, isActive, selected, keyboard, rowSize });
+        return (
+          <Fragment key={item.key}>
+            {item.separated && (
+              <div role="separator" className="my-0.5 border-t border-border-subtle" />
+            )}
+            <div
+              id={itemDomId(menuId, item.key)}
+              role={itemRole("menu", item)}
+              aria-checked={item.checked !== undefined ? item.checked : undefined}
               aria-disabled={item.disabled || undefined}
               title={item.disabled ? item.hint : undefined}
               onMouseDown={(event) => event.preventDefault()}
@@ -680,7 +1078,7 @@ function DropdownSurface({
                 setActive(index);
                 setKeyboard(false);
               }}
-              onClick={() => selectIndex(index)}
+              onClick={() => selectSubmenuIndex(index)}
               className={rowClass}
             >
               {item.icon !== undefined && (

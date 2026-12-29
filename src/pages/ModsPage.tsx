@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArchiveRestore,
   ArrowDownCircle,
+  ArrowRight,
   ArrowUpCircle,
   Check,
   ChevronDown,
@@ -21,12 +22,15 @@ import {
   FolderOpen,
   FolderTree,
   GripVertical,
+  Info,
   ListChecks,
   MoreVertical,
+  Move,
   Package,
   Palette,
   PanelRight,
   Pencil,
+  Plus,
   RefreshCcw,
   RefreshCw,
   Search,
@@ -53,10 +57,13 @@ import {
   PillFilter,
   Toggle,
   kindLabel,
-  readableTextOn,
+  markerContrastOutline,
+  separatorRowBackground,
+  separatorRowForeground,
 } from "../components/ui";
 import { confirmDialog } from "../components/ConfirmDialog";
 import { useDropdown, type DropdownItem, type DropdownTriggerProps } from "../components/Dropdown";
+import { markerTop, scrollbarMetrics, scrollTopForRowCenter } from "./mod-list-scroll.mjs";
 import type { AppState, ListEntry, ModView } from "../types";
 import { ModDetail } from "./ModDetail";
 import { t, tp, type MessageKey } from "../i18n";
@@ -198,7 +205,6 @@ export function useToggleMods() {
 function ModRow({
   mod,
   selected,
-  highlighted,
   draggable,
   selecting,
   checked,
@@ -208,7 +214,6 @@ function ModRow({
 }: {
   mod: ModView;
   selected: boolean;
-  highlighted: boolean;
   draggable: boolean;
   selecting: boolean;
   checked: boolean;
@@ -260,9 +265,9 @@ function ModRow({
         onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
       className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-line px-3 transition-colors ${
-        highlighted ? "border-l-accent" : "border-l-transparent"
+        selected ? "border-l-accent" : "border-l-transparent"
       } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : highlighted ? "bg-accent-soft/40" : "hover:bg-hover/50"
+        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
       } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
     >
       {selecting ? (
@@ -394,15 +399,12 @@ function SeparatorRow({
   checked,
   selecting,
   draggable,
-  highlightedGroup,
-  collapsedSelection,
   summary,
   onToggleCollapse,
   onToggleCheck,
   onSelect,
   menuTriggerProps,
   onContextMenu,
-  onHover,
 }: {
   separator: SeparatorEntry;
   count: number;
@@ -413,15 +415,12 @@ function SeparatorRow({
   checked: boolean;
   selecting: boolean;
   draggable: boolean;
-  highlightedGroup: boolean;
-  collapsedSelection: boolean;
   summary: SeparatorSummary | null;
   onToggleCollapse: () => void;
   onToggleCheck: (shift: boolean) => void;
   onSelect: () => void;
   menuTriggerProps: DropdownTriggerProps;
   onContextMenu: (x: number, y: number, trigger: HTMLElement, returnFocus: HTMLElement | null) => void;
-  onHover: (hover: boolean) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: separator.id,
@@ -440,12 +439,13 @@ function SeparatorRow({
       contextReturnFocus.current = active;
     }
   };
-  const rowForeground = separator.color ? readableTextOn(separator.color) : undefined;
+  const rowForeground = separator.color ? separatorRowForeground(separator.color) : undefined;
+  const rowBackground = separator.color ? separatorRowBackground(separator.color) : null;
   const style: CSSProperties = {
     transform: CSS.Translate.toString(transform),
     transition,
-    ...(separator.color && rowForeground
-      ? { backgroundColor: separator.color, color: rowForeground }
+    ...(separator.color && rowBackground && rowForeground
+      ? { backgroundColor: rowBackground, color: rowForeground }
       : {}),
   };
 
@@ -474,12 +474,12 @@ function SeparatorRow({
         contextReturnFocus.current = null;
         onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
-      onMouseEnter={() => onHover(true)}
-      onMouseLeave={() => onHover(false)}
       className={`group flex h-10 cursor-default items-center gap-3 border-b border-l-2 border-line px-3 text-sm transition-colors ${
-        selected || collapsedSelection ? "border-l-accent ring-1 ring-inset ring-accent/60" : highlightedGroup ? "border-l-accent" : "border-l-transparent"
+        selected
+          ? "border-l-accent ring-1 ring-inset ring-accent/60"
+          : "border-l-transparent hover:border-l-accent hover:ring-1 hover:ring-inset hover:ring-accent/40"
       } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : highlightedGroup ? "bg-accent-soft/40" : "hover:bg-hover/50"
+        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
       } ${isDragging ? "relative z-10 shadow-2xl ring-1 ring-accent/50" : ""}`}
     >
       {selecting ? (
@@ -510,6 +510,7 @@ function SeparatorRow({
           <GripVertical size={16} />
         </IconButton>
       )}
+      <span className="w-7 text-right font-mono text-xs">{String(separator.priority).padStart(2, "0")}</span>
       {collapsible && (
         <IconButton
           label={expanded ? t("mods.separator.collapse", { name: separator.name }) : t("mods.separator.expand", { name: separator.name })}
@@ -528,7 +529,7 @@ function SeparatorRow({
       <span className="min-w-0 flex-1 truncate font-semibold" title={separator.name}>
         {separator.name}
       </span>
-      <span className="shrink-0 font-mono text-xs opacity-80" title={tp("mods.separator.mods", count)}>
+      <span className="shrink-0 font-mono text-xs" title={tp("mods.separator.mods", count)}>
         {tp("mods.separator.mods", count)}
       </span>
       {summary && (
@@ -647,6 +648,286 @@ function NameDialog({
   );
 }
 
+function PriorityDialog({
+  separator,
+  max,
+  onCancel,
+  onSubmit,
+}: {
+  separator: SeparatorEntry;
+  max: number;
+  onCancel: () => void;
+  onSubmit: (position: number) => void | Promise<void>;
+}) {
+  const [value, setValue] = useState(String(separator.priority).padStart(2, "0"));
+  const trimmed = value.trim();
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= max;
+  const submit = () => {
+    if (valid) void onSubmit(parsed);
+  };
+  return (
+    <Modal
+      title={t("mods.separator.priorityTitle")}
+      onClose={onCancel}
+      width="max-w-md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onCancel}>
+            {t("common.action.cancel")}
+          </Button>
+          <Button variant="primary" disabled={!valid} onClick={submit}>
+            {t("mods.separator.prioritySubmit")}
+          </Button>
+        </>
+      }
+    >
+      <p className="mb-3 text-sm text-muted">{t("mods.separator.priorityHint", { name: separator.name })}</p>
+      <Field label={t("mods.separator.priorityLabel")} hint={t("mods.separator.priorityRange", { max })}>
+        <Input
+          autoFocus
+          value={value}
+          inputMode="numeric"
+          className="font-mono"
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+      </Field>
+    </Modal>
+  );
+}
+
+function SeparatorInfoDialog({
+  separator,
+  modCount,
+  enabledCount,
+  onClose,
+}: {
+  separator: SeparatorEntry;
+  modCount: number;
+  enabledCount: number;
+  onClose: () => void;
+}) {
+  const rows = [
+    { label: t("mods.separator.infoName"), value: separator.name },
+    { label: t("mods.separator.infoFolder"), value: `mods/${separator.id}`, mono: true },
+    {
+      label: t("mods.separator.infoColor"),
+      value: (
+        <>
+          <span
+            className="inline-block h-4 w-4 rounded-sm border border-line-strong"
+            style={{ backgroundColor: separator.color ?? "transparent" }}
+          />
+          {separator.color ?? t("mods.separator.infoNoColor")}
+        </>
+      ),
+    },
+    {
+      label: t("mods.separator.infoMods"),
+      value: t("mods.separator.infoModsValue", { total: modCount, enabled: enabledCount }),
+    },
+  ];
+  return (
+    <Modal
+      title={t("mods.separator.infoTitle")}
+      onClose={onClose}
+      width="max-w-md"
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          {t("common.action.close")}
+        </Button>
+      }
+    >
+      <div className="flex flex-col">
+        {rows.map((row) => (
+          <div
+            key={row.label}
+            className="flex items-center justify-between gap-4 border-b border-line py-2 text-sm last:border-b-0"
+          >
+            <span className="text-muted">{row.label}</span>
+            <span className={`inline-flex items-center gap-2 font-medium text-text ${row.mono ? "font-mono text-xs" : ""}`}>
+              {row.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+interface ScrollbarMark {
+  id: string;
+  label: string;
+  color: string;
+}
+
+interface ScrollbarMarker extends ScrollbarMark {
+  top: number;
+  outline: string | null;
+}
+
+function ModListScrollbar({
+  containerRef,
+  rows,
+  marks,
+}: {
+  containerRef: RefObject<HTMLDivElement>;
+  rows: Row[];
+  marks: ScrollbarMark[];
+}) {
+  const [overlay, setOverlay] = useState<{
+    visible: boolean;
+    thumbTop: number;
+    thumbHeight: number;
+    markers: ScrollbarMarker[];
+  }>({ visible: false, thumbTop: 0, thumbHeight: 0, markers: [] });
+  const rafRef = useRef<number | null>(null);
+
+  const measure = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const clientHeight = container.clientHeight;
+    const scrollHeight = container.scrollHeight;
+    const trackHeight = Math.max(0, clientHeight - 16);
+    const metrics = scrollbarMetrics({
+      scrollTop: container.scrollTop,
+      clientHeight,
+      scrollHeight,
+      trackHeight,
+    });
+    if (!metrics.visible) {
+      setOverlay((previous) =>
+        previous.visible || previous.markers.length
+          ? { visible: false, thumbTop: 0, thumbHeight: 0, markers: [] }
+          : previous,
+      );
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const elements = new Map<string, HTMLElement>();
+    for (const element of container.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+      const id = element.dataset.entryId;
+      if (id) elements.set(id, element);
+    }
+    const markers = marks.flatMap((mark) => {
+      const element = elements.get(mark.id);
+      if (!element) return [];
+      const rect = element.getBoundingClientRect();
+      const rowTop = rect.top - containerRect.top + container.scrollTop;
+      return [
+        {
+          ...mark,
+          top: markerTop({ rowTop, rowHeight: rect.height, contentHeight: scrollHeight, trackHeight }),
+          outline: markerContrastOutline(mark.color),
+        },
+      ];
+    });
+    setOverlay((previous) => {
+      const sameMarkers =
+        previous.markers.length === markers.length &&
+        previous.markers.every(
+          (marker, index) =>
+            marker.id === markers[index].id &&
+            marker.top === markers[index].top &&
+            marker.color === markers[index].color &&
+            marker.label === markers[index].label &&
+            marker.outline === markers[index].outline,
+        );
+      if (
+        previous.visible &&
+        previous.thumbTop === metrics.thumbTop &&
+        previous.thumbHeight === metrics.thumbHeight &&
+        sameMarkers
+      ) {
+        return previous;
+      }
+      return {
+        visible: true,
+        thumbTop: metrics.thumbTop,
+        thumbHeight: metrics.thumbHeight,
+        markers,
+      };
+    });
+  }, [containerRef, marks]);
+
+  const scrollToRow = (id: string) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const element = Array.from(container.querySelectorAll<HTMLElement>("[data-entry-id]")).find(
+      (candidate) => candidate.dataset.entryId === id,
+    );
+    if (!element) return;
+    const containerRect = container.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    const rowTop = rect.top - containerRect.top + container.scrollTop;
+    container.scrollTop = scrollTopForRowCenter({
+      rowTop,
+      rowHeight: rect.height,
+      clientHeight: container.clientHeight,
+      scrollHeight: container.scrollHeight,
+    });
+  };
+
+  useLayoutEffect(() => {
+    measure();
+  }, [measure, rows]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onScroll = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        measure();
+      });
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
+    observer?.observe(container);
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, [containerRef, measure]);
+
+  if (!overlay.visible) return null;
+  return (
+    <div className="mod-list-scrollbar pointer-events-none absolute inset-y-0 right-2 z-[5] w-3">
+      <div className="absolute inset-x-0 bottom-2 top-2 rounded-lg bg-bg/45">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 w-full rounded-lg bg-line-strong"
+          style={{ top: overlay.thumbTop, height: overlay.thumbHeight }}
+        />
+        {overlay.markers.map((mark) => (
+          <IconButton
+            key={mark.id}
+            label={mark.label}
+            onClick={() => scrollToRow(mark.id)}
+            className="pointer-events-auto absolute! left-[2px]! h-1! w-[calc(100%-4px)]! rounded-sm! p-0! transition-[filter] hover:brightness-125"
+            style={{
+              top: mark.top,
+              transform: "translateY(-50%)",
+              backgroundColor: mark.color,
+              boxShadow: mark.outline ? `0 0 0 1px ${mark.outline}` : undefined,
+            }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ModsPage() {
   const { state, run, setState, refresh, selectedMod, setSelectedMod, toast, setPage, setModTab, setOptionsFor, setEditFor } = useStore();
   const install = useInstall();
@@ -666,8 +947,13 @@ export function ModsPage() {
   const [createDialog, setCreateDialog] = useState<{ aboveId: string | null } | null>(null);
   const [renameDialog, setRenameDialog] = useState<SeparatorEntry | null>(null);
   const [colorDialog, setColorDialog] = useState<SeparatorEntry | null>(null);
-  const [sendDialog, setSendDialog] = useState<{ modIds: string[] } | null>(null);
-  const [hoveredSeparator, setHoveredSeparator] = useState<string | null>(null);
+  const [priorityDialog, setPriorityDialog] = useState<SeparatorEntry | null>(null);
+  const [infoDialog, setInfoDialog] = useState<SeparatorEntry | null>(null);
+  const [sendDialog, setSendDialog] = useState<{
+    ids: string[];
+    excludeSeparatorId?: string;
+    separatorName?: string;
+  } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -753,15 +1039,6 @@ export function ModsPage() {
     [entries],
   );
   const separatorIds = useMemo(() => new Set(separatorEntries.map((sep) => sep.id)), [separatorEntries]);
-  const groupByModId = useMemo(() => {
-    const map = new Map<string, string | null>();
-    let current: string | null = null;
-    for (const entry of entries) {
-      if (entry.kind === "separator") current = entry.id;
-      else map.set(entry.id, current);
-    }
-    return map;
-  }, [entries]);
   const childrenBySeparator = useMemo(() => {
     const map = new Map<string, ModView[]>();
     let current: string | null = null;
@@ -833,31 +1110,45 @@ export function ModsPage() {
     [rows],
   );
 
+  const markDescriptors = useMemo<ScrollbarMark[]>(() => {
+    if (!state) return [];
+    const settings = state.settings;
+    return rows.flatMap((row) => {
+      if (row.kind === "mod") {
+        if (!settings.modScrollbarMarks) return [];
+        const color = statusColor(modStatus(row.mod));
+        if (!color) return [];
+        return [
+          {
+            id: row.mod.id,
+            label: t("mods.scrollbar.modMark", { name: row.mod.name }),
+            color,
+          },
+        ];
+      }
+      const separator = row.separator;
+      const summary = summaryBySeparator.get(separator.id);
+      const color =
+        settings.separatorScrollbarColors && separator.color
+          ? separator.color
+          : separator.collapsed && collapsible && settings.modScrollbarMarks
+            ? statusColor(summary?.childStatus ?? null)
+            : null;
+      if (!color) return [];
+      return [
+        {
+          id: separator.id,
+          label: t("mods.scrollbar.separatorMark", { name: separator.name }),
+          color,
+        },
+      ];
+    });
+  }, [rows, state, collapsible, summaryBySeparator]);
+
   if (!state) return null;
   const s = state.settings;
   const draggable = !query.trim() && filter === "all" && !selecting;
   const selected = selectedMod ? modById.get(selectedMod) ?? null : null;
-  const selectedSeparator = selectedMod ? separatorEntries.find((sep) => sep.id === selectedMod) ?? null : null;
-  const selectedGroupId = selectedSeparator
-    ? selectedSeparator.id
-    : selectedMod
-      ? groupByModId.get(selectedMod) ?? null
-      : null;
-  const selectedGroupSeparator = selectedGroupId
-    ? separatorEntries.find((sep) => sep.id === selectedGroupId) ?? null
-    : null;
-  const selectedModInCollapsedGroup = Boolean(
-    !selectedSeparator &&
-      selectedMod &&
-      modById.has(selectedMod) &&
-      selectedGroupSeparator &&
-      selectedGroupSeparator.collapsed &&
-      collapsible &&
-      !filtering,
-  );
-  const highlightGroupId = s.separatorHighlightGroup
-    ? hoveredSeparator ?? selectedSeparator?.id ?? null
-    : null;
   const checkedModIds = [...checked].filter((id) => modById.has(id));
   const updates = mods.filter((m) => m.update?.available).length;
   const active = mods.filter((m) => m.enabled).length;
@@ -875,41 +1166,6 @@ export function ModsPage() {
         : [...checked, menuMod.id]
       : [menuMod.id]
     : [];
-
-  const marks = rows.flatMap((row, index) => {
-    const top = ((index + 0.5) / rows.length) * 100;
-    if (row.kind === "mod") {
-      if (!s.modScrollbarMarks) return [];
-      const color = statusColor(modStatus(row.mod));
-      if (!color) return [];
-      return [
-        {
-          id: row.mod.id,
-          label: t("mods.scrollbar.modMark", { name: row.mod.name }),
-          color,
-          top,
-        },
-      ];
-    }
-    const separator = row.separator;
-    const summary = summaryBySeparator.get(separator.id);
-    const childStatusColor =
-      separator.collapsed && collapsible && !separator.color && s.modScrollbarMarks
-        ? statusColor(summary?.childStatus ?? null)
-        : null;
-    const color =
-      s.separatorScrollbarColors && separator.color
-        ? separator.color
-        : childStatusColor ?? "var(--color-dim)";
-    return [
-      {
-        id: separator.id,
-        label: t("mods.scrollbar.separatorMark", { name: separator.name }),
-        color,
-        top,
-      },
-    ];
-  });
 
   const clearSelection = () => {
     setChecked(new Set());
@@ -1060,15 +1316,20 @@ export function ModsPage() {
     setColorDialog(null);
   };
 
-  const openSendDialog = (modIds: string[]) => {
-    const ids = modIds.filter((id) => modById.has(id));
-    if (!ids.length || separatorEntries.length === 0) return;
-    setSendDialog({ modIds: ids });
+  const openSendDialog = (
+    ids: string[],
+    excludeSeparatorId?: string,
+    separatorName?: string,
+  ) => {
+    const validIds = ids.filter((id) => modById.has(id) || separatorIds.has(id));
+    const targets = separatorEntries.filter((separator) => separator.id !== excludeSeparatorId);
+    if (!validIds.length || targets.length === 0) return;
+    setSendDialog({ ids: validIds, excludeSeparatorId, separatorName });
   };
 
   const sendToSeparator = async (separatorId: string) => {
     if (!sendDialog) return;
-    const next = await run(() => api.sendModsToSeparator(sendDialog.modIds, separatorId));
+    const next = await run(() => api.sendModsToSeparator(sendDialog.ids, separatorId));
     if (!next) return;
     setState(next);
     setSendDialog(null);
@@ -1211,15 +1472,6 @@ export function ModsPage() {
       return;
     }
     await reorderTo(arrayMove(ids, from, to));
-  };
-
-  const scrollToEntry = (id: string) => {
-    const container = scrollRef.current;
-    if (!container) return;
-    const row = Array.from(container.querySelectorAll<HTMLElement>("[data-entry-id]")).find(
-      (element) => element.dataset.entryId === id,
-    );
-    row?.scrollIntoView({ block: "center" });
   };
 
   const menuGroups = (entry: { mod: ModView; ids: string[] }): DropdownItem[][] => {
@@ -1432,7 +1684,18 @@ export function ModsPage() {
       : filtering
         ? t("mods.separator.collapseFiltered")
         : undefined;
+    const moveDisabled = !draggable;
+    const moveHint = moveDisabled ? t("mods.separator.moveUnavailable") : undefined;
     const allIds = separatorEntries.map((entry) => entry.id);
+    const otherIds = allIds.filter((id) => id !== separator.id);
+    const atTop = index <= 0;
+    const atBottom = index < 0 || index >= entries.length - 1;
+    const sendDisabled = moveDisabled || separatorEntries.length <= 1;
+    const sendHint = moveDisabled
+      ? moveHint
+      : separatorEntries.length <= 1
+        ? t("mods.separator.sendNoTargets")
+        : undefined;
     return [
       [
         {
@@ -1442,11 +1705,29 @@ export function ModsPage() {
           onSelect: () => setRenameDialog(separator),
         },
         {
-          key: "remove",
-          label: t("mods.separator.remove"),
-          icon: <Trash2 size={14} />,
-          danger: true,
-          onSelect: () => void removeEntries([separator.id]),
+          key: "create",
+          label: t("mods.separator.create"),
+          icon: <Plus size={14} />,
+          disabled: moveDisabled,
+          hint: moveHint,
+          submenu: [
+            {
+              key: "create-above",
+              label: t("mods.separator.menuAbove"),
+              icon: <ChevronUp size={14} />,
+              disabled: moveDisabled,
+              hint: moveHint,
+              onSelect: () => setCreateDialog({ aboveId: separator.id }),
+            },
+            {
+              key: "create-below",
+              label: t("mods.separator.menuBelow"),
+              icon: <ChevronDown size={14} />,
+              disabled: moveDisabled,
+              hint: moveHint,
+              onSelect: () => setCreateDialog({ aboveId: entries[index + 1]?.id ?? null }),
+            },
+          ],
         },
       ],
       [
@@ -1456,85 +1737,120 @@ export function ModsPage() {
           icon: <Palette size={14} />,
           onSelect: () => setColorDialog(separator),
         },
-        ...(separator.color
-          ? [
-              {
-                key: "reset-color",
-                label: t("mods.separator.resetColor"),
-                icon: <RefreshCcw size={14} />,
-                onSelect: () => void applySeparatorColor(separator, null),
-              },
-            ]
-          : []),
+        {
+          key: "move",
+          label: t("mods.separator.moveMenu"),
+          icon: <Move size={14} />,
+          disabled: moveDisabled,
+          hint: moveHint,
+          submenu: [
+            {
+              key: "up",
+              label: t("mods.menu.moveUp"),
+              icon: <ChevronUp size={14} />,
+              disabled: moveDisabled || atTop,
+              hint: moveHint,
+              onSelect: () => void moveEntry(separator.id, index - 1),
+            },
+            {
+              key: "top",
+              label: t("mods.menu.moveTop"),
+              icon: <ChevronsUp size={14} />,
+              disabled: moveDisabled || atTop,
+              hint: moveHint,
+              onSelect: () => void moveEntry(separator.id, 0),
+            },
+            {
+              key: "down",
+              label: t("mods.menu.moveDown"),
+              icon: <ChevronDown size={14} />,
+              disabled: moveDisabled || atBottom,
+              hint: moveHint,
+              onSelect: () => void moveEntry(separator.id, index + 1),
+            },
+            {
+              key: "bottom",
+              label: t("mods.menu.moveBottom"),
+              icon: <ChevronsDown size={14} />,
+              disabled: moveDisabled || atBottom,
+              hint: moveHint,
+              onSelect: () => void moveEntry(separator.id, entries.length - 1),
+            },
+            {
+              key: "priority",
+              label: t("mods.separator.moveToPriority"),
+              icon: <ArrowRight size={14} />,
+              separated: true,
+              disabled: moveDisabled,
+              hint: moveHint,
+              onSelect: () => setPriorityDialog(separator),
+            },
+            {
+              key: "send",
+              label: t("mods.separator.sendAction"),
+              icon: <FolderInput size={14} />,
+              disabled: sendDisabled,
+              hint: sendHint,
+              onSelect: () => openSendDialog([separator.id], separator.id, separator.name),
+            },
+          ],
+        },
+        {
+          key: "collapse",
+          label: t("mods.separator.collapseMenu"),
+          icon: <ChevronsDown size={14} />,
+          submenu: [
+            {
+              key: "collapse-toggle",
+              label: separator.collapsed ? t("mods.separator.expandAction") : t("mods.separator.collapseAction"),
+              icon: separator.collapsed ? <ChevronsUp size={14} /> : <ChevronsDown size={14} />,
+              disabled: collapseDisabled,
+              hint: collapseHint,
+              onSelect: () => void setCollapsedEntries([separator.id], !separator.collapsed),
+            },
+            {
+              key: "collapse-others",
+              label: t("mods.separator.collapseOthers"),
+              icon: <ChevronsDown size={14} />,
+              disabled: collapseDisabled || otherIds.length === 0,
+              hint: collapseHint,
+              onSelect: () => void setCollapsedEntries(otherIds, true),
+            },
+            {
+              key: "collapse-all",
+              label: t("mods.separator.collapseAll"),
+              icon: <ChevronsDown size={14} />,
+              separated: true,
+              disabled: collapseDisabled || allIds.length === 0,
+              hint: collapseHint,
+              onSelect: () => void setCollapsedEntries(allIds, true),
+            },
+            {
+              key: "expand-all",
+              label: t("mods.separator.expandAll"),
+              icon: <ChevronsUp size={14} />,
+              disabled: collapseDisabled || allIds.length === 0,
+              hint: collapseHint,
+              onSelect: () => void setCollapsedEntries(allIds, false),
+            },
+          ],
+        },
       ],
-      ...(draggable
-        ? [
-            [
-              ...(index > 0
-                ? [
-                    {
-                      key: "up",
-                      label: t("mods.menu.moveUp"),
-                      icon: <ChevronUp size={14} />,
-                      onSelect: () => void moveEntry(separator.id, index - 1),
-                    },
-                    {
-                      key: "top",
-                      label: t("mods.menu.moveTop"),
-                      icon: <ChevronsUp size={14} />,
-                      onSelect: () => void moveEntry(separator.id, 0),
-                    },
-                  ]
-                : []),
-              ...(index >= 0 && index < entries.length - 1
-                ? [
-                    {
-                      key: "down",
-                      label: t("mods.menu.moveDown"),
-                      icon: <ChevronDown size={14} />,
-                      onSelect: () => void moveEntry(separator.id, index + 1),
-                    },
-                    {
-                      key: "bottom",
-                      label: t("mods.menu.moveBottom"),
-                      icon: <ChevronsDown size={14} />,
-                      onSelect: () => void moveEntry(separator.id, entries.length - 1),
-                    },
-                  ]
-                : []),
-              {
-                key: "create-above",
-                label: t("mods.separator.createAbove"),
-                icon: <FolderTree size={14} />,
-                onSelect: () => setCreateDialog({ aboveId: separator.id }),
-              },
-            ],
-          ]
-        : []),
       [
         {
-          key: "collapse-toggle",
-          label: separator.collapsed ? t("mods.separator.expandAction") : t("mods.separator.collapseAction"),
-          icon: separator.collapsed ? <ChevronsUp size={14} /> : <ChevronsDown size={14} />,
-          disabled: collapseDisabled,
-          hint: collapseHint,
-          onSelect: () => void setCollapsedEntries([separator.id], !separator.collapsed),
+          key: "info",
+          label: t("mods.separator.info"),
+          icon: <Info size={14} />,
+          onSelect: () => setInfoDialog(separator),
         },
+      ],
+      [
         {
-          key: "collapse-all",
-          label: t("mods.separator.collapseAll"),
-          icon: <ChevronsDown size={14} />,
-          disabled: collapseDisabled || allIds.length === 0,
-          hint: collapseHint,
-          onSelect: () => void setCollapsedEntries(allIds, true),
-        },
-        {
-          key: "expand-all",
-          label: t("mods.separator.expandAll"),
-          icon: <ChevronsUp size={14} />,
-          disabled: collapseDisabled || allIds.length === 0,
-          hint: collapseHint,
-          onSelect: () => void setCollapsedEntries(allIds, false),
+          key: "remove",
+          label: t("mods.separator.remove"),
+          icon: <Trash2 size={14} />,
+          danger: true,
+          onSelect: () => void removeEntries([separator.id]),
         },
       ],
     ];
@@ -1823,7 +2139,7 @@ export function ModsPage() {
               e.preventDefault();
               openBackgroundMenu(e.clientX, e.clientY, e.currentTarget, null);
             }}
-            className="h-full overflow-y-auto border-t border-line"
+            className="mod-list-scroll h-full overflow-y-auto border-t border-line"
           >
             {entries.length === 0 ? (
               <Empty icon={<Package size={44} />} title={t("mods.empty.title")}>
@@ -1838,13 +2154,6 @@ export function ModsPage() {
                     if (row.kind === "separator") {
                       const separator = row.separator;
                       const expanded = !collapsible || filtering || !separator.collapsed;
-                      const highlightedGroup =
-                        s.separatorHighlightGroup &&
-                        (hoveredSeparator === separator.id || selectedSeparator?.id === separator.id);
-                      const collapsedSelection =
-                        s.separatorHighlightGroup &&
-                        selectedModInCollapsedGroup &&
-                        selectedGroupId === separator.id;
                       const summary =
                         s.separatorSummary && collapsible && !filtering && separator.collapsed
                           ? summaryBySeparator.get(separator.id) ?? null
@@ -1861,8 +2170,6 @@ export function ModsPage() {
                           checked={checked.has(separator.id)}
                           selecting={selecting}
                           draggable={draggable}
-                          highlightedGroup={highlightedGroup}
-                          collapsedSelection={collapsedSelection}
                           summary={summary}
                           onToggleCollapse={() => {
                             if (collapsible && !filtering) {
@@ -1875,25 +2182,15 @@ export function ModsPage() {
                           onContextMenu={(x, y, trigger, returnFocus) =>
                             openSeparatorMenu(separator, x, y, trigger, returnFocus)
                           }
-                          onHover={(hovering) =>
-                            setHoveredSeparator((current) =>
-                              hovering ? separator.id : current === separator.id ? null : current,
-                            )
-                          }
                         />
                       );
                     }
                     const m = row.mod;
-                    const highlighted =
-                      s.separatorHighlightGroup &&
-                      highlightGroupId !== null &&
-                      groupByModId.get(m.id) === highlightGroupId;
                     return (
                       <ModRow
                         key={`mod:${m.id}`}
                         mod={m}
                         selected={m.id === selectedMod}
-                        highlighted={highlighted}
                         draggable={draggable}
                         selecting={selecting}
                         checked={checked.has(m.id)}
@@ -1908,19 +2205,7 @@ export function ModsPage() {
             )}
             {entries.length > 1 && <p className="px-5 py-4 text-xs leading-relaxed text-dim">{t("mods.sort.hint")}</p>}
           </div>
-          {marks.length > 0 && (
-            <div className="pointer-events-none absolute inset-y-0 right-3 w-2">
-              {marks.map((mark) => (
-                <IconButton
-                  key={mark.id}
-                  label={mark.label}
-                  onClick={() => scrollToEntry(mark.id)}
-                  className="pointer-events-auto absolute! h-2! w-2! rounded-sm! p-0! transition-transform hover:scale-150"
-                  style={{ top: `${mark.top}%`, transform: "translateY(-50%)", backgroundColor: mark.color }}
-                />
-              ))}
-            </div>
-          )}
+          <ModListScrollbar containerRef={scrollRef} rows={rows} marks={markDescriptors} />
         </div>
       </section>
       {selected && <ModDetail key={selected.id} mod={selected} />}
@@ -1985,27 +2270,54 @@ export function ModsPage() {
             </Button>
           }
         >
-          <p className="mb-3 text-sm text-muted">{t("mods.separator.sendHint")}</p>
+          <p className="mb-3 text-sm text-muted">
+            {sendDialog.excludeSeparatorId
+              ? t("mods.separator.sendSeparatorHint", { name: sendDialog.separatorName ?? "" })
+              : t("mods.separator.sendHint")}
+          </p>
           <div className="space-y-1">
-            {separatorEntries.map((separator) => (
-              <Button
-                key={separator.id}
-                variant="ghost"
-                className="w-full justify-start! gap-2"
-                onClick={() => void sendToSeparator(separator.id)}
-              >
-                <span
-                  className="h-3 w-3 shrink-0 rounded-sm border border-line-strong"
-                  style={{ backgroundColor: separator.color ?? "transparent" }}
-                />
-                <span className="truncate">{separator.name}</span>
-                <span className="ml-auto shrink-0 font-mono text-xs text-dim">
-                  {childrenBySeparator.get(separator.id)?.length ?? 0}
-                </span>
-              </Button>
-            ))}
+            {separatorEntries
+              .filter((separator) => separator.id !== sendDialog.excludeSeparatorId)
+              .map((separator) => (
+                <Button
+                  key={separator.id}
+                  variant="ghost"
+                  className="w-full justify-start! gap-2"
+                  onClick={() => void sendToSeparator(separator.id)}
+                >
+                  <span
+                    className="h-3 w-3 shrink-0 rounded-sm border border-line-strong"
+                    style={{ backgroundColor: separator.color ?? "transparent" }}
+                  />
+                  <span className="truncate">{separator.name}</span>
+                  <span className="ml-auto shrink-0 font-mono text-xs text-dim">
+                    {childrenBySeparator.get(separator.id)?.length ?? 0}
+                  </span>
+                </Button>
+              ))}
           </div>
         </Modal>
+      )}
+      {priorityDialog && (
+        <PriorityDialog
+          key={`priority:${priorityDialog.id}:${priorityDialog.priority}`}
+          separator={priorityDialog}
+          max={entries.length}
+          onCancel={() => setPriorityDialog(null)}
+          onSubmit={async (position) => {
+            await moveEntry(priorityDialog.id, position - 1);
+            setPriorityDialog(null);
+          }}
+        />
+      )}
+      {infoDialog && (
+        <SeparatorInfoDialog
+          key={`info:${infoDialog.id}`}
+          separator={infoDialog}
+          modCount={childrenBySeparator.get(infoDialog.id)?.length ?? 0}
+          enabledCount={(childrenBySeparator.get(infoDialog.id) ?? []).filter((mod) => mod.enabled).length}
+          onClose={() => setInfoDialog(null)}
+        />
       )}
     </div>
   );
