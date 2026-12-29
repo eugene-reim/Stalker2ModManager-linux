@@ -385,6 +385,22 @@ try {
     assert.ok(found, `menu item not found: ${label}`);
   };
   const entryOrder = () => page.evaluate(() => [...document.querySelectorAll("[data-entry-id]")].map((el) => el.getAttribute("data-entry-id")));
+  const parseRgb = (value) => {
+    const match = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const relativeLuminance = ([red, green, blue]) => {
+    const linear = (channel) => {
+      const value = channel / 255;
+      return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+  };
+  const contrastRatio = (first, second) => {
+    const a = relativeLuminance(parseRgb(first));
+    const b = relativeLuminance(parseRgb(second));
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
 
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
@@ -403,7 +419,15 @@ try {
   );
   await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
   await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
-  assert.equal(await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => el.getAttribute("aria-expanded")), "false");
+  assert.equal(
+    await page.$eval('[data-separator-id="Gameplay_separator"] button[aria-expanded]', (el) => el.getAttribute("aria-expanded")),
+    "false",
+  );
+  assert.equal(
+    await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => el.getAttribute("aria-expanded")),
+    null,
+    "aria-expanded belongs on the chevron button, not the role-less row",
+  );
   assert.ok((await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => el.innerText)).includes("6 mods"));
   await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Expand Gameplay"]');
   await page.waitForSelector('[data-mod-id="overhaul"]');
@@ -411,6 +435,20 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Separators:"));
   assert.equal(await page.$('[data-mod-id="overhaul"]'), null, "filter should hide non-matching mods");
   assert.ok(await page.$('[data-separator-id="Gameplay_separator"]'));
+  await sepMenu("Gameplay_separator");
+  await page.waitForSelector('[role="menu"]');
+  const collapseItems = await page.$$eval('[role="menuitem"]', (nodes) =>
+    nodes
+      .filter((node) => /collapse|expand/i.test(node.textContent))
+      .map((node) => ({ label: node.textContent.trim(), disabled: node.getAttribute("aria-disabled") })),
+  );
+  assert.ok(collapseItems.length >= 2, "separator menu should offer collapse actions");
+  assert.ok(
+    collapseItems.every((item) => item.disabled === "true"),
+    `collapse actions must be disabled while filtering: ${JSON.stringify(collapseItems)}`,
+  );
+  await page.keyboard.press("Escape");
+  await menuClosed();
   await clickButton("Hide");
   await page.waitForFunction(() => !document.querySelector('[data-separator-id="Gameplay_separator"]'));
   assert.ok(await page.$('[data-mod-id="hud"]'));
@@ -422,13 +460,47 @@ try {
   await page.waitForSelector('[role="menu"]');
   await clickMenuItem("Select color");
   await page.waitForSelector('[role="dialog"]');
-  await page.click('[role="dialog"] button[aria-label="Use color #2980b9"]');
+  await page.click('[role="dialog"] button[aria-label="Use color #f1c40f"]');
   await clickButton("OK");
   await page.waitForFunction(() => Boolean(document.querySelector('[data-separator-id="Gameplay_separator"]')?.style.backgroundColor));
-  assert.equal(
-    await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => getComputedStyle(el).backgroundColor),
-    "rgb(41, 128, 185)",
+  await delay(250);
+  const brightColors = await page.$eval('[data-separator-id="Gameplay_separator"]', (el) => {
+    const rowStyle = getComputedStyle(el);
+    const button = el.querySelector("button[aria-expanded]");
+    return {
+      background: rowStyle.backgroundColor,
+      text: rowStyle.color,
+      button: button ? getComputedStyle(button).color : "",
+    };
+  });
+  assert.equal(brightColors.background, "rgb(241, 196, 15)");
+  assert.ok(
+    contrastRatio(brightColors.text, brightColors.background) >= 4.5,
+    `row text needs readable contrast on bright preset: ${JSON.stringify(brightColors)}`,
   );
+  assert.ok(
+    contrastRatio(brightColors.button, brightColors.background) >= 4.5,
+    `separator icon must inherit readable contrast: ${JSON.stringify(brightColors)}`,
+  );
+  await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Collapse Gameplay"]');
+  await page.waitForFunction(() => !document.querySelector('[data-mod-id="overhaul"]'));
+  const summaryColors = await page.$$eval('[data-separator-id="Gameplay_separator"] span[title]', (nodes) =>
+    nodes
+      .filter((node) => /(in group|needs attention)/i.test(node.title))
+      .map((node) => {
+        const style = getComputedStyle(node);
+        return { title: node.title, color: style.color, background: style.backgroundColor };
+      }),
+  );
+  assert.ok(summaryColors.length >= 4, `bright separator should show summary badges: ${JSON.stringify(summaryColors)}`);
+  for (const badge of summaryColors) {
+    assert.ok(
+      contrastRatio(badge.color, badge.background) >= 4.5,
+      `summary badge needs readable contrast: ${JSON.stringify(badge)}`,
+    );
+  }
+  await page.click('[data-separator-id="Gameplay_separator"] button[aria-label^="Expand Gameplay"]');
+  await page.waitForSelector('[data-mod-id="overhaul"]');
   await sepMenu("Gameplay_separator");
   await page.waitForSelector('[role="menu"]');
   await clickMenuItem("Rename separator");
@@ -438,6 +510,37 @@ try {
   await clickButton("Rename");
   await page.waitForSelector('[data-separator-id="Utilities_separator"]');
   await clickButton("Select");
+  const separatorCheckbox = '[data-separator-id="Utilities_separator"] [role="checkbox"]';
+  await page.waitForSelector(separatorCheckbox);
+  await delay(200);
+  const checkboxContrast = await page.evaluate((selector) => {
+    const checkbox = document.querySelector(selector);
+    const row = checkbox.closest("[data-separator-id]");
+    const checkboxStyle = getComputedStyle(checkbox);
+    const rowStyle = getComputedStyle(row);
+    return {
+      border: checkboxStyle.borderTopColor,
+      background: checkboxStyle.backgroundColor,
+      rowBackground: rowStyle.backgroundColor,
+    };
+  }, separatorCheckbox);
+  assert.ok(
+    contrastRatio(checkboxContrast.border, checkboxContrast.rowBackground) >= 3,
+    `separator checkbox border needs contrast: ${JSON.stringify(checkboxContrast)}`,
+  );
+  await page.click(separatorCheckbox);
+  await page.waitForFunction(
+    (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor !== "rgba(0, 0, 0, 0)",
+    {},
+    separatorCheckbox,
+  );
+  await delay(250);
+  const checkedBackground = await page.$eval(separatorCheckbox, (el) => getComputedStyle(el).backgroundColor);
+  assert.ok(
+    contrastRatio(checkedBackground, checkboxContrast.rowBackground) >= 4.5,
+    "checked separator checkbox needs a contrasting surface",
+  );
+  await page.click(separatorCheckbox);
   await page.click('[data-mod-id="ue4ss"] [role="checkbox"]');
   await clickButton("Send to separator...");
   await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Send to separator"));

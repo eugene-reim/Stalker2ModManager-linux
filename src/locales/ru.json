@@ -812,5 +812,6 @@
   "settings.modList.scrollbarColorsToggle": "Цветовые метки разделителей в полосе прокрутки",
   "settings.modList.scrollbarMarks": "Статусы модов в полосе прокрутки",
   "settings.modList.scrollbarMarksHint": "Помечать моды с конфликтами, обновлениями или предупреждениями на полосе прокрутки.",
-  "settings.modList.scrollbarMarksToggle": "Показывать статусы модов в полосе прокрутки"
+  "settings.modList.scrollbarMarksToggle": "Показывать статусы модов в полосе прокрутки",
+  "mods.separator.collapseFiltered": "Очистите поиск и фильтры, чтобы сворачивать разделители."
 }

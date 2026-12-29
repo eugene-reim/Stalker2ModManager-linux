@@ -440,11 +440,12 @@ function SeparatorRow({
       contextReturnFocus.current = active;
     }
   };
+  const rowForeground = separator.color ? readableTextOn(separator.color) : undefined;
   const style: CSSProperties = {
     transform: CSS.Translate.toString(transform),
     transition,
-    ...(separator.color
-      ? { backgroundColor: separator.color, color: readableTextOn(separator.color) }
+    ...(separator.color && rowForeground
+      ? { backgroundColor: separator.color, color: rowForeground }
       : {}),
   };
 
@@ -492,6 +493,7 @@ function SeparatorRow({
             checked={checked}
             onChange={() => onToggleCheck(checkboxShift.current)}
             label={t("mods.separator.select", { name: separator.name })}
+            contrastColor={rowForeground}
           />
         </span>
       ) : (
@@ -499,6 +501,7 @@ function SeparatorRow({
           {...attributes}
           {...listeners}
           label={t("mods.separator.move", { name: separator.name })}
+          tone={separator.color ? "current" : "muted"}
           disabled={!draggable}
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
@@ -510,6 +513,7 @@ function SeparatorRow({
       {collapsible && (
         <IconButton
           label={expanded ? t("mods.separator.collapse", { name: separator.name }) : t("mods.separator.expand", { name: separator.name })}
+          tone={separator.color ? "current" : "muted"}
           aria-expanded={expanded}
           disabled={filtering}
           onClick={(e) => {
@@ -530,25 +534,41 @@ function SeparatorRow({
       {summary && (
         <span className="flex shrink-0 items-center gap-1.5">
           {summary.wins > 0 && (
-            <Badge tone="ok" title={t("mods.separator.summary.wins", { count: summary.wins })}>
+            <Badge
+              tone="ok"
+              contrast={Boolean(separator.color)}
+              title={t("mods.separator.summary.wins", { count: summary.wins })}
+            >
               <ArrowUpCircle size={11} />
               {summary.wins}
             </Badge>
           )}
           {summary.loses > 0 && (
-            <Badge tone="danger" title={t("mods.separator.summary.loses", { count: summary.loses })}>
+            <Badge
+              tone="danger"
+              contrast={Boolean(separator.color)}
+              title={t("mods.separator.summary.loses", { count: summary.loses })}
+            >
               <ArrowDownCircle size={11} />
               {summary.loses}
             </Badge>
           )}
           {summary.updates > 0 && (
-            <Badge tone="info" title={t("mods.separator.summary.updates", { count: summary.updates })}>
+            <Badge
+              tone="info"
+              contrast={Boolean(separator.color)}
+              title={t("mods.separator.summary.updates", { count: summary.updates })}
+            >
               <Sparkles size={11} />
               {summary.updates}
             </Badge>
           )}
           {summary.warning && (
-            <Badge tone="danger" title={t("mods.separator.summary.warning")}>
+            <Badge
+              tone="danger"
+              contrast={Boolean(separator.color)}
+              title={t("mods.separator.summary.warning")}
+            >
               <AlertTriangle size={11} />
             </Badge>
           )}
@@ -558,6 +578,7 @@ function SeparatorRow({
         {...menuTriggerProps}
         type="button"
         label={t("mods.separator.menu", { name: separator.name })}
+        tone={separator.color ? "current" : "muted"}
         onClick={(e) => {
           e.stopPropagation();
           menuTriggerProps.onClick(e);
@@ -873,7 +894,7 @@ export function ModsPage() {
     const separator = row.separator;
     const summary = summaryBySeparator.get(separator.id);
     const childStatusColor =
-      separator.collapsed && !separator.color && s.modScrollbarMarks
+      separator.collapsed && collapsible && !separator.color && s.modScrollbarMarks
         ? statusColor(summary?.childStatus ?? null)
         : null;
     const color =
@@ -1405,8 +1426,12 @@ export function ModsPage() {
 
   const separatorMenuGroups = (separator: SeparatorEntry): DropdownItem[][] => {
     const index = entries.findIndex((entry) => entry.id === separator.id);
-    const collapseDisabled = !collapsible;
-    const collapseHint = collapseDisabled ? t("mods.separator.collapseUnavailable") : undefined;
+    const collapseDisabled = !collapsible || filtering;
+    const collapseHint = !collapsible
+      ? t("mods.separator.collapseUnavailable")
+      : filtering
+        ? t("mods.separator.collapseFiltered")
+        : undefined;
     const allIds = separatorEntries.map((entry) => entry.id);
     return [
       [
@@ -1517,8 +1542,12 @@ export function ModsPage() {
 
   const backgroundMenuGroups = (): DropdownItem[][] => {
     const allIds = separatorEntries.map((entry) => entry.id);
-    const collapseDisabled = !collapsible;
-    const collapseHint = collapseDisabled ? t("mods.separator.collapseUnavailable") : undefined;
+    const collapseDisabled = !collapsible || filtering;
+    const collapseHint = !collapsible
+      ? t("mods.separator.collapseUnavailable")
+      : filtering
+        ? t("mods.separator.collapseFiltered")
+        : undefined;
     return [
       ...(draggable
         ? [

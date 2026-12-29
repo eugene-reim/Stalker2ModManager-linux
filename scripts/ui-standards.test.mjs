@@ -327,6 +327,42 @@ test("ColorModal exposes accessible preset, custom and hex controls", () => {
   assert.match(normalize, /\{8\}/);
 });
 
+test("separator contrast derives from theme tokens with WCAG luminance", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const styles = readFileSync("src/styles.css", "utf8");
+  for (const token of ["--color-bg: #121311", "--color-panel: #191a16", "--color-text: #e9e5d8"]) {
+    assert.ok(styles.includes(token), `styles.css must define ${token}`);
+  }
+  assert.match(
+    ui,
+    /const THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
+    "ui.tsx must document theme token constants matching styles.css",
+  );
+  const readable = exportedBlock(ui, "readableTextOn");
+  assert.match(readable, /THEME_COLORS/);
+  assert.match(readable, /relativeLuminance/);
+  assert.match(readable, /contrastRatio/);
+  assert.doesNotMatch(readable, />\s*142/, "contrast must not use the old 0..255 threshold");
+  for (const value of ["0.03928", "2.4", "0.2126", "0.7152", "0.0722", "0.05"]) {
+    assert.ok(ui.includes(value), `ui.tsx must use WCAG contrast value ${value}`);
+  }
+  const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
+  assertIncludes(
+    page,
+    [
+      'tone={separator.color ? "current" : "muted"}',
+      "contrast={Boolean(separator.color)}",
+      "contrastColor={rowForeground}",
+    ],
+    "colored separator contrast",
+  );
+  assertIncludes(
+    page,
+    ["collapseDisabled = !collapsible || filtering", "mods.separator.collapseFiltered"],
+    "collapse menus disabled while filtering",
+  );
+});
+
 test("ModsPage consumes ordered entries and separator commands", () => {
   const page = readFileSync("src/pages/ModsPage.tsx", "utf8");
   for (const value of [

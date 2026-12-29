@@ -812,5 +812,6 @@
   "settings.modList.scrollbarColorsToggle": "Color separator marks in scroll bar",
   "settings.modList.scrollbarMarks": "Mod status marks in scroll bar",
   "settings.modList.scrollbarMarksHint": "Mark mods with conflicts, updates or warnings on the scrollbar rail.",
-  "settings.modList.scrollbarMarksToggle": "Show mod status marks in scroll bar"
+  "settings.modList.scrollbarMarksToggle": "Show mod status marks in scroll bar",
+  "mods.separator.collapseFiltered": "Clear the search and filters to collapse separators."
 }

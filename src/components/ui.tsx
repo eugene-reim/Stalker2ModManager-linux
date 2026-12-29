@@ -4,6 +4,7 @@ import {
   useId,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type HTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
@@ -40,16 +41,23 @@ export const Button = forwardRef<
 
 export const IconButton = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md"; tone?: "muted" | "dim" }
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    label: string;
+    size?: "sm" | "md";
+    tone?: "muted" | "dim" | "current";
+  }
 >(function IconButton({ label, size = "sm", tone = "muted", children, className = "", ...rest }, ref) {
   const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
-  const toneClass = tone === "dim" ? "text-dim" : "text-muted";
+  const toneClass =
+    tone === "current"
+      ? "text-current hover:bg-black/15 hover:text-current"
+      : `${tone === "dim" ? "text-dim" : "text-muted"} hover:bg-hover hover:text-text`;
   return (
     <button
       ref={ref}
       aria-label={label}
       title={label}
-      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md ${toneClass} transition-colors hover:bg-hover hover:text-text disabled:opacity-40 ${className}`}
+      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md ${toneClass} transition-colors disabled:opacity-40 ${className}`}
       {...rest}
     >
       {children}
@@ -94,6 +102,7 @@ export function Checkbox({
   onChange,
   label,
   disabled,
+  contrastColor,
   "aria-describedby": describedBy,
 }: {
   checked: boolean;
@@ -101,9 +110,19 @@ export function Checkbox({
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
+  contrastColor?: string;
   "aria-describedby"?: string;
 }) {
   const active = checked || indeterminate;
+  const contrastStyle: CSSProperties | undefined = contrastColor
+    ? active
+      ? {
+          borderColor: contrastColor,
+          backgroundColor: contrastColor,
+          color: readableTextOn(contrastColor),
+        }
+      : { borderColor: contrastColor, color: "transparent" }
+    : undefined;
   return (
     <button
       type="button"
@@ -113,14 +132,19 @@ export function Checkbox({
       aria-describedby={describedBy}
       title={label}
       disabled={disabled}
+      style={contrastStyle}
       onClick={(e) => {
         e.stopPropagation();
         onChange(!checked);
       }}
       className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border transition-colors disabled:opacity-40 ${
-        active
-          ? "border-accent/70 bg-accent-soft text-accent"
-          : "border-line-strong bg-transparent text-transparent hover:border-accent/60 hover:bg-accent-soft/40"
+        contrastColor
+          ? active
+            ? "bg-transparent"
+            : "bg-transparent text-transparent hover:opacity-80"
+          : active
+            ? "border-accent/70 bg-accent-soft text-accent"
+            : "border-line-strong bg-transparent text-transparent hover:border-accent/60 hover:bg-accent-soft/40"
       }`}
     >
       {indeterminate ? <Minus size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />}
@@ -136,12 +160,31 @@ const tones: Record<Tone, string> = {
   danger: "bg-danger-soft text-danger border-danger/30",
   info: "bg-info-soft text-info border-info/30",
 };
+const solidTones: Record<Tone, string> = {
+  neutral: "bg-bg text-muted border-line-strong",
+  accent: "bg-bg text-accent border-accent/60",
+  ok: "bg-bg text-ok border-ok/60",
+  danger: "bg-bg text-danger border-danger/60",
+  info: "bg-bg text-info border-info/60",
+};
 
-export function Badge({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+export function Badge({
+  tone = "neutral",
+  contrast = false,
+  children,
+  title,
+}: {
+  tone?: Tone;
+  contrast?: boolean;
+  children: ReactNode;
+  title?: string;
+}) {
   return (
     <span
       title={title}
-      className={`inline-flex h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] uppercase tracking-wide ${tones[tone]}`}
+      className={`inline-flex h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] uppercase tracking-wide ${
+        contrast ? solidTones[tone] : tones[tone]
+      }`}
     >
       {children}
     </span>
@@ -477,6 +520,14 @@ const COLOR_PRESETS = [
   "#5d4037",
 ];
 
+// Mirrors the --color-bg, --color-panel and --color-text tokens in
+// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
+const THEME_COLORS = {
+  bg: "#121311",
+  panel: "#191a16",
+  text: "#e9e5d8",
+} as const;
+
 export function normalizeHexColor(value: string): string | null {
   const raw = value.trim();
   if (!raw) return null;
@@ -485,18 +536,46 @@ export function normalizeHexColor(value: string): string | null {
   return withHash.toLowerCase();
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+  return [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function srgbToLinear(channel: number): number {
+  const value = channel / 255;
+  return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance([red, green, blue]: [number, number, number]): number {
+  return 0.2126 * srgbToLinear(red) + 0.7152 * srgbToLinear(green) + 0.0722 * srgbToLinear(blue);
+}
+
+function contrastRatio(first: number, second: number): number {
+  const lighter = Math.max(first, second);
+  const darker = Math.min(first, second);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 export function readableTextOn(color: string | null | undefined): string {
   const hex = color ? normalizeHexColor(color) : null;
   if (!hex) return "var(--color-text)";
-  const red = parseInt(hex.slice(1, 3), 16);
-  const green = parseInt(hex.slice(3, 5), 16);
-  const blue = parseInt(hex.slice(5, 7), 16);
+  const [red, green, blue] = hexToRgb(hex);
   const alpha = hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1;
-  const panel = [0x19, 0x1a, 0x16];
-  const blend = (channel: number, base: number) => channel * alpha + base * (1 - alpha);
-  const luminance =
-    0.2126 * blend(red, panel[0]) + 0.7152 * blend(green, panel[1]) + 0.0722 * blend(blue, panel[2]);
-  return luminance > 142 ? "#14140f" : "#f5f1e4";
+  const panel = hexToRgb(THEME_COLORS.panel);
+  const blended: [number, number, number] = [
+    red * alpha + panel[0] * (1 - alpha),
+    green * alpha + panel[1] * (1 - alpha),
+    blue * alpha + panel[2] * (1 - alpha),
+  ];
+  const background = relativeLuminance(blended);
+  const dark = relativeLuminance(hexToRgb(THEME_COLORS.bg));
+  const light = relativeLuminance(hexToRgb(THEME_COLORS.text));
+  return contrastRatio(light, background) >= contrastRatio(dark, background)
+    ? THEME_COLORS.text
+    : THEME_COLORS.bg;
 }
 
 export function ColorModal({
