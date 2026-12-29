@@ -70,10 +70,15 @@ export function nextActiveIndex(items, active, delta) {
   return index;
 }
 
-export function typeaheadIndex(items, query, startIndex) {
+export function typeaheadIndex(items, query, startIndex, includeStart = false) {
   const needle = query.trim().toLowerCase();
   if (!needle || !items.length) return null;
-  const start = startIndex === null || startIndex < 0 ? 0 : (startIndex + 1) % items.length;
+  const start =
+    startIndex === null || startIndex < 0
+      ? 0
+      : includeStart
+        ? startIndex % items.length
+        : (startIndex + 1) % items.length;
   const find = (match) => {
     for (let offset = 0; offset < items.length; offset += 1) {
       const index = (start + offset) % items.length;
@@ -84,6 +89,21 @@ export function typeaheadIndex(items, query, startIndex) {
     return null;
   };
   return find((label) => label.startsWith(needle)) ?? find((label) => label.includes(needle));
+}
+
+export function nextTypeaheadQuery(buffer, input) {
+  const char = input.toLowerCase();
+  if (char.length !== 1) return { query: buffer, cycle: false, extend: false };
+  const cycle = buffer.length > 0 && [...buffer].every((existing) => existing === char);
+  return {
+    query: cycle ? char : buffer + char,
+    cycle,
+    extend: buffer.length > 0 && !cycle,
+  };
+}
+
+export function shouldResetTypeahead(key) {
+  return key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End";
 }
 
 export const DROPDOWN_MAX_WIDTH = 352;

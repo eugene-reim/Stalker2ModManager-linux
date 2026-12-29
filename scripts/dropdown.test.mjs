@@ -7,6 +7,8 @@ import {
   edgeActiveIndex,
   initialActiveIndex,
   nextActiveIndex,
+  nextTypeaheadQuery,
+  shouldResetTypeahead,
   shouldRestoreFocus,
   typeaheadIndex,
 } from "../src/components/dropdown-logic.mjs";
@@ -181,6 +183,52 @@ test("typeaheadIndex prefers a prefix match over an earlier substring match", ()
   assert.equal(typeaheadIndex(items, "up", 2), 2);
 });
 
+test("nextTypeaheadQuery cycles repeated same characters and extends on a different character", () => {
+  const items = [{ label: "Open" }, { label: "Options" }, { label: "Overlay" }];
+  let step = nextTypeaheadQuery("", "o");
+  assert.deepEqual(step, { query: "o", cycle: false, extend: false });
+  let active = typeaheadIndex(items, step.query, null, step.extend);
+  assert.equal(active, 0);
+
+  step = nextTypeaheadQuery(step.query, "o");
+  assert.deepEqual(step, { query: "o", cycle: true, extend: false });
+  active = typeaheadIndex(items, step.query, active, step.extend);
+  assert.equal(active, 1, "repeated initial character must cycle to the next match");
+  active = typeaheadIndex(items, step.query, active, step.extend);
+  assert.equal(active, 2, "repeated initial character must keep cycling");
+  active = typeaheadIndex(items, step.query, active, step.extend);
+  assert.equal(active, 0, "cycling must wrap around the matches");
+
+  step = nextTypeaheadQuery("o", "p");
+  assert.deepEqual(step, { query: "op", cycle: false, extend: true });
+  assert.equal(
+    typeaheadIndex(items, step.query, 0, step.extend),
+    0,
+    "an extended query keeps a current match that still matches",
+  );
+  step = nextTypeaheadQuery(step.query, "t");
+  assert.deepEqual(step, { query: "opt", cycle: false, extend: true });
+  assert.equal(typeaheadIndex(items, step.query, 0, step.extend), 1, "extended query narrows to Options");
+});
+
+test("Arrow, Home and End clear the typeahead buffer so later typing starts fresh", () => {
+  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+    assert.equal(shouldResetTypeahead(key), true, `${key} must clear the typeahead buffer`);
+  }
+  assert.equal(shouldResetTypeahead("o"), false);
+  assert.equal(shouldResetTypeahead("Enter"), false);
+
+  const items = [{ label: "Open" }, { label: "Options" }, { label: "Close" }];
+  const stale = nextTypeaheadQuery("o", "p");
+  assert.equal(stale.query, "op");
+  assert.equal(typeaheadIndex(items, `${stale.query}p`, -1), null);
+
+  const resetBuffer = shouldResetTypeahead("ArrowDown") ? "" : stale.query;
+  const fresh = nextTypeaheadQuery(resetBuffer, "p");
+  assert.deepEqual(fresh, { query: "p", cycle: false, extend: false });
+  assert.equal(typeaheadIndex(items, fresh.query, null, fresh.extend), 0);
+});
+
 test("clampDropdownMinWidth caps trigger width at 352px and viewport margin", () => {
   assert.equal(clampDropdownMinWidth(600, 1000), 352);
   assert.equal(clampDropdownMinWidth(600, 300), 284);
@@ -213,6 +261,8 @@ test("dropdown logic is plain ESM with declarations and no .ts imports", () => {
     "nextActiveIndex",
     "edgeActiveIndex",
     "typeaheadIndex",
+    "nextTypeaheadQuery",
+    "shouldResetTypeahead",
     "shouldRestoreFocus",
   ]) {
     assert.match(logic, new RegExp(`export (function|const) ${name}\\b`));
@@ -244,6 +294,10 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
   assert.match(source, /nextActiveIndex/);
   assert.match(source, /edgeActiveIndex/);
   assert.match(source, /typeaheadIndex/);
+  assert.match(source, /nextTypeaheadQuery/);
+  assert.match(source, /shouldResetTypeahead/);
+  assert.match(source, /aria-label=\{label \?\? heading\}/);
+  assert.doesNotMatch(source, /aria-label=\{heading \?\? label\}/);
   assert.match(source, /initialActiveIndex/);
   assert.match(source, /computeDropdownPosition/);
   assert.match(source, /clampDropdownMinWidth/);
@@ -312,6 +366,9 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.match(source, /min-w-0 flex-1 truncate/);
   assert.match(source, /checked: option\.value === value/);
   assert.match(source, /disabled: option\.disabled/);
+  assert.match(source, /enabled:hover:border-border-control/);
+  assert.match(source, /enabled:hover:bg-elevated/);
+  assert.doesNotMatch(source, /(^|[^:])hover:(?:border-border-control|bg-elevated)/);
   assert.doesNotMatch(source, /<Menu\b/);
   assert.doesNotMatch(source, /from "\.\/Menu"/);
   assert.doesNotMatch(source, /focus-visible:|focus:border-accent|focus:outline-none/);

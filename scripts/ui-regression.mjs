@@ -141,6 +141,29 @@ try {
   const menuLabels = () => page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim()));
   const menuClosed = () => page.waitForFunction(() => !document.querySelector('[role="menu"]'));
   const waitRoleFocus = (role) => page.waitForFunction((role) => document.activeElement?.getAttribute("role") === role, {}, role);
+  const activeMenuItem = () =>
+    page.evaluate(() => {
+      const menu = document.querySelector('[role="menu"]');
+      const id = menu?.getAttribute("aria-activedescendant");
+      const row = id ? document.getElementById(id) : null;
+      return {
+        id,
+        label: row?.textContent.trim() ?? null,
+        boxShadow: row ? getComputedStyle(row).boxShadow : null,
+      };
+    });
+  const activeListboxOption = () =>
+    page.evaluate(() => {
+      const menu = document.querySelector('[role="listbox"]');
+      const id = menu?.getAttribute("aria-activedescendant");
+      const option = id ? document.getElementById(id) : null;
+      return {
+        id,
+        label: option?.textContent.trim() ?? null,
+        selected: option?.getAttribute("aria-selected") ?? null,
+        boxShadow: option ? getComputedStyle(option).boxShadow : null,
+      };
+    });
   const rowPoint = async (id, avoidMenu) =>
     page.evaluate(
       ({ id, avoidMenu }) => {
@@ -360,6 +383,128 @@ try {
   await realLeftClickRow("overhaul", true);
   await menuClosed();
   console.log("PASS left click outside closes the row menu");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.focus(moreButton);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("F10");
+  await page.keyboard.up("Shift");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  const keyboardShiftRowMenu = await activeMenuItem();
+  assert.notEqual(keyboardShiftRowMenu.boxShadow, "none", "Shift+F10 menu should show the keyboard active ring");
+  await page.focus(moreButton);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("F10");
+  await page.keyboard.up("Shift");
+  await menuClosed();
+  assert.equal((await readTriggerAria(moreButton)).expanded, "false");
+  console.log("PASS Shift+F10 opens and toggles the row menu closed");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("f");
+  const typedContextItem = await activeMenuItem();
+  assert.ok(
+    typedContextItem.label?.startsWith("Files and exclusions"),
+    `context menu typeahead should activate the matching entry, got ${typedContextItem.label}`,
+  );
+  assert.notEqual(typedContextItem.boxShadow, "none", "context menu typeahead should show the active ring");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("m");
+  assert.ok((await activeMenuItem()).label?.startsWith("Move up"), "typeahead should activate the first M entry");
+  await page.keyboard.press("m");
+  assert.ok(
+    (await activeMenuItem()).label?.startsWith("Move to top"),
+    "repeating the same character should cycle to the next matching entry",
+  );
+  await page.keyboard.press("m");
+  assert.ok(
+    (await activeMenuItem()).label?.startsWith("Move down"),
+    "repeating the same character should keep cycling matching entries",
+  );
+  console.log("PASS context menu typeahead moves and cycles the active row");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await realRightClickRow("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("f");
+  const changedContextItem = await activeMenuItem();
+  assert.ok(
+    changedContextItem.label?.startsWith("Files and exclusions"),
+    "precondition: context menu typeahead moved the active row",
+  );
+  assert.notEqual(changedContextItem.boxShadow, "none", "precondition: keyboard typeahead shows the active ring");
+  await realRightClickRow("ue4ss", true);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[role="menu"]')?.getAttribute("aria-label") === "UE4SS" &&
+      document.activeElement === document.querySelector('[role="menu"]'),
+  );
+  const reopenedContextItem = await activeMenuItem();
+  assert.equal(reopenedContextItem.label, "Open", "right-clicking another row should reset the initial active row");
+  assert.equal(reopenedContextItem.boxShadow, "none", "mouse-opened replacement menu must not keep the keyboard ring");
+  console.log("PASS right-clicking another row after typeahead opens fresh active state without a ring");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="ballistics"]');
+  await realRightClickRow("ballistics");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  const outsideRightClickPoint = await page.$eval("h1", (el) => {
+    const box = el.getBoundingClientRect();
+    return { x: box.left + 10, y: box.top + 10 };
+  });
+  await page.mouse.click(outsideRightClickPoint.x, outsideRightClickPoint.y, { button: "right" });
+  await menuClosed();
+  console.log("PASS outside right-click closes the context menu");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await clickButton("Select");
+  await page.waitForSelector('[data-mod-id="overhaul"] [role="checkbox"]');
+  await rowMenu("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await page.waitForFunction(
+    () => document.querySelector('[data-mod-id="overhaul"] [role="checkbox"]')?.getAttribute("aria-checked") === "true",
+  );
+  await page.click('[data-mod-id="overhaul"] [role="checkbox"]');
+  await menuClosed();
+  assert.equal(
+    await page.$eval('[data-mod-id="overhaul"] [role="checkbox"]', (el) => el.getAttribute("aria-checked")),
+    "false",
+    "row checkbox should handle the click after closing the open menu",
+  );
+  await clickButton("Done");
+  console.log("PASS clicking a row checkbox closes an open context menu and toggles once");
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="weight"]');
+  await rowMenu("weight");
+  await page.waitForSelector('[role="menu"]');
+  const optionsRowButton = await page.evaluateHandle(() =>
+    [...document.querySelectorAll('[data-mod-id="weight"] button')].find((el) => el.textContent.includes("Options")),
+  );
+  assert.ok(optionsRowButton.asElement(), "weight row should expose an Options control");
+  await optionsRowButton.asElement().click();
+  await optionsRowButton.dispose();
+  await menuClosed();
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton("Cancel");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  console.log("PASS clicking the row Options control closes an open context menu and opens the dialog");
 
   // Separator parity: create, collapse summary, filter modes, color, send, remove, settings.
   const sepMenu = (id) =>
@@ -722,6 +867,45 @@ try {
   );
   console.log("PASS switching from Shell to Mods menu preserves return focus");
 
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  const staleProfileTrigger = 'header button[aria-haspopup="menu"]:not([aria-label])';
+  await page.click(staleProfileTrigger);
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  await page.click("h1");
+  await realRightClickRow("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  assert.equal(
+    await page.evaluate((selector) => document.activeElement === document.querySelector(selector), staleProfileTrigger),
+    false,
+    "Escape in a later context menu must not restore an unrelated earlier Shell trigger",
+  );
+
+  await open("lang=en");
+  await page.waitForSelector('[data-mod-id="overhaul"]');
+  await page.click(staleProfileTrigger);
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.click("h1");
+  await menuClosed();
+  await realRightClickRow("overhaul");
+  await page.waitForSelector('[role="menu"]');
+  await waitRoleFocus("menu");
+  await page.keyboard.press("Escape");
+  await menuClosed();
+  assert.equal(
+    await page.evaluate((selector) => document.activeElement === document.querySelector(selector), staleProfileTrigger),
+    false,
+    "a later pointer context menu must not restore a trigger remembered by an outside-closed menu",
+  );
+  console.log("PASS later context menu Escape does not restore a stale profile trigger");
+
   // Pointer context menu Tab uses the focusable returnFocus, not the row div.
   await open("lang=en");
   await page.waitForSelector('[data-mod-id="overhaul"]');
@@ -921,6 +1105,18 @@ try {
   assert.equal((await readSelectActive()).activeText, "Game Pass / Xbox", "typeahead must move the active option");
   await page.keyboard.press("ArrowDown");
   assert.equal((await readSelectActive()).activeText, "GOG");
+  await page.keyboard.press("a");
+  assert.equal(
+    (await readSelectActive()).activeText,
+    "Automatic",
+    "ArrowDown must clear the typeahead buffer before later typing",
+  );
+  await page.keyboard.press("Home");
+  assert.equal((await readSelectActive()).activeText, "Steam");
+  await page.keyboard.press("g");
+  assert.equal((await readSelectActive()).activeText, "Game Pass / Xbox");
+  await page.keyboard.press("ArrowDown");
+  assert.equal((await readSelectActive()).activeText, "GOG");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
   const platformState = await page.evaluate((selector) => {
@@ -931,6 +1127,97 @@ try {
   assert.equal(platformState.focused, true, "selection must restore trigger focus");
   assert.equal(platformState.expanded, "false");
   console.log("PASS Select keyboard open/navigation/typeahead/Enter changes the selected value and restores focus");
+
+  await open("lang=en");
+  await clickNav("Settings");
+  await page.waitForSelector(languageSelect);
+  await page.click(languageSelect);
+  await page.waitForSelector('[role="listbox"]');
+  await waitRoleFocus("listbox");
+  const russianOption = await page.evaluateHandle(() =>
+    [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === "Русский"),
+  );
+  const russianBox = await russianOption.asElement().boundingBox();
+  assert.ok(russianBox, "Russian option must be visible for the hover check");
+  await page.mouse.move(russianBox.x + russianBox.width / 2, russianBox.y + russianBox.height / 2);
+  await delay(80);
+  const hoveredOption = await activeListboxOption();
+  assert.equal(hoveredOption.label, "Русский", "hovering an option should make it active");
+  assert.equal(hoveredOption.boxShadow, "none", "hovering an option must not show the keyboard ring");
+  await russianOption.dispose();
+  await page.keyboard.press("Home");
+  assert.equal((await activeListboxOption()).label, "Automatic");
+  await page.keyboard.press(" ");
+  await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.textContent.trim() === "Automatic",
+    {},
+    languageSelect,
+  );
+  assert.equal(await page.$eval(languageSelect, (el) => el.getAttribute("aria-expanded")), "false");
+  console.log("PASS Select hover has no keyboard ring and Space selects once");
+
+  await open("lang=en");
+  await clickNav("Settings");
+  await page.waitForSelector(languageSelect);
+  await page.setViewport({ width: 1320, height: 220 });
+  await page.evaluate((selector) => {
+    const trigger = document.querySelector(selector);
+    const scroller = trigger?.closest(".overflow-y-auto");
+    if (!trigger || !scroller) return;
+    scroller.scrollTop += trigger.getBoundingClientRect().top - 110;
+  }, languageSelect);
+  await delay(100);
+  const anchoredSelect = await page.$eval(languageSelect, (el) => {
+    const rect = el.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom, viewport: window.innerHeight };
+  });
+  assert.ok(
+    anchoredSelect.top > 60 && anchoredSelect.bottom < anchoredSelect.viewport,
+    `Select trigger should sit near the bottom of the short viewport, got ${JSON.stringify(anchoredSelect)}`,
+  );
+  await page.click(languageSelect);
+  await page.waitForSelector('[role="listbox"]');
+  const flippedSelect = await page.evaluate((selector) => {
+    const menu = document.querySelector('[role="listbox"]');
+    const trigger = document.querySelector(selector);
+    const menuRect = menu.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const style = getComputedStyle(menu);
+    return {
+      menuTop: menuRect.top,
+      menuBottom: menuRect.bottom,
+      menuHeight: menuRect.height,
+      scrollHeight: menu.scrollHeight,
+      maxHeight: style.maxHeight,
+      overflowY: style.overflowY,
+      triggerTop: triggerRect.top,
+      viewportHeight: window.innerHeight,
+    };
+  }, languageSelect);
+  assert.ok(
+    flippedSelect.menuBottom <= flippedSelect.triggerTop + 0.5,
+    `Select menu should flip above the trigger: ${JSON.stringify(flippedSelect)}`,
+  );
+  assert.ok(
+    flippedSelect.menuTop >= 0,
+    `flipped Select menu must stay inside the top viewport edge: ${JSON.stringify(flippedSelect)}`,
+  );
+  assert.ok(
+    flippedSelect.menuBottom <= flippedSelect.viewportHeight,
+    `flipped Select menu must stay inside the viewport: ${JSON.stringify(flippedSelect)}`,
+  );
+  assert.notEqual(flippedSelect.maxHeight, "none", "flipped Select menu should cap its max height");
+  assert.equal(flippedSelect.overflowY, "auto", "capped Select menu should scroll its options");
+  assert.ok(
+    flippedSelect.menuHeight < flippedSelect.scrollHeight,
+    `capped Select menu should scroll instead of overflowing: ${JSON.stringify(flippedSelect)}`,
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector('[role="listbox"]'));
+  await page.setViewport({ width: 1320, height: 840 });
+  await delay(100);
+  console.log("PASS Select flips above near the bottom and caps its height");
 
   // Select Tab, Shift+Tab and end-of-list fallback focus movement.
   await open("lang=en");
@@ -1056,6 +1343,9 @@ try {
   assert.equal(profileOpen.checkedActive, true, "initial active profile must be the checked profile");
   assert.equal(profileOpen.directItems, profileOpen.allItems);
   assert.equal(profileOpen.directSeparators, profileOpen.allSeparators);
+  const profileActiveRing = await activeMenuItem();
+  assert.equal(profileActiveRing.label, "Default");
+  assert.notEqual(profileActiveRing.boxShadow, "none", "keyboard-opened profile menu should show the active row ring");
   await page.keyboard.press("h");
   assert.equal(
     await page.evaluate(() => {

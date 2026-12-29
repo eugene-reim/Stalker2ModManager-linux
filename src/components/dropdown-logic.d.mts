@@ -51,7 +51,18 @@ export function typeaheadIndex(
   items: readonly DropdownNavItem[],
   query: string,
   startIndex: number | null,
+  includeStart?: boolean,
 ): number | null;
+
+export interface TypeaheadQueryStep {
+  query: string;
+  cycle: boolean;
+  extend: boolean;
+}
+
+export function nextTypeaheadQuery(buffer: string, input: string): TypeaheadQueryStep;
+
+export function shouldResetTypeahead(key: string): boolean;
 
 export const DROPDOWN_MAX_WIDTH: 352;
 export const DROPDOWN_VIEWPORT_MARGIN: 8;
