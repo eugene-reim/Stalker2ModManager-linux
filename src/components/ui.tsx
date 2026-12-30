@@ -36,7 +36,8 @@ export type SurfaceOn = "surface" | "elevated" | "overlay";
 const SurfaceContext = createContext<SurfaceOn>("surface");
 
 export function useSurfaceOn(on?: SurfaceOn): SurfaceOn {
-  return on ?? useContext(SurfaceContext);
+  const contextOn = useContext(SurfaceContext);
+  return on ?? contextOn;
 }
 
 export function controlBorderClass(on: SurfaceOn): string {
@@ -398,13 +399,16 @@ export function Panel({
         : surface === "raised"
           ? "bg-elevated"
           : "bg-surface";
+  const surfaceOn: SurfaceOn = surface === "raised" ? "elevated" : "surface";
   return (
-    <Tag
-      className={`rounded-lg border ${selected ? "border-border-accent" : "border-border-subtle"} ${surfaceClass} p-4 text-text-primary ${className}`}
-      {...rest}
-    >
-      {children}
-    </Tag>
+    <SurfaceContext.Provider value={surfaceOn}>
+      <Tag
+        className={`rounded-lg border ${selected ? "border-border-accent" : "border-border-subtle"} ${surfaceClass} p-4 text-text-primary ${className}`}
+        {...rest}
+      >
+        {children}
+      </Tag>
+    </SurfaceContext.Provider>
   );
 }
 
@@ -416,21 +420,20 @@ export function CardButton({
   children,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { surface?: "panel" | "raised"; selected?: boolean; on?: SurfaceOn }) {
-  const surfaceOn = useSurfaceOn(on);
+  const ownSurface: SurfaceOn = surface === "raised" ? "elevated" : "surface";
+  const borderSurface = on ?? ownSurface;
   const surfaceClass = surface === "raised" ? "bg-elevated enabled:hover:bg-overlay" : "bg-surface enabled:hover:bg-elevated";
-  const borderClass = selected
-    ? "border-border-accent"
-    : surface === "raised" || surfaceOn !== "surface"
-      ? "border-border-control"
-      : "border-border-strong";
+  const borderClass = selected ? "border-border-accent" : controlBorderClass(borderSurface);
   return (
-    <button
-      type="button"
-      className={`rounded-lg border ${borderClass} ${surfaceClass} px-4 py-3 text-left text-text-primary transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${className}`}
-      {...rest}
-    >
-      {children}
-    </button>
+    <SurfaceContext.Provider value={ownSurface}>
+      <button
+        type="button"
+        className={`rounded-lg border ${borderClass} ${surfaceClass} px-4 py-3 text-left text-text-primary transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${className}`}
+        {...rest}
+      >
+        {children}
+      </button>
+    </SurfaceContext.Provider>
   );
 }
 

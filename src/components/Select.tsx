@@ -79,10 +79,10 @@ export function Select({
             aria-label={ariaLabel}
             title={title}
             disabled={disabled}
-            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control ${controlBorderClass(surfaceOn)} text-left text-text-primary transition-colors disabled:text-text-disabled disabled:opacity-50 ${
+            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors disabled:text-text-disabled disabled:opacity-50 ${
               open
                 ? "border-border-accent shadow-[inset_0_0_0_var(--border-width)_var(--color-border-accent)]"
-                : "enabled:hover:border-border-control enabled:hover:bg-elevated"
+                : `${controlBorderClass(surfaceOn)} enabled:hover:border-border-control enabled:hover:bg-elevated`
             } ${className}`}
           >
             <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-text-tertiary"}`}>

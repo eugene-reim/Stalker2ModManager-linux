@@ -250,8 +250,7 @@ test("shared primitives export the standardized component set", () => {
       "rounded-lg border",
       'surface = "panel"',
       "selected = false",
-      "border-border-strong",
-      "border-border-control",
+      "controlBorderClass(borderSurface)",
       "border-border-accent",
       "bg-surface",
       "bg-elevated",
@@ -989,8 +988,18 @@ test("bordered controls follow the modal overlay surface and disabled state cont
   assert.match(ui, /const SurfaceContext = createContext<SurfaceOn>\("surface"\)/);
   assert.match(
     ui,
+    /export function useSurfaceOn\(on\?: SurfaceOn\): SurfaceOn \{\s*const contextOn = useContext\(SurfaceContext\);\s*return on \?\? contextOn;\s*\}/,
+    "useSurfaceOn must always call useContext before falling back to the prop",
+  );
+  assert.match(
+    ui,
     /export function controlBorderClass\(on: SurfaceOn\): string \{\s*return on === "surface" \? "border-border-strong" : "border-border-control";/,
     "controlBorderClass must use border-control on elevated and overlay surfaces",
+  );
+  assert.match(
+    ui,
+    /function fieldHoverClass\(on: SurfaceOn\): string \{\s*return on === "surface" \? "enabled:hover:border-border-control" : "enabled:hover:bg-elevated";\s*\}/,
+    "fieldHoverClass must guard hover with enabled:",
   );
   assert.match(
     ui,
@@ -1000,19 +1009,36 @@ test("bordered controls follow the modal overlay surface and disabled state cont
   for (const name of ["Button", "Checkbox", "Toggle", "Input", "Textarea", "CardButton", "Radio"]) {
     const block = exportedBlock(ui, name);
     assert.match(block, /on\?: SurfaceOn/, `${name} must accept an on surface prop`);
-    assert.match(block, /useSurfaceOn\(on\)/, `${name} must consume the modal surface context`);
+  }
+  for (const name of ["Button", "Checkbox", "Toggle", "Input", "Textarea", "Radio"]) {
+    assert.match(exportedBlock(ui, name), /useSurfaceOn\(on\)/, `${name} must consume the modal surface context`);
   }
   assert.match(exportedBlock(ui, "Input"), /controlBorderClass\(surfaceOn\)/);
   assert.match(exportedBlock(ui, "Input"), /fieldHoverClass\(surfaceOn\)/);
   assert.match(exportedBlock(ui, "Textarea"), /controlBorderClass\(surfaceOn\)/);
   assert.match(exportedBlock(ui, "Checkbox"), /controlBorderClass\(surfaceOn\)/);
   assert.match(exportedBlock(ui, "Radio"), /controlBorderClass\(surfaceOn\)/);
-  assert.match(exportedBlock(ui, "CardButton"), /surfaceOn !== "surface"/);
   assert.match(exportedBlock(ui, "Toggle"), /var\(--color-border-control\)/);
+  for (const name of ["Panel", "CardButton"]) {
+    const block = exportedBlock(ui, name);
+    assert.match(
+      block,
+      /const surfaceOn: SurfaceOn = surface === "raised" \? "elevated" : "surface";|const ownSurface: SurfaceOn = surface === "raised" \? "elevated" : "surface";/,
+      `${name} must derive its surface context from its own surface prop`,
+    );
+    assert.match(block, /<SurfaceContext\.Provider value=\{(?:surfaceOn|ownSurface)\}>/, `${name} must provide its surface context`);
+  }
+  assert.match(exportedBlock(ui, "CardButton"), /const borderSurface = on \?\? ownSurface;/);
+  assert.match(exportedBlock(ui, "CardButton"), /controlBorderClass\(borderSurface\)/);
   assert.match(select, /import \{[^}]*controlBorderClass[^}]*useSurfaceOn/);
   assert.match(select, /on\?: SurfaceOn/);
   assert.match(select, /useSurfaceOn\(on\)/);
   assert.match(select, /controlBorderClass\(surfaceOn\)/);
+  assert.match(
+    select,
+    /open\s*\?\s*"border-border-accent shadow-\[inset_0_0_0_var\(--border-width\)_var\(--color-border-accent\)\]"\s*:\s*`\$\{controlBorderClass\(surfaceOn\)\} enabled:hover:border-border-control enabled:hover:bg-elevated`/,
+    "Select trigger must keep the open accent border and guard closed hover states",
+  );
   const modal = exportedBlock(ui, "Modal");
   assert.match(modal, /<SurfaceContext\.Provider value="overlay">/);
   assert.match(
