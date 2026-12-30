@@ -27,6 +27,10 @@ For the task lifecycle and SDD adaptations, use `s2mm-task`.
   Doop (canvas `UQg9Sgi3eG`) and show it to the maintainer. Apply the
   maintainer's corrections in Doop and implement in code only after explicit
   approval of the prototype.
+- Keep task prototypes on a dedicated Doop page named for the current task so
+  the maintainer does not search among existing pages. After the prototype is
+  approved and implemented, move the approved screens and components to their
+  main Doop pages and delete the task page.
 - Approved implementation uses Orchestrator and isolated worktrees, with
   independent specification/code review and verification. Build is an explicit
   fallback, not an automatic bypass. See the agent definitions.

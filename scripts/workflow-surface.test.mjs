@@ -51,6 +51,15 @@ test("AGENTS.md is a router", () => {
   assert.ok(has(AGENTS, "docs/BEHAVIOR.md"), "AGENTS.md must point to docs/BEHAVIOR.md");
   assert.ok(has(AGENTS, "s2mm-task"), "AGENTS.md must point to the s2mm-task skill");
   assert.ok(has(AGENTS, "Project instructions override"), "AGENTS.md must state the precedence rule");
+  assert.ok(
+    has(AGENTS, "Keep task prototypes on a dedicated Doop page named for the current task"),
+    "AGENTS.md must require a dedicated Doop page for task prototypes",
+  );
+  assert.match(
+    read(AGENTS),
+    /move the approved screens and components to their\s+main Doop pages and delete the task page/,
+    "AGENTS.md must retire approved task prototype pages",
+  );
 });
 
 test("stale statements are gone", () => {

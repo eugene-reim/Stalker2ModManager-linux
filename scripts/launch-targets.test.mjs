@@ -182,3 +182,28 @@ test("topbar renders the target selector, separate Run button and launch setting
   assert.equal(existsSync("src/pages/ToolsPage.tsx"), false, "ToolsPage implementation must be removed");
   assert.doesNotMatch(store, /export type Page = [^;]*"tools"/, "Page union must not include tools");
 });
+
+test("BEHAVIOR documents launch targets, dialog, icons and removed tools page", () => {
+  const behavior = readFileSync("docs/BEHAVIOR.md", "utf8");
+  const prose = behavior.replace(/\s+/g, " ");
+  for (const text of [
+    "Launch settings",
+    "Настройка запуска",
+    "Configure launch…",
+    "selected target, then the",
+    "Game launch uses the configured working folder",
+    "Hide in the interface hides a target only from the selector and launch menu",
+    "cache/icons/<key>.png",
+    "four-square fallback",
+    "There is no External tools page or sidebar item",
+    "Creating `.desktop` shortcuts (Stage 2)",
+    "VFS is the only launch mode",
+  ]) {
+    assert.ok(prose.includes(text), `docs/BEHAVIOR.md must document ${JSON.stringify(text)}`);
+  }
+  assert.equal(
+    behavior.includes("The top bar has one Run/Stop button"),
+    false,
+    "stale single Run/Stop topbar description must be removed",
+  );
+});

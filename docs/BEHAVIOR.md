@@ -36,6 +36,7 @@ S2MM data directory:
   overwrite/GameRoot/<rel> # Overwrite files for all other game-relative paths
   overwrite/.s2mm-whiteout/<game-rel> # delete markers keyed by full game-relative path
   mangohud.conf           # generated MangoHud overlay config (when enabled)
+  cache/icons/<key>.png   # cached launch target executable icons
 ```
 
 The mod library is MO2-compatible: each folder name under `mods/` is the mod
@@ -413,14 +414,59 @@ library, profile and separator layout is recorded in `decision-23`.
   disabled launches add no MangoHud env and write no file; dry-run prints the
   env without writing the file; host detection shows a non-blocking hint;
   external tools and `s2mm vfs run` are unaffected.
-- The top bar has one Run/Stop button. Run game and Run tool both use the VFS
-  regardless of platform and run the VFS lifecycle
+- The top bar has a launch-target selector and a separate Run button; an owned
+  run replaces them with Stop. The selector trigger shows the selected target's
+  icon and label (`No targets` / `Нет целей` when every target is hidden). Its
+  menu order is `Configure launch…`, a separator, the selected target, then the
+  remaining visible targets in stored order. Selecting a target only changes
+  the selected launch target; selection is local UI state and falls back to the
+  first visible target when the selected one is hidden or removed. The game
+  target comes first unless hidden; tools keep their stored order. Run launches
+  the selected target: Run game and Run tool both use the VFS regardless of
+  platform and run the VFS lifecycle
   (recover -> launch -> watch -> finish). No VFS run writes files into the
   game folder. Each owned launch has its own systemd scope.
   Stop terminates that scope after confirmation, even after S2MM restarts.
   Stop does not save in-game edits. If S2MM cannot determine whether the scope
   is still running, it leaves run state intact for later `s2mm vfs finish`
   recovery.
+- Launch targets are configured in the Launch settings dialog (Russian UI
+  «Настройка запуска»), opened from `Configure launch…` in the selector menu.
+  The dialog has no close X button; its footer has Cancel and one primary
+  button that is OK/ОК when the draft is clean and Apply/Применить when it is
+  dirty. OK closes, Apply validates and saves the draft atomically without
+  closing and returns the button to OK, and Cancel discards unsaved changes.
+  The program list keeps the game first and non-removable, followed by tools
+  with add, remove (confirmed) and reorder controls. The fields edit Name,
+  Program file, Working directory, Arguments and Hide in the interface for the
+  selected entry. For the game, Name is the optional profile title shown in
+  the selector (falling back to the localized game name), Program file must
+  be an existing `.exe` inside the game folder, Working directory is optional
+  (relative paths resolve against the game folder and must exist; empty uses
+  the executable's folder), and Arguments are stored in `Settings.launchArgs`
+  and applied on game launch. Game launch uses the configured working folder.
+  Tools store id, name (defaults to the file stem), path, arguments, optional
+  working directory and hidden flag in `Db.tools`; all tool paths and
+  directories are validated before the single save commits, and a validation or
+  save failure leaves stored state unchanged and shows a localized error in the
+  dialog with a shortcut to Launch settings for profile issues. Hide in the
+  interface hides a target only from the selector and launch menu; the target
+  stays editable in the dialog. There is no External tools page or sidebar
+  item; the Tools sidebar group holds Mod settings, Key bindings and Game
+  tweaks. Creating `.desktop` shortcuts (Stage 2), force-loading libraries,
+  overriding the Steam AppID and creating files in a mod instead of Overwrite
+  (#114) are not part of this dialog.
+- Launch target icons come from configured executables. The backend
+  `launch_icons` command snapshots only configured game and tool targets from
+  core state, extracts a 64x64 PNG icon from Windows PE `.exe` resources with
+  `icoextract_rs`, and returns data URLs keyed by `game` or tool id. Icons are
+  cached as `<data>/cache/icons/<key>.png`, keyed by absolute executable path,
+  file length and mtime; a valid cached PNG is reused until metadata changes,
+  and at most 128 cached PNG files are kept (oldest pruned). Missing files,
+  non-PE executables, unsupported extensions (`.sh`, `.bat`, `.cmd`) and failed
+  extraction produce no icon entry without an error. The selector, menu and
+  dialog program list show the extracted icon when present and a four-square
+  fallback otherwise; icons reload after launch targets are saved.
 - Only one active run (game or tool) per S2MM data directory. Stalker 2 started
   outside S2MM has no S2MM Stop button; close it from its own window. Run state
   and the VFS session are recovered after the process exits. Steam launches are
@@ -454,11 +500,13 @@ library, profile and separator layout is recorded in `decision-23`.
   the first start rebuilds history from archives already in `downloads/` and
   marks entries installed when their archive name or Nexus file id matches a
   library mod.
-- External tools are stored in `Db.tools` (`state.json`). They launch through
-  the VFS with the saved launch profile on Steam and GOG/Lutris: `.exe`, `.bat`
-  and `.cmd` use the profile's Proton/umu runtime, and `.sh` runs natively on
-  Linux. Program and working directory paths may be absolute or relative to
-  the game folder; virtual-only paths resolve through the active plan and
+- External tools are managed in the Launch settings dialog and stored in
+  `Db.tools` (`state.json`); their stored order is the tool order in the launch
+  target selector. They launch through the VFS with the saved launch profile on
+  Steam and GOG/Lutris: `.exe`, `.bat` and `.cmd` use the profile's
+  Proton/umu runtime, and `.sh` runs natively on Linux. Program and working
+  directory paths may be absolute or relative to the game folder;
+  virtual-only paths resolve through the active plan and
   Overwrite root mapping, and whiteout checks use the full game-relative path.
   Absolute program and working-directory paths physically inside the S2MM mod
   library map to their winning active VFS plan target; disabled, excluded,
