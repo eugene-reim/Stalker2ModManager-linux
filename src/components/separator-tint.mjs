@@ -23,12 +23,12 @@ export const SEPARATOR_COLOR_PRESETS = [
   "#5d4037",
 ];
 
-// Mirrors the --color-bg, --color-panel and --color-text tokens in
-// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
+// Mirrors the semantic --color-canvas, --color-surface and --color-text-primary
+// tokens in src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
 export const SEPARATOR_THEME_COLORS = {
-  bg: "#121311",
-  panel: "#191a16",
-  text: "#e9e5d8",
+  bg: "#0F100D",
+  panel: "#191B15",
+  text: "#ECE8DB",
 };
 
 // Mirrors the --color-ok, --color-danger and --color-info tokens used by mod
@@ -111,7 +111,7 @@ export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.pan
 export function readableTextOn(color) {
   const raw = typeof color === "string" ? color.trim() : "";
   const foreground = parseHexColor(raw.startsWith("#") ? raw : `#${raw}`);
-  if (!foreground) return "var(--color-text)";
+  if (!foreground) return "var(--color-text-primary)";
   const panel = parseHexColor(SEPARATOR_THEME_COLORS.panel);
   const alpha = foreground.a;
   const blended = /** @type {[number, number, number]} */ ([

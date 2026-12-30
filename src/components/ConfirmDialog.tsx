@@ -81,7 +81,7 @@ export function ConfirmDialog({
         </>
       }
     >
-      <p id={messageId} className="whitespace-pre-line text-sm leading-relaxed text-text">
+      <p id={messageId} className="whitespace-pre-line type-ui-body text-text-primary">
         {message}
       </p>
     </Modal>

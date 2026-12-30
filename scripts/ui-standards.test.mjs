@@ -218,15 +218,15 @@ test("shared primitives export the standardized component set", () => {
     exportedBlock(source, "PageHeader"),
     [
       "mb-5 flex items-start justify-between gap-4",
-      "font-display text-3xl font-semibold tracking-wide text-text",
-      "mt-1 text-sm text-muted",
+      "type-ui-page-title text-text-primary",
+      "mt-1 type-ui-body text-text-secondary",
       "flex shrink-0 items-center gap-2",
     ],
     "PageHeader",
   );
   assertIncludes(
     exportedBlock(source, "SubsectionTitle"),
-    ["mb-2 flex items-center justify-between gap-3", "label-caps text-xs text-dim"],
+    ["mb-2 flex items-center justify-between gap-3", "type-ui-label-strong text-text-primary"],
     "SubsectionTitle",
   );
   assertIncludes(
@@ -236,12 +236,12 @@ test("shared primitives export the standardized component set", () => {
       'as?: "div" | "fieldset"',
       'surface = "panel"',
       "selected = false",
-      "border-accent",
-      "border-line",
-      "bg-panel",
-      "bg-bg/40",
-      "bg-bg",
-      "bg-raised",
+      "border-border-accent",
+      "border-border-subtle",
+      "bg-surface",
+      "bg-canvas/40",
+      "bg-canvas",
+      "bg-elevated",
       "p-4",
     ],
     "Panel",
@@ -252,11 +252,13 @@ test("shared primitives export the standardized component set", () => {
       "rounded-lg border",
       'surface = "panel"',
       "selected = false",
-      "border-line-strong",
-      "border-accent",
-      "bg-panel",
-      "bg-raised",
-      "px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40",
+      "border-border-strong",
+      "border-border-control",
+      "border-border-accent",
+      "bg-surface",
+      "bg-elevated",
+      "px-4 py-3 text-left text-text-primary transition-colors",
+      "disabled:opacity-40",
     ],
     "CardButton",
   );
@@ -268,14 +270,14 @@ test("shared primitives export the standardized component set", () => {
       "underline = true",
       "underline?: boolean",
       'underline ? "hover:underline" : ""',
-      "text-accent",
+      "text-accent hover:text-accent-hover",
       "text-ok",
       "text-danger",
-      "text-muted hover:text-text",
-      "text-dim hover:text-muted",
+      "text-text-secondary hover:text-text-primary",
+      "text-text-tertiary hover:text-text-secondary",
       "disabled:opacity-40 disabled:no-underline",
-      "text-xs",
-      "text-sm",
+      "type-ui-control-sm",
+      "type-ui-control-md",
     ],
     "TextButton",
   );
@@ -289,8 +291,8 @@ test("shared primitives export the standardized component set", () => {
       "truncate = false",
       "min-w-0 truncate",
       "className",
-      "label-caps text-[15px] text-muted",
-      "font-sans text-xs font-normal normal-case tracking-normal text-dim",
+      "type-ui-section-title text-text-primary",
+      "ml-2 type-ui-caption text-text-secondary",
     ],
     "SectionTitle",
   );
@@ -299,28 +301,29 @@ test("shared primitives export the standardized component set", () => {
   assertIncludes(
     tabs,
     [
-      "flex items-center gap-1 border-b border-line",
-      "border-b-2 px-2.5 pb-2.5 pt-1 text-sm",
-      "border-accent text-text",
-      "border-transparent text-muted hover:text-text",
+      "flex items-center gap-1 border-b border-border-subtle",
+      "border-b-2 px-2.5 pb-2.5 pt-1 type-ui-body",
+      "border-accent text-text-primary",
+      "border-transparent text-text-secondary hover:text-text-primary",
     ],
     "Tabs",
   );
   assertIncludes(
     exportedBlock(source, "PillFilter"),
     [
-      "inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors",
-      "bg-accent text-accent-ink font-semibold",
-      "text-muted hover:bg-hover hover:text-text",
+      "inline-flex h-7 items-center rounded-full px-3 type-ui-control-sm transition-colors",
+      "bg-accent text-accent-ink hover:bg-accent-hover",
+      "text-text-secondary hover:bg-control hover:text-text-primary",
     ],
     "PillFilter",
   );
   assertIncludes(
     exportedBlock(source, "NavItem"),
     [
-      "flex h-10 w-full items-center gap-2.5 px-3 text-sm",
-      "bg-raised text-text",
-      "text-muted hover:bg-hover/60 hover:text-text",
+      "flex h-10 w-full items-center gap-2.5",
+      "type-ui-body",
+      "bg-elevated text-text-primary",
+      "text-text-secondary hover:bg-elevated hover:text-text-primary",
       "absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent",
     ],
     "NavItem",
@@ -345,8 +348,8 @@ test("shared primitives export the standardized component set", () => {
       "h-[18px] w-[18px]",
       "rounded-full",
       "appearance-none",
-      "border-accent/70 bg-accent-soft text-accent",
-      "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40",
+      "border-border-accent bg-accent-soft",
+      "border-border-strong bg-transparent hover:border-border-control hover:bg-overlay-hover",
       "disabled:opacity-40",
       "radial-gradient",
     ],
@@ -354,14 +357,14 @@ test("shared primitives export the standardized component set", () => {
   );
   assertIncludes(
     exportedBlock(source, "Overlay"),
-    ["fixed inset-0 flex items-center justify-center bg-black/60", '"z-40"', '"z-50"'],
+    ["fixed inset-0 flex items-center justify-center bg-scrim", '"z-40"', '"z-50"'],
     "Overlay",
   );
   assertIncludes(
     exportedBlock(source, "Textarea"),
     [
-      "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs",
-      "rounded-md border border-line-strong bg-bg px-3 py-2 text-sm",
+      "rounded-md border border-border-strong bg-control px-2 py-1.5 type-ui-control-sm",
+      "rounded-md border border-border-strong bg-control px-3 py-2 type-ui-control-md",
     ],
     "Textarea",
   );
@@ -397,13 +400,13 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
   const tint = readFileSync("src/components/separator-tint.mjs", "utf8");
   const styles = readFileSync("src/styles.css", "utf8");
-  for (const token of ["--color-bg: #121311", "--color-panel: #191a16", "--color-text: #e9e5d8"]) {
+  for (const token of ["--color-canvas: #0F100D", "--color-surface: #191B15", "--color-text-primary: #ECE8DB"]) {
     assert.ok(styles.includes(token), `styles.css must define ${token}`);
   }
   assert.deepEqual(SEPARATOR_THEME_COLORS, {
-    bg: "#121311",
-    panel: "#191a16",
-    text: "#e9e5d8",
+    bg: "#0F100D",
+    panel: "#191B15",
+    text: "#ECE8DB",
   });
   assert.deepEqual(SEPARATOR_STATUS_COLORS, {
     ok: "#8BB662",
@@ -419,7 +422,7 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   }
   assert.match(
     tint,
-    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?bg: "#121311"[\s\S]*?panel: "#191a16"[\s\S]*?text: "#e9e5d8"[\s\S]*?\}/,
+    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?bg: "#0F100D"[\s\S]*?panel: "#191B15"[\s\S]*?text: "#ECE8DB"[\s\S]*?\}/,
     "separator-tint.mjs must document theme token constants matching styles.css",
   );
   assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
@@ -521,7 +524,7 @@ test("types and devMock share the separator contracts", () => {
 
 test("soft separator tint mixes colors with the panel at 42% and keeps readable contrast", () => {
   assert.equal(SEPARATOR_TINT_OPACITY, 0.42);
-  assert.equal(separatorRowBackground("#e0a526"), "rgb(109, 84, 29)");
+  assert.equal(separatorRowBackground("#e0a526"), "rgb(109, 85, 28)");
   assert.equal(separatorRowBackground("#e0a526", "#191a16", 0), "rgb(25, 26, 22)");
   assert.equal(separatorRowBackground("#e0a526", "#191a16", 1), "rgb(224, 165, 38)");
   assert.equal(separatorRowBackground("not-a-color"), null);
@@ -529,7 +532,7 @@ test("soft separator tint mixes colors with the panel at 42% and keeps readable 
 
   const bg = separatorRowBackground("#e0a526");
   const fg = separatorRowForeground("#e0a526");
-  assert.equal(fg, "#e9e5d8", "light text reads best on the muted accent tint");
+  assert.equal(fg, "#ECE8DB", "light text reads best on the muted accent tint");
   assert.notEqual(fg, separatorRowForeground("#ffffff"), "very bright tints may switch to dark text");
   for (const color of ["#e0a526", "#f1c40f", "#ffffff", "#00ff00", "#000000", "#7f8c8d", "#ffffff33"]) {
     const background = separatorRowBackground(color);
@@ -570,37 +573,37 @@ test("every separator color preset keeps WCAG AA contrast", () => {
 
 test("readableTextOn handles missing, invalid and translucent colors", () => {
   for (const input of [null, undefined, "", "   ", "not-a-color", "#12"]) {
-    assert.equal(readableTextOn(input), "var(--color-text)", `invalid input ${JSON.stringify(input)} must use the CSS fallback`);
+    assert.equal(readableTextOn(input), "var(--color-text-primary)", `invalid input ${JSON.stringify(input)} must use the CSS fallback`);
   }
-  assert.equal(readableTextOn("#f1c40f"), "#121311");
-  assert.equal(readableTextOn("f1c40f"), "#121311", "hex input without # keeps working");
+  assert.equal(readableTextOn("#f1c40f"), "#0F100D");
+  assert.equal(readableTextOn("f1c40f"), "#0F100D", "hex input without # keeps working");
   assert.equal(readableTextOn("#f1c40f80"), "#ffffff", "translucent color blends over the panel before choosing text");
-  assert.equal(readableTextOn("#00000080"), "#e9e5d8", "translucent dark color composites over the panel");
+  assert.equal(readableTextOn("#00000080"), "#ECE8DB", "translucent dark color composites over the panel");
 });
 
 test("marker contrast outline guards dark scrollbar markers without changing their fill", () => {
   assert.equal(markerContrastOutline("#f1c40f"), null, "bright marker fills need no extra outline");
-  assert.equal(markerContrastOutline("#2c3e50"), "#e9e5d8", "dark marker fills get a readable theme outline");
-  assert.equal(markerContrastOutline("#121311"), "#e9e5d8", "near-track fills get a readable theme outline");
+  assert.equal(markerContrastOutline("#2c3e50"), "#ECE8DB", "dark marker fills get a readable theme outline");
+  assert.equal(markerContrastOutline("#121311"), "#ECE8DB", "near-track fills get a readable theme outline");
   assert.equal(
     markerContrastOutline("#ffffff33"),
-    "#e9e5d8",
+    "#ECE8DB",
     "translucent bright marker fills composite over the track before measuring contrast",
   );
   assert.equal(
     markerContrastOutline("#ffffff33", "#191a16", 3),
-    "#e9e5d8",
+    "#ECE8DB",
     "translucent fills composite over a custom track color too",
   );
   assert.equal(resolveThemeColor("var(--color-danger)"), "#EC927B", "status theme tokens resolve for contrast checks");
   assert.equal(
     markerContrastOutline("var(--color-bg)"),
-    "#e9e5d8",
+    "#ECE8DB",
     "CSS variable marker fills resolve before measuring contrast",
   );
   assert.equal(
     markerContrastOutline("var(--color-danger)", "#121311", 10),
-    "#e9e5d8",
+    "#ECE8DB",
     "resolved status tokens participate in the marker contrast threshold",
   );
   assert.equal(markerContrastOutline("var(--color-unknown)"), null, "unknown runtime colors keep their fill");
@@ -725,21 +728,21 @@ test("control primitives use only sm/md canonical sizes", () => {
   assert.match(iconButton, /h-9 w-9/);
   assertIncludes(
     iconButton,
-    ['tone = "muted"', 'tone?: "muted" | "dim"', "text-muted", "text-dim"],
+    ['tone = "muted"', 'tone?: "muted" | "dim"', "text-text-secondary", "text-text-tertiary"],
     "IconButton tone",
   );
 
   const input = exportedBlock(ui, "Input");
   assert.match(input, /h-7/);
   assert.match(input, /h-9/);
-  assert.match(input, /text-xs/);
-  assert.match(input, /text-sm/);
+  assert.match(input, /type-ui-control-sm/);
+  assert.match(input, /type-ui-control-md/);
   assert.doesNotMatch(input, /text-\[/);
   assertIncludes(
     input,
     [
-      "h-7 px-2 text-xs",
-      "h-9 px-3 text-sm",
+      "h-7 px-2 type-ui-control-sm",
+      "h-9 px-3 type-ui-control-md",
       "pl-7",
       "pl-9",
       "left-2",
@@ -752,18 +755,20 @@ test("control primitives use only sm/md canonical sizes", () => {
   );
 
   const field = exportedBlock(ui, "Field");
-  assert.match(field, /text-sm/);
+  assert.match(field, /type-ui-label-strong/);
+  assert.match(field, /type-ui-caption/);
   assert.doesNotMatch(field, /text-\[13px\]/);
-  assertIncludes(field, ["mb-1.5 block text-sm font-medium text-text"], "Field");
+  assertIncludes(field, ["mb-1.5 block type-ui-label-strong text-text-primary"], "Field");
+  assertIncludes(field, ["mt-1.5 block type-ui-caption text-text-secondary"], "Field hint");
 
   const empty = exportedBlock(ui, "Empty");
-  assert.match(empty, /text-xl/);
+  assert.match(empty, /type-ui-section-title/);
   assert.doesNotMatch(empty, /text-2xl/);
-  assertIncludes(empty, ["font-display text-xl font-semibold tracking-wide text-text"], "Empty");
+  assertIncludes(empty, ["type-ui-section-title text-text-primary"], "Empty");
 
   const select = readFileSync("src/components/Select.tsx", "utf8");
-  assert.match(select, /sm:\s*"h-7 pl-2 pr-1\.5 text-xs"/);
-  assert.match(select, /md:\s*"h-9 pl-2\.5 pr-2 text-sm"/);
+  assert.match(select, /sm:\s*"h-7 pl-2 pr-1\.5 type-ui-control-sm"/);
+  assert.match(select, /md:\s*"h-9 pl-2\.5 pr-2 type-ui-control-md"/);
   assert.match(select, /rounded-md border/);
   assert.match(select, /import \{ Dropdown/);
   assert.match(select, /role="listbox"/);
@@ -782,15 +787,16 @@ test("control primitives use only sm/md canonical sizes", () => {
       "bg-overlay",
       "border border-border-overlay",
       "rounded-lg",
-      "shadow-[0_8px_24px_var(--color-shadow),0_2px_4px_var(--color-shadow-soft)]",
-      "max-w-[min(352px,calc(100vw-16px))]",
-      "h-9 px-2.5 text-sm",
-      "h-7 px-2 text-xs",
+      "shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]",
+      "max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))]",
+      "h-9 px-2.5 type-ui-control-md",
+      "h-7 px-2 type-ui-control-sm",
+      "type-ui-caption text-text-secondary",
       "bg-accent-soft",
       "bg-overlay-hover",
       "text-text-primary",
       "text-text-disabled",
-      "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]",
+      "shadow-[inset_0_0_0_var(--focus-ring-width)_var(--color-focus-ring)]",
       "clampDropdownMinWidth",
       '"aria-haspopup"',
       '"aria-expanded"',
@@ -825,6 +831,113 @@ test("control primitives use only sm/md canonical sizes", () => {
   );
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*border-color:\s*var\(--color-border-accent\)/);
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
+});
+
+test("shared primitives use semantic tokens, typography roles and keyboard-only focus", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const dropdown = readFileSync("src/components/Dropdown.tsx", "utf8");
+  const select = readFileSync("src/components/Select.tsx", "utf8");
+  const confirm = readFileSync("src/components/ConfirmDialog.tsx", "utf8");
+  const legacy =
+    /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|text-text|text-muted|text-dim|font-display|label-caps)(?![\w-])/;
+  for (const [name, source] of [
+    ["ui.tsx", ui],
+    ["Dropdown.tsx", dropdown],
+    ["Select.tsx", select],
+    ["ConfirmDialog.tsx", confirm],
+  ]) {
+    assert.doesNotMatch(source, legacy, `${name} must not use legacy palette, font or label classes`);
+  }
+  for (const [name, source] of [
+    ["ui.tsx", ui],
+    ["ConfirmDialog.tsx", confirm],
+  ]) {
+    assert.doesNotMatch(source, /(?<!-)\bfocus:/, `${name} must use keyboard-only :focus-visible`);
+  }
+  assert.match(
+    ui,
+    /const focusRingOffset =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:var\(--focus-ring-width\)_solid_var\(--color-focus-ring\)\]![\s\S]*?focus-visible:\[outline-offset:var\(--space-2\)\]!/,
+  );
+  assert.match(
+    ui,
+    /const focusRingFlush =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:none\]![\s\S]*?focus-visible:shadow-\[0_0_0_var\(--focus-ring-width\)_var\(--color-focus-ring\)\]/,
+  );
+  for (const role of [
+    "type-ui-page-title",
+    "type-ui-modal-title",
+    "type-ui-section-title",
+    "type-ui-label-strong",
+    "type-ui-body",
+    "type-ui-caption",
+    "type-ui-control-sm",
+    "type-ui-control-md",
+    "type-mono-code-path",
+    "type-mono-keycap-metadata",
+  ]) {
+    assert.ok(ui.includes(role), `ui.tsx must use design typography role ${role}`);
+  }
+  assertIncludes(
+    ui,
+    [
+      "bg-accent text-accent-ink hover:bg-accent-hover",
+      "border-border-strong bg-control text-text-primary hover:border-border-control hover:bg-elevated",
+      "text-text-secondary hover:bg-overlay-hover hover:text-text-primary",
+      "bg-danger text-canvas hover:brightness-110",
+    ],
+    "Button variants",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Button"),
+    ["h-7 px-2.5 gap-1.5 type-ui-control-sm", "h-9 px-3.5 gap-2 type-ui-control-md", "focusRingOffset"],
+    "Button",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Checkbox"),
+    ["rounded-sm", "border-border-accent bg-accent-soft text-text-primary", "border-border-strong bg-transparent", "focusRingOffset"],
+    "Checkbox",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Toggle"),
+    ["bg-accent", "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-strong)]", "bg-accent-ink", "bg-text-secondary", "focusRingOffset"],
+    "Toggle",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Badge"),
+    ["rounded-sm", "type-mono-keycap-metadata uppercase"],
+    "Badge",
+  );
+  assertIncludes(
+    ui,
+    ["bg-elevated text-text-secondary", "bg-canvas text-text-secondary"],
+    "Badge tones",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Modal"),
+    [
+      "rounded-xl border border-border-overlay bg-overlay text-text-primary",
+      "shadow-[0_var(--space-16)_var(--space-40)_var(--color-shadow),0_var(--space-2)_var(--space-8)_var(--color-shadow-soft)]",
+      "border-b border-border-subtle",
+      "type-ui-modal-title text-text-primary",
+      "border-t border-border-subtle",
+    ],
+    "Modal",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Overlay"),
+    ["bg-scrim"],
+    "Overlay",
+  );
+  assertIncludes(
+    exportedBlock(ui, "Progress"),
+    ["bg-control", "bg-accent"],
+    "Progress",
+  );
+  assertIncludes(
+    exportedBlock(ui, "ColorModal"),
+    ["var(--color-elevated)", "type-mono-code-path", "type-ui-body"],
+    "ColorModal",
+  );
+  assertIncludes(exportedBlock(confirm, "ConfirmDialog"), ["type-ui-body text-text-primary"], "ConfirmDialog");
 });
 
 test("keyboard and overlay contracts preserved", () => {
