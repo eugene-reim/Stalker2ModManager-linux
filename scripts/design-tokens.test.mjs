@@ -73,6 +73,18 @@ function snapshotTokens() {
   return snapshotTokenArrays().flat();
 }
 
+function collectTokenEntries(node, entries = []) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectTokenEntries(item, entries);
+  } else if (node && typeof node === "object") {
+    if (typeof node.name === "string" && Object.prototype.hasOwnProperty.call(node, "value")) {
+      entries.push({ name: node.name, value: node.value });
+    }
+    for (const child of Object.values(node)) collectTokenEntries(child, entries);
+  }
+  return entries;
+}
+
 function unicodeRangeCovers(range, codepoint) {
   for (const part of range.split(",")) {
     const cleaned = part.trim().replace(/^U\+/i, "");
@@ -94,8 +106,14 @@ const BUNDLED_FAMILIES = {
 
 test("styles.css @theme matches every token in design/tokens.json", () => {
   const all = snapshotTokens();
-  const expectedCount = snapshotTokenArrays().reduce((count, list) => count + list.length, 0);
-  assert.equal(all.length, expectedCount, "snapshot token arrays must account for every exported token");
+  const byName = (first, second) => first.name.localeCompare(second.name);
+  assert.deepEqual(
+    all
+      .map(({ name, value }) => ({ name, value }))
+      .sort(byName),
+    collectTokenEntries(tokens).sort(byName),
+    "snapshot token arrays must cover every exported token group in design/tokens.json",
+  );
   assert.equal(
     new Set(all.map((token) => token.name)).size,
     all.length,
