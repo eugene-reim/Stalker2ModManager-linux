@@ -1152,6 +1152,11 @@ try {
   await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent.includes("Move to priority"));
   const priorityInput = 'input[inputmode="numeric"]';
   await page.waitForSelector(priorityInput);
+  assert.equal(
+    await page.$eval(priorityInput, (el) => getComputedStyle(el).borderTopColor),
+    "rgb(138, 140, 119)",
+    "modal Input uses border-control on the overlay surface",
+  );
   await page.click(priorityInput, { count: 3 });
   await page.type(priorityInput, "06");
   await clickButton("Move");
@@ -1180,6 +1185,14 @@ try {
   assert.ok(infoText.includes("mods/Alpha_separator"), `info modal shows the folder: ${infoText}`);
   assert.ok(infoText.includes("#2980b9"), `info modal shows the stored hex: ${infoText}`);
   assert.ok(infoText.includes("3 (2 enabled)"), `info modal shows mod and enabled counts: ${infoText}`);
+  assert.equal(
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('[role="dialog"] button')].find((el) => el.textContent.trim() === "Close");
+      return button ? getComputedStyle(button).borderTopColor : null;
+    }),
+    "rgb(138, 140, 119)",
+    "modal secondary Button uses border-control on the overlay surface",
+  );
   await clickButton("Close");
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
 

@@ -40,6 +40,21 @@ function classBlock(css, className) {
   return match[1];
 }
 
+function layerBlock(css, layerName) {
+  const start = css.indexOf(`@layer ${layerName} {`);
+  assert.ok(start !== -1, `src/styles.css must define @layer ${layerName}`);
+  const open = css.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") depth += 1;
+    else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, index);
+    }
+  }
+  assert.fail(`@layer ${layerName} block must be closed`);
+}
+
 function bodyBlock(css) {
   const match = css.match(/(?:^|\n)body\s*\{([^}]*)\}/);
   assert.ok(match, "src/styles.css must define a body rule");
@@ -136,9 +151,15 @@ test("styles.css @theme matches every token in design/tokens.json", () => {
 });
 
 test("typography role classes match design/tokens.json roles", () => {
+  const components = layerBlock(styles, "components");
   for (const role of tokens.typography.roles) {
     const className = roleClass(role.name);
-    const props = declarations(classBlock(styles, className));
+    assert.equal(
+      (styles.match(new RegExp(`\\.${className}(?![\\w-])`, "g")) ?? []).length,
+      1,
+      `.${className} must be defined once inside @layer components`,
+    );
+    const props = declarations(classBlock(components, className));
     const fontFamily = props.get("font-family") ?? "";
     assert.ok(
       fontFamily.includes(`var(${role.fontFamilyToken})`),

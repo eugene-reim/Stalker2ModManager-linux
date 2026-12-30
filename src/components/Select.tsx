@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Dropdown, type DropdownItem } from "./Dropdown";
+import { controlBorderClass, useSurfaceOn, type SurfaceOn } from "./ui";
 
 export interface SelectOption {
   value: string;
@@ -23,6 +24,7 @@ export function Select({
   size = "md",
   align = "start",
   disabled,
+  on,
   className = "",
 }: {
   value: string;
@@ -34,8 +36,10 @@ export function Select({
   size?: "sm" | "md";
   align?: "start" | "end";
   disabled?: boolean;
+  on?: SurfaceOn;
   className?: string;
 }) {
+  const surfaceOn = useSurfaceOn(on);
   const current = options.find((option) => option.value === value);
   const sizes = {
     sm: "h-7 pl-2 pr-1.5 type-ui-control-sm",
@@ -75,10 +79,10 @@ export function Select({
             aria-label={ariaLabel}
             title={title}
             disabled={disabled}
-            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control text-left text-text-primary transition-colors disabled:text-text-disabled disabled:opacity-50 ${
+            className={`dropdown-trigger inline-flex ${sizes[size]} max-w-full items-center gap-1.5 rounded-md border bg-control ${controlBorderClass(surfaceOn)} text-left text-text-primary transition-colors disabled:text-text-disabled disabled:opacity-50 ${
               open
                 ? "border-border-accent shadow-[inset_0_0_0_var(--border-width)_var(--color-border-accent)]"
-                : "border-border-strong enabled:hover:border-border-control enabled:hover:bg-elevated"
+                : "enabled:hover:border-border-control enabled:hover:bg-elevated"
             } ${className}`}
           >
             <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-text-tertiary"}`}>

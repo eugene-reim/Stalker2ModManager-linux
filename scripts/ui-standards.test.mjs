@@ -267,12 +267,12 @@ test("shared primitives export the standardized component set", () => {
       'tone?: "accent" | "ok" | "danger" | "muted" | "dim"',
       "underline = true",
       "underline?: boolean",
-      'underline ? "hover:underline" : ""',
-      "text-accent hover:text-accent-hover",
+      'underline ? "enabled:hover:underline" : ""',
+      "text-accent enabled:hover:text-accent-hover",
       "text-ok",
       "text-danger",
-      "text-text-secondary hover:text-text-primary",
-      "text-text-tertiary hover:text-text-secondary",
+      "text-text-secondary enabled:hover:text-text-primary",
+      "text-text-tertiary enabled:hover:text-text-secondary",
       "border border-transparent",
       "disabled:opacity-40 disabled:no-underline",
       "type-ui-control-sm",
@@ -348,9 +348,11 @@ test("shared primitives export the standardized component set", () => {
       "rounded-full",
       "appearance-none",
       "border-border-accent bg-accent-soft",
-      "border-border-strong bg-transparent hover:border-border-control hover:bg-overlay-hover",
+      "${controlBorderClass(surfaceOn)} bg-transparent enabled:hover:border-border-control enabled:hover:bg-overlay-hover",
       "disabled:opacity-40",
       "radial-gradient",
+      "on?: SurfaceOn",
+      "useSurfaceOn(on)",
     ],
     "Radio",
   );
@@ -362,8 +364,10 @@ test("shared primitives export the standardized component set", () => {
   assertIncludes(
     exportedBlock(source, "Textarea"),
     [
-      "rounded-md border border-border-strong bg-control px-2 py-1.5 type-ui-control-sm",
-      "rounded-md border border-border-strong bg-control px-3 py-2 type-ui-control-md",
+      "rounded-md border ${controlBorderClass(surfaceOn)} bg-control px-2 py-1.5 type-ui-control-sm",
+      "rounded-md border ${controlBorderClass(surfaceOn)} bg-control px-3 py-2 type-ui-control-md",
+      "on?: SurfaceOn",
+      "fieldHoverClass(surfaceOn)",
     ],
     "Textarea",
   );
@@ -403,9 +407,9 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
     assert.ok(styles.includes(token), `styles.css must define ${token}`);
   }
   assert.deepEqual(SEPARATOR_THEME_COLORS, {
-    bg: "#0F100D",
-    panel: "#191B15",
-    text: "#ECE8DB",
+    canvas: "#0F100D",
+    surface: "#191B15",
+    textPrimary: "#ECE8DB",
   });
   assert.deepEqual(SEPARATOR_STATUS_COLORS, {
     ok: "#8BB662",
@@ -421,7 +425,7 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
   }
   assert.match(
     tint,
-    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?bg: "#0F100D"[\s\S]*?panel: "#191B15"[\s\S]*?text: "#ECE8DB"[\s\S]*?\}/,
+    /export const SEPARATOR_THEME_COLORS = \{[\s\S]*?canvas: "#0F100D"[\s\S]*?surface: "#191B15"[\s\S]*?textPrimary: "#ECE8DB"[\s\S]*?\}/,
     "separator-tint.mjs must document theme token constants matching styles.css",
   );
   assert.match(ui, /SEPARATOR_THEME_COLORS as THEME_COLORS/);
@@ -594,9 +598,16 @@ test("marker contrast outline guards dark scrollbar markers without changing the
     "#ECE8DB",
     "translucent fills composite over a custom track color too",
   );
+  assert.equal(resolveThemeColor("var(--color-canvas)"), "#0F100D", "canvas theme token resolves for contrast checks");
+  assert.equal(resolveThemeColor("var(--color-surface)"), "#191B15", "surface theme token resolves for contrast checks");
+  assert.equal(
+    resolveThemeColor("var(--color-text-primary)"),
+    "#ECE8DB",
+    "primary text theme token resolves for contrast checks",
+  );
   assert.equal(resolveThemeColor("var(--color-danger)"), "#EC927B", "status theme tokens resolve for contrast checks");
   assert.equal(
-    markerContrastOutline("var(--color-bg)"),
+    markerContrastOutline("var(--color-canvas)"),
     "#ECE8DB",
     "CSS variable marker fills resolve before measuring contrast",
   );
@@ -887,26 +898,50 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   assertIncludes(
     ui,
     [
-      "bg-accent text-accent-ink hover:bg-accent-hover",
-      "border-border-strong bg-control text-text-primary hover:border-border-control hover:bg-elevated",
-      "text-text-secondary hover:bg-overlay-hover hover:text-text-primary",
-      "bg-danger text-canvas hover:brightness-110",
+      "border-transparent bg-accent text-accent-ink enabled:hover:bg-accent-hover",
+      "${controlBorderClass(on)} bg-control text-text-primary enabled:hover:border-border-control enabled:hover:bg-elevated",
+      "border-transparent text-text-secondary enabled:hover:bg-overlay-hover enabled:hover:text-text-primary",
+      "border-transparent bg-danger text-canvas enabled:hover:brightness-110",
     ],
     "Button variants",
   );
   assertIncludes(
     exportedBlock(ui, "Button"),
-    ["h-7 px-2.5 gap-1.5 type-ui-control-sm", "h-9 px-3.5 gap-2 type-ui-control-md", "focusRingOffset"],
+    [
+      "h-7 px-2.5 gap-1.5 type-ui-control-sm",
+      "h-9 px-3.5 gap-2 type-ui-control-md",
+      "focusRingOffset",
+      "on?: SurfaceOn",
+      "useSurfaceOn(on)",
+      "variantClasses(variant, surfaceOn)",
+      "disabled:text-text-disabled",
+    ],
     "Button",
   );
   assertIncludes(
     exportedBlock(ui, "Checkbox"),
-    ["rounded-sm", "border-border-accent bg-accent-soft text-text-primary", "border-border-strong bg-transparent", "focusRingOffset"],
+    [
+      "rounded-sm",
+      "border-border-accent bg-accent-soft text-text-primary",
+      "${controlBorderClass(surfaceOn)} bg-transparent text-transparent enabled:hover:border-border-control enabled:hover:bg-overlay-hover",
+      "focusRingOffset",
+      "on?: SurfaceOn",
+      "useSurfaceOn(on)",
+    ],
     "Checkbox",
   );
   assertIncludes(
     exportedBlock(ui, "Toggle"),
-    ["bg-accent", "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-strong)]", "bg-accent-ink", "bg-text-secondary", "focusRingOffset"],
+    [
+      "bg-accent",
+      "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-strong)]",
+      "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-control)]",
+      "bg-accent-ink",
+      "bg-text-secondary",
+      "focusRingOffset",
+      "on?: SurfaceOn",
+      "useSurfaceOn(on)",
+    ],
     "Toggle",
   );
   assertIncludes(
@@ -946,6 +981,56 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
     "ColorModal",
   );
   assertIncludes(exportedBlock(confirm, "ConfirmDialog"), ["type-ui-body text-text-primary"], "ConfirmDialog");
+});
+
+test("bordered controls follow the modal overlay surface and disabled state contract", () => {
+  const ui = readFileSync("src/components/ui.tsx", "utf8");
+  const select = readFileSync("src/components/Select.tsx", "utf8");
+  assert.match(ui, /const SurfaceContext = createContext<SurfaceOn>\("surface"\)/);
+  assert.match(
+    ui,
+    /export function controlBorderClass\(on: SurfaceOn\): string \{\s*return on === "surface" \? "border-border-strong" : "border-border-control";/,
+    "controlBorderClass must use border-control on elevated and overlay surfaces",
+  );
+  assert.match(
+    ui,
+    /case "secondary":\s*return `\$\{controlBorderClass\(on\)\} bg-control text-text-primary enabled:hover:border-border-control enabled:hover:bg-elevated`;/,
+    "secondary Button must use the resolved surface border",
+  );
+  for (const name of ["Button", "Checkbox", "Toggle", "Input", "Textarea", "CardButton", "Radio"]) {
+    const block = exportedBlock(ui, name);
+    assert.match(block, /on\?: SurfaceOn/, `${name} must accept an on surface prop`);
+    assert.match(block, /useSurfaceOn\(on\)/, `${name} must consume the modal surface context`);
+  }
+  assert.match(exportedBlock(ui, "Input"), /controlBorderClass\(surfaceOn\)/);
+  assert.match(exportedBlock(ui, "Input"), /fieldHoverClass\(surfaceOn\)/);
+  assert.match(exportedBlock(ui, "Textarea"), /controlBorderClass\(surfaceOn\)/);
+  assert.match(exportedBlock(ui, "Checkbox"), /controlBorderClass\(surfaceOn\)/);
+  assert.match(exportedBlock(ui, "Radio"), /controlBorderClass\(surfaceOn\)/);
+  assert.match(exportedBlock(ui, "CardButton"), /surfaceOn !== "surface"/);
+  assert.match(exportedBlock(ui, "Toggle"), /var\(--color-border-control\)/);
+  assert.match(select, /import \{[^}]*controlBorderClass[^}]*useSurfaceOn/);
+  assert.match(select, /on\?: SurfaceOn/);
+  assert.match(select, /useSurfaceOn\(on\)/);
+  assert.match(select, /controlBorderClass\(surfaceOn\)/);
+  const modal = exportedBlock(ui, "Modal");
+  assert.match(modal, /<SurfaceContext\.Provider value="overlay">/);
+  assert.match(
+    modal,
+    /<SurfaceContext\.Provider value="overlay">[\s\S]*?\{children\}[\s\S]*?\{footer\}[\s\S]*?<\/SurfaceContext\.Provider>/,
+    "Modal body and footer must inherit the overlay surface",
+  );
+  for (const name of ["Button", "IconButton", "TextButton", "CardButton", "Input", "Textarea", "Checkbox"]) {
+    assert.match(exportedBlock(ui, name), /disabled:text-text-disabled/, `${name} must apply the disabled text token`);
+  }
+  for (const name of ["IconButton", "TextButton", "Checkbox", "Radio", "CardButton"]) {
+    assert.match(exportedBlock(ui, name), /enabled:hover:/, `${name} hover must be guarded by enabled:`);
+  }
+  assert.match(
+    ui,
+    /function variantClasses\(variant: Variant, on: SurfaceOn\): string \{[\s\S]*?enabled:hover:/,
+    "Button variants hover must be guarded by enabled:",
+  );
 });
 
 test("keyboard and overlay contracts preserved", () => {

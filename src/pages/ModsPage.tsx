@@ -1524,7 +1524,7 @@ export function ModsPage() {
           <Banner
             tone="danger"
             action={
-              <Button size="sm" variant="danger" onClick={() => setPage("conflicts")}>
+              <Button size="sm" onClick={() => setPage("conflicts")}>
                 {t("mods.action.checkConflicts")}
               </Button>
             }
