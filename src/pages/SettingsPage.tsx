@@ -10,6 +10,7 @@ import { MangoHudPanel } from "../components/MangoHudPanel";
 import type { AppState, DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
 import { createSettingsSaveQueue } from "./settings-save-queue.mjs";
+import { launchArgsButtonDisabled, syncLaunchArgs } from "./settings-launch-args.mjs";
 
 function Row({ label, desc, children }: { label: string; desc?: ReactNode; children: ReactNode }) {
   return (
@@ -27,7 +28,9 @@ export function SettingsPage() {
   const { state, run, setState, toast } = useStore();
   const [key, setKey] = useState("");
   const [detected, setDetected] = useState<DetectedInstall[]>([]);
-  const [args, setArgs] = useState(state?.settings.launchArgs ?? "");
+  const savedArgs = state?.settings.launchArgs ?? "";
+  const [args, setArgs] = useState(savedArgs);
+  const syncedSavedArgs = useRef(savedArgs);
   const [configDir, setConfigDir] = useState(state?.settings.configDir ?? "");
   const [lutrisGames, setLutrisGames] = useState<LutrisGame[]>([]);
   const [lutrisLoading, setLutrisLoading] = useState(false);
@@ -53,6 +56,12 @@ export function SettingsPage() {
   useEffect(() => {
     setLaunchProfile({ exe: savedExe, prefix: savedPrefix, runner: savedRunner });
   }, [savedExe, savedPrefix, savedRunner]);
+
+  useEffect(() => {
+    const next = syncLaunchArgs(args, syncedSavedArgs.current, savedArgs);
+    syncedSavedArgs.current = next.syncedSavedArgs;
+    if (next.args !== args) setArgs(next.args);
+  }, [args, savedArgs]);
 
   useEffect(() => {
     api
@@ -306,7 +315,7 @@ export function SettingsPage() {
             <Field label={t("settings.launch.args")} hint={t("settings.launch.argsHint")}>
               <div className="flex gap-2">
                 <Input value={args} onChange={(e) => setArgs(e.target.value)} className="font-mono" />
-                <Button disabled={args === s.launchArgs} onClick={() => save({ launchArgs: args })}>
+                <Button disabled={launchArgsButtonDisabled(args, s.launchArgs)} onClick={() => save({ launchArgs: args })}>
                   {t("common.action.accept")}
                 </Button>
               </div>

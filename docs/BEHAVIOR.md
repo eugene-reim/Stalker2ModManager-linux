@@ -448,8 +448,10 @@ library, profile and separator layout is recorded in `decision-23`.
   Tools store id, name (defaults to the file stem), path, arguments, optional
   working directory and hidden flag in `Db.tools`; all tool paths and
   directories are validated before the single save commits, and a validation or
-  save failure leaves stored state unchanged and shows a localized error in the
-  dialog with a shortcut to Launch settings for profile issues. Hide in the
+  save failure leaves stored state unchanged and shows a localized error inline
+  in the dialog; only when no matching launch profile exists does it also show a
+  hint and an Open profile settings action, which confirms before discarding
+  unsaved draft changes. Hide in the
   interface hides a target only from the selector and launch menu; the target
   stays editable in the dialog. There is no External tools page or sidebar
   item; the Tools sidebar group holds Mod settings, Key bindings and Game

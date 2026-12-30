@@ -10,6 +10,13 @@ export function matchingProfile(state) {
   return profile && gamePath && profile.root === gamePath ? profile : null;
 }
 
+export function saveFailureNotice(state, message) {
+  return {
+    message,
+    showProfileAction: matchingProfile(state) === null,
+  };
+}
+
 export function initialDraft(state) {
   const profile = matchingProfile(state);
   const tools = Array.isArray(state?.externalTools) ? state.externalTools : [];

@@ -8,6 +8,7 @@ import {
   isDraftDirty,
   moveToolDraft,
   removeToolDraft,
+  saveFailureNotice,
   toolLabel,
   updateGameDraft,
   updateToolDraft,
@@ -153,6 +154,40 @@ test("cleanDraft trims values and converts empty work folders to null", () => {
       { id: "new", name: "Tool", path: "/tools/tool.exe", args: "-a", workDir: "/tools", hidden: true },
     ],
   });
+});
+
+test("save failures show the profile action only when no matching profile exists", () => {
+  const toolMessage = "Only .exe, .bat, .cmd and .sh files are supported.";
+  assert.deepEqual(saveFailureNotice(makeState(), toolMessage), {
+    message: toolMessage,
+    showProfileAction: false,
+  });
+
+  const missingMessage = "Set up a Proton profile in Launch settings.";
+  assert.deepEqual(
+    saveFailureNotice(
+      makeState({ settings: { launchArgs: "", gameProfile: null } }),
+      missingMessage,
+    ),
+    { message: missingMessage, showProfileAction: true },
+  );
+
+  const mismatched = makeState({
+    settings: {
+      launchArgs: "",
+      gameProfile: {
+        root: "/games/other",
+        exe: "/games/other/Stalker2.exe",
+        title: null,
+        workDir: null,
+        hidden: false,
+        prefix: "/prefix",
+        runner: "/proton",
+        lutrisId: null,
+      },
+    },
+  });
+  assert.equal(saveFailureNotice(mismatched, missingMessage).showProfileAction, true);
 });
 
 test("toolLabel falls back to the executable file name", () => {

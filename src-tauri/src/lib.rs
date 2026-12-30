@@ -6989,5 +6989,4 @@ exit 0
         assert!(saved.hidden);
         std::fs::remove_dir_all(&f.root).unwrap();
     }
-
 }

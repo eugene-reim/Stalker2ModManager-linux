@@ -835,6 +835,7 @@
   "launch.dialog.workDirHint": "Необязательно; по умолчанию папка файла программы.",
   "launch.dialog.hidden": "Скрыть в интерфейсе",
   "launch.dialog.apply": "Применить",
-  "launch.dialog.launchSettingsHint": "Проверьте профиль запуска в настройках запуска, чтобы исправить это.",
-  "launch.dialog.openLaunchSettings": "Открыть настройки запуска"
+  "launch.dialog.profileSettingsHint": "Проверьте профиль запуска в настройках, чтобы исправить это.",
+  "launch.dialog.openProfileSettings": "Открыть настройки профиля",
+  "launch.dialog.confirmDiscard": "Открыть настройки профиля и отклонить несохранённые изменения?"
 }

@@ -50,7 +50,10 @@ test("LaunchSettingsDialog uses the approved modal and Stage 1 commands", () => 
     "confirmDialog",
     "openDialog",
     "isDraftDirty",
-    "openLaunchSettings",
+    "saveFailureNotice",
+    "openProfileSettings",
+    't("launch.dialog.profileSettingsHint")',
+    't("launch.dialog.openProfileSettings")',
     'setPage("settings")',
     'document.getElementById("launch-settings")',
     "bg-accent-soft!",
@@ -61,6 +64,29 @@ test("LaunchSettingsDialog uses the approved modal and Stage 1 commands", () => 
   }
   assert.match(styles, /\.launch-dialog-body\s*\{[^}]*height:\s*min\(calc\(var\(--space-48\) \* 11\), calc\(100vh - var\(--space-48\) \* 6\)\)/);
   assert.match(styles, /\.launch-dialog-layout\s*\{[^}]*grid-template-columns:\s*calc\(var\(--space-48\) \* 5\) minmax\(0, 1fr\)/);
+});
+
+test("LaunchSettingsDialog shows the profile action only for profile failures and guards dirty navigation", () => {
+  const alertStart = dialog.indexOf('role="alert"');
+  const alertEnd = dialog.indexOf("<div className=\"launch-dialog-layout", alertStart);
+  assert.ok(alertStart !== -1 && alertEnd > alertStart, "error alert must sit above the dialog layout");
+  const alert = dialog.slice(alertStart, alertEnd);
+  assert.match(alert, /\{saveError\.message\}/);
+  assert.match(alert, /saveError\.showProfileAction &&/);
+  assert.match(alert, /t\("launch\.dialog\.profileSettingsHint"\)/);
+  assert.match(alert, /t\("launch\.dialog\.openProfileSettings"\)/);
+  assert.match(dialog, /setSaveError\(saveFailureNotice\(state, message\)\)/);
+  const openStart = dialog.indexOf("const openProfileSettings");
+  const openEnd = dialog.indexOf("const primaryClick", openStart);
+  assert.ok(openStart !== -1 && openEnd > openStart, "openProfileSettings handler must exist");
+  const openHandler = dialog.slice(openStart, openEnd);
+  assert.match(openHandler, /if \(dirty && !\(await confirmDialog\(t\("launch\.dialog\.confirmDiscard"\)/);
+  assert.match(openHandler, /onClose\(\)/);
+  assert.match(openHandler, /setPage\("settings"\)/);
+  const updateStart = dialog.indexOf("const updateSelected");
+  const updateEnd = dialog.indexOf("const addTool", updateStart);
+  assert.ok(updateStart !== -1 && updateEnd > updateStart, "updateSelected handler must exist");
+  assert.match(dialog.slice(updateStart, updateEnd), /setSaveError\(null\)/);
 });
 
 test("Modal Escape handling is guarded by the topmost modal stack", () => {

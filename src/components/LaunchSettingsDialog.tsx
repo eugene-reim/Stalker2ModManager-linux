@@ -14,6 +14,7 @@ import {
   isDraftDirty,
   moveToolDraft,
   removeToolDraft,
+  saveFailureNotice,
   toolLabel,
   updateGameDraft,
   updateToolDraft,
@@ -63,7 +64,7 @@ export function LaunchSettingsDialog({ open, onClose }: { open: boolean; onClose
   const [draft, setDraft] = useState(() => (open && state ? initialDraft(state) : null));
   const [selected, setSelected] = useState("game");
   const [icons, setIcons] = useState<Record<string, string>>({});
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ message: string; showProfileAction: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadIcons = useCallback(async () => {
@@ -118,6 +119,7 @@ export function LaunchSettingsDialog({ open, onClose }: { open: boolean; onClose
     args?: string;
     hidden?: boolean;
   }) => {
+    setSaveError(null);
     setDraft((current) => {
       if (!current) return current;
       const { program, ...rest } = patch;
@@ -182,7 +184,7 @@ export function LaunchSettingsDialog({ open, onClose }: { open: boolean; onClose
       void loadIcons();
     } catch (e) {
       const message = errorText(e);
-      setSaveError(message);
+      setSaveError(saveFailureNotice(state, message));
       toast("error", message);
     } finally {
       setSaving(false);
@@ -193,7 +195,9 @@ export function LaunchSettingsDialog({ open, onClose }: { open: boolean; onClose
     if (!saving) onClose();
   };
 
-  const openLaunchSettings = () => {
+  const openProfileSettings = async () => {
+    if (saving) return;
+    if (dirty && !(await confirmDialog(t("launch.dialog.confirmDiscard"), t("common.action.discard")))) return;
     onClose();
     setPage("settings");
     requestAnimationFrame(() => document.getElementById("launch-settings")?.scrollIntoView());
@@ -237,13 +241,15 @@ export function LaunchSettingsDialog({ open, onClose }: { open: boolean; onClose
             role="alert"
             className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 type-ui-body text-text-primary"
           >
-            <p className="whitespace-pre-line">{saveError}</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="type-ui-caption text-text-secondary">{t("launch.dialog.launchSettingsHint")}</span>
-              <Button size="sm" onClick={openLaunchSettings}>
-                {t("launch.dialog.openLaunchSettings")}
-              </Button>
-            </div>
+            <p className="whitespace-pre-line">{saveError.message}</p>
+            {saveError.showProfileAction && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="type-ui-caption text-text-secondary">{t("launch.dialog.profileSettingsHint")}</span>
+                <Button size="sm" onClick={() => void openProfileSettings()}>
+                  {t("launch.dialog.openProfileSettings")}
+                </Button>
+              </div>
+            )}
           </div>
         )}
         <div className="launch-dialog-layout min-h-0 flex-1 gap-5">

@@ -835,6 +835,7 @@
   "launch.dialog.workDirHint": "Optional; defaults to the program file's folder.",
   "launch.dialog.hidden": "Hide in the interface",
   "launch.dialog.apply": "Apply",
-  "launch.dialog.launchSettingsHint": "Review the launch profile in Launch settings to fix this.",
-  "launch.dialog.openLaunchSettings": "Open Launch settings"
+  "launch.dialog.profileSettingsHint": "Review the launch profile in Settings to fix this.",
+  "launch.dialog.openProfileSettings": "Open profile settings",
+  "launch.dialog.confirmDiscard": "Open profile settings and discard unsaved changes?"
 }
