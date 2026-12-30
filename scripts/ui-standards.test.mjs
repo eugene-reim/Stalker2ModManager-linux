@@ -406,9 +406,9 @@ test("separator contrast derives from theme tokens with WCAG luminance", () => {
     text: "#e9e5d8",
   });
   assert.deepEqual(SEPARATOR_STATUS_COLORS, {
-    ok: "#8bb662",
-    danger: "#d9654a",
-    info: "#7fb0c4",
+    ok: "#8BB662",
+    danger: "#EC927B",
+    info: "#89BACE",
   });
   for (const [token, value] of [
     ["--color-ok", SEPARATOR_STATUS_COLORS.ok],
@@ -592,7 +592,7 @@ test("marker contrast outline guards dark scrollbar markers without changing the
     "#e9e5d8",
     "translucent fills composite over a custom track color too",
   );
-  assert.equal(resolveThemeColor("var(--color-danger)"), "#d9654a", "status theme tokens resolve for contrast checks");
+  assert.equal(resolveThemeColor("var(--color-danger)"), "#EC927B", "status theme tokens resolve for contrast checks");
   assert.equal(
     markerContrastOutline("var(--color-bg)"),
     "#e9e5d8",

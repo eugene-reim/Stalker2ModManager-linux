@@ -8,9 +8,9 @@ export const SEPARATOR_THEME_COLORS: {
 };
 
 export const SEPARATOR_STATUS_COLORS: {
-  ok: "#8bb662";
-  danger: "#d9654a";
-  info: "#7fb0c4";
+  ok: "#8BB662";
+  danger: "#EC927B";
+  info: "#89BACE";
 };
 
 export function relativeLuminance(rgb: readonly [number, number, number]): number;

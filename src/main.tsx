@@ -1,12 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource/barlow-condensed/500.css";
-import "@fontsource/barlow-condensed/600.css";
-import "@fontsource/barlow-condensed/700.css";
-import "@fontsource/roboto-condensed/cyrillic-500.css";
-import "@fontsource/roboto-condensed/cyrillic-600.css";
-import "@fontsource/roboto-condensed/cyrillic-700.css";
-import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource-variable/inter/index.css";
+import "@fontsource-variable/jetbrains-mono/index.css";
 import "./styles.css";
 import App from "./App";
 import { ConfirmHost } from "./components/ConfirmDialog";

@@ -34,9 +34,9 @@ export const SEPARATOR_THEME_COLORS = {
 // Mirrors the --color-ok, --color-danger and --color-info tokens used by mod
 // status markers. ui-standards.test.mjs keeps these in sync with styles.css.
 export const SEPARATOR_STATUS_COLORS = {
-  ok: "#8bb662",
-  danger: "#d9654a",
-  info: "#7fb0c4",
+  ok: "#8BB662",
+  danger: "#EC927B",
+  info: "#89BACE",
 };
 
 function parseHexColor(value) {
