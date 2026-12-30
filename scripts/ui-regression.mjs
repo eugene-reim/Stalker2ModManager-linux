@@ -2773,6 +2773,328 @@ try {
   }, overflowFixtureId);
   console.log("PASS overflowing root menu scroll closes an open submenu");
 
+  // MangoHudPanel save queue and draft flush coverage with a controlled parent.
+  const mountMangoHudFixture = async (initial = null) => {
+    const id = await page.evaluate(async (initial) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      return fixture.mountMangoHudFixture(initial ?? undefined);
+    }, initial);
+    await page.waitForSelector(`#${id} [role="switch"][aria-label="Enable MangoHud overlay"]`);
+    return id;
+  };
+  const unmountMangoHudFixture = async (id) => {
+    await page.evaluate(async (id) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      fixture.unmountMangoHudFixture(id);
+    }, id);
+  };
+  const mangoHudSnapshot = (id) =>
+    page.evaluate(async (id) => {
+      const fixture = await import("/scripts/ui-regression-fixture.tsx");
+      return fixture.getMangoHudFixtureSnapshot(id);
+    }, id);
+  const resolveMangoHudSave = async (id, saveId, saved) => {
+    await page.evaluate(
+      async ({ id, saveId, saved }) => {
+        const fixture = await import("/scripts/ui-regression-fixture.tsx");
+        fixture.resolveMangoHudSave(id, saveId, saved);
+      },
+      { id, saveId, saved },
+    );
+  };
+  const waitForMangoHudSave = (id, count) =>
+    page.waitForFunction(
+      (id, count) => Number(document.getElementById(id)?.dataset.saveCalls ?? "0") >= count,
+      {},
+      id,
+      count,
+    );
+  const activateMangoHudButton = async (id, text) => {
+    const found = await page.evaluate(
+      (id, text) => {
+        const host = document.getElementById(id);
+        const button = [...(host?.querySelectorAll("button") ?? [])].find(
+          (element) => element.textContent?.trim() === text,
+        );
+        if (!button) return false;
+        button.click();
+        return true;
+      },
+      id,
+      text,
+    );
+    assert.ok(found, `MangoHud fixture button not found: ${text}`);
+  };
+  const clickMangoHudButton = async (id, text) => {
+    const handle = await page.evaluateHandle(
+      (id, text) => {
+        const host = document.getElementById(id);
+        return [...(host?.querySelectorAll("button") ?? [])].find(
+          (button) => button.textContent?.trim() === text,
+        );
+      },
+      id,
+      text,
+    );
+    const element = handle.asElement();
+    assert.ok(element, `MangoHud fixture button not found: ${text}`);
+    await element.click();
+    await handle.dispose();
+  };
+  const mangoHudInput = async (id, label) => {
+    const handle = await page.evaluateHandle(
+      (id, label) => {
+        const host = document.getElementById(id);
+        const field = [...(host?.querySelectorAll("label") ?? [])].find(
+          (node) => node.querySelector("span")?.textContent?.trim() === label,
+        );
+        return field?.querySelector("input, textarea") ?? null;
+      },
+      id,
+      label,
+    );
+    const element = handle.asElement();
+    assert.ok(element, `MangoHud fixture input not found: ${label}`);
+    return { element, dispose: () => handle.dispose() };
+  };
+  const mangoHudInputValue = (id, label) =>
+    page.evaluate(
+      (id, label) => {
+        const host = document.getElementById(id);
+        const field = [...(host?.querySelectorAll("label") ?? [])].find(
+          (node) => node.querySelector("span")?.textContent?.trim() === label,
+        );
+        return field?.querySelector("input, textarea")?.value ?? null;
+      },
+      id,
+      label,
+    );
+
+  await open("lang=en");
+  {
+    const fixtureId = await mountMangoHudFixture();
+    const enableSelector = `#${fixtureId} [role="switch"][aria-label="Enable MangoHud overlay"]`;
+    await page.click(enableSelector);
+    await waitForMangoHudSave(fixtureId, 1);
+    await page.click(`#${fixtureId} [role="checkbox"][aria-label="GPU stats"]`);
+    const font = await mangoHudInput(fixtureId, "Font size");
+    await font.element.click({ count: 3 });
+    await font.element.type("22");
+    // Programmatic click keeps focus in the draft input, so the preset save
+    // must flush the pending draft into its own patch.
+    await activateMangoHudButton(fixtureId, "Minimal");
+    await font.element.evaluate((el) => el.blur());
+    await font.dispose();
+
+    let snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 1, "rapid actions must wait behind the in-flight save");
+    assert.equal(snapshot.activeCalls, 1);
+    assert.deepEqual(snapshot.calls[0].patch, { enabled: true });
+    assert.equal(snapshot.calls[0].status, "pending");
+
+    await resolveMangoHudSave(fixtureId, 0, true);
+    await waitForMangoHudSave(fixtureId, 2);
+    await resolveMangoHudSave(fixtureId, 1, true);
+    await waitForMangoHudSave(fixtureId, 3);
+    await resolveMangoHudSave(fixtureId, 2, true);
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "false",
+      {},
+      `#${fixtureId} [role="checkbox"][aria-label="GPU stats"]`,
+    );
+
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 3, "every rapid action must reach onSave once");
+    assert.deepEqual(
+      snapshot.calls.map((call) => call.id),
+      [0, 1, 2],
+    );
+    assert.ok(snapshot.calls.every((call) => call.status === "resolved-true"));
+    assert.equal(snapshot.maxConcurrent, 1, "MangoHud saves must stay serialized");
+    assert.deepEqual(snapshot.calls[1].patch, { gpuStats: false });
+    const presetPatch = snapshot.calls[2].patch;
+    assert.equal(presetPatch.fps, true);
+    assert.equal(presetPatch.frameTiming, false);
+    assert.equal(presetPatch.gpuStats, false);
+    assert.equal(presetPatch.gpuTemp, false);
+    assert.equal(presetPatch.cpuStats, false);
+    assert.equal(presetPatch.fontSize, 22, "preset save must flush the pending draft");
+    assert.equal("enabled" in presetPatch, false, "preset patch must not resend earlier changes");
+    assert.equal("extra" in presetPatch, false);
+    assert.equal(snapshot.settings.enabled, true);
+    assert.equal(snapshot.settings.gpuStats, false);
+    assert.equal(snapshot.settings.fps, true);
+    assert.equal(snapshot.settings.frameTiming, false);
+    assert.equal(snapshot.settings.fontSize, 22, "drafted fontSize must survive the preset save");
+    assert.equal(
+      await page.$eval(enableSelector, (el) => el.getAttribute("aria-checked")),
+      "true",
+    );
+    assert.equal(await mangoHudInputValue(fixtureId, "Font size"), "22");
+    await unmountMangoHudFixture(fixtureId);
+    console.log("PASS MangoHud save queue flushes rapid toggle, preset and draft edits in order");
+  }
+
+  await open("lang=en");
+  {
+    const fixtureId = await mountMangoHudFixture();
+    const enableSelector = `#${fixtureId} [role="switch"][aria-label="Enable MangoHud overlay"]`;
+    const font = await mangoHudInput(fixtureId, "Font size");
+    await font.element.click({ count: 3 });
+    await font.element.type("26");
+    await page.click(enableSelector);
+    await font.dispose();
+    await waitForMangoHudSave(fixtureId, 1);
+
+    let snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 1);
+    assert.deepEqual(
+      snapshot.calls[0].patch,
+      { fontSize: 26 },
+      "blur must commit the draft save before the toggle",
+    );
+    // Real pointer input on a preset stays reachable after the blur-saved
+    // draft and immediate toggle are queued behind the pending save.
+    await clickMangoHudButton(fixtureId, "Minimal");
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 1, "real preset action must queue behind pending saves");
+    await resolveMangoHudSave(fixtureId, 0, true);
+    await waitForMangoHudSave(fixtureId, 2);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.deepEqual(
+      snapshot.calls[1].patch,
+      { enabled: true },
+      "toggle right after a blur-saved draft must keep its own change and not resend the draft",
+    );
+    await resolveMangoHudSave(fixtureId, 1, true);
+    await waitForMangoHudSave(fixtureId, 3);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    const realPresetPatch = snapshot.calls[2].patch;
+    assert.equal(realPresetPatch.fps, true);
+    assert.equal(realPresetPatch.frameTiming, false);
+    assert.equal(realPresetPatch.gpuStats, false);
+    assert.equal(realPresetPatch.gpuTemp, false);
+    assert.equal(realPresetPatch.cpuStats, false);
+    assert.equal("fontSize" in realPresetPatch, false, "real preset must not resend the saved draft");
+    assert.equal("enabled" in realPresetPatch, false, "real preset must not resend the toggle");
+    await resolveMangoHudSave(fixtureId, 2, true);
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
+      {},
+      enableSelector,
+    );
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "false",
+      {},
+      `#${fixtureId} [role="checkbox"][aria-label="GPU stats"]`,
+    );
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 3);
+    assert.ok(snapshot.calls.every((call) => call.status === "resolved-true"));
+    assert.equal(snapshot.maxConcurrent, 1);
+    assert.equal(snapshot.settings.fontSize, 26);
+    assert.equal(snapshot.settings.enabled, true);
+    assert.equal(snapshot.settings.gpuStats, false);
+    assert.equal(snapshot.settings.fps, true);
+    assert.equal(snapshot.settings.frameTiming, false);
+    assert.equal(await mangoHudInputValue(fixtureId, "Font size"), "26");
+    await unmountMangoHudFixture(fixtureId);
+    console.log("PASS MangoHud blur-saved draft, immediate toggle and real preset reach onSave in order");
+  }
+
+  await open("lang=en");
+  {
+    const fixtureId = await mountMangoHudFixture();
+    const enableSelector = `#${fixtureId} [role="switch"][aria-label="Enable MangoHud overlay"]`;
+    const compactSelector = `#${fixtureId} [role="checkbox"][aria-label="Compact HUD"]`;
+    const horizontalSelector = `#${fixtureId} [role="checkbox"][aria-label="Horizontal layout"]`;
+    await page.click(enableSelector);
+    await waitForMangoHudSave(fixtureId, 1);
+    await page.click(compactSelector);
+    let snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 1);
+    assert.deepEqual(snapshot.calls[0].patch, { enabled: true });
+
+    await resolveMangoHudSave(fixtureId, 0, false);
+    await waitForMangoHudSave(fixtureId, 2);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls[0].status, "resolved-false");
+    assert.deepEqual(
+      snapshot.calls[1].patch,
+      { compact: true },
+      "a failed change must not be re-sent by the queued action",
+    );
+    await page.click(enableSelector);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 2, "the next action must queue behind the pending compact save");
+    await resolveMangoHudSave(fixtureId, 1, true);
+    await waitForMangoHudSave(fixtureId, 3);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.deepEqual(
+      snapshot.calls[2].patch,
+      { enabled: true },
+      "failed change must not persist in MangoHudPanel pending state",
+    );
+    await resolveMangoHudSave(fixtureId, 2, true);
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
+      {},
+      enableSelector,
+    );
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.settings.enabled, true);
+    assert.equal(snapshot.settings.compact, true);
+
+    const font = await mangoHudInput(fixtureId, "Font size");
+    await font.element.click({ count: 3 });
+    await font.element.type("30");
+    await font.element.evaluate((el) => el.blur());
+    await font.dispose();
+    await waitForMangoHudSave(fixtureId, 4);
+    await page.click(horizontalSelector);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 4);
+    assert.deepEqual(snapshot.calls[3].patch, { fontSize: 30 });
+    await resolveMangoHudSave(fixtureId, 3, false);
+    await waitForMangoHudSave(fixtureId, 5);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls[3].status, "resolved-false");
+    assert.deepEqual(
+      snapshot.calls[4].patch,
+      { horizontal: true },
+      "a failed draft save must not be re-sent by the queued action",
+    );
+    assert.equal("fontSize" in snapshot.calls[4].patch, false);
+    await resolveMangoHudSave(fixtureId, 4, true);
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
+      {},
+      horizontalSelector,
+    );
+    await page.waitForFunction(
+      (id) => {
+        const host = document.getElementById(id);
+        const field = [...(host?.querySelectorAll("label") ?? [])].find(
+          (node) => node.querySelector("span")?.textContent?.trim() === "Font size",
+        );
+        return field?.querySelector("input")?.value === "10";
+      },
+      {},
+      fixtureId,
+    );
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 5);
+    assert.equal(snapshot.calls[4].status, "resolved-true");
+    assert.equal(snapshot.maxConcurrent, 1);
+    assert.equal(snapshot.settings.fontSize, 10, "failed draft must not update parent settings");
+    assert.equal(snapshot.settings.horizontal, true);
+    assert.equal(snapshot.settings.enabled, true);
+    assert.equal(snapshot.settings.compact, true);
+    assert.equal(await mangoHudInputValue(fixtureId, "Font size"), "10");
+    await unmountMangoHudFixture(fixtureId);
+    console.log("PASS MangoHud failed saves stay out of later actions and failed drafts restore");
+  }
+
   // Options step headings stay below the modal title; checkbox filters use
   // non-label wrappers with explicit click-to-toggle.
   await open("lang=en");
