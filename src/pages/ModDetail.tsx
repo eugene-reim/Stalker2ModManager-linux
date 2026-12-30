@@ -51,7 +51,7 @@ export function ModDetail({ mod }: { mod: ModView }) {
     { id: "config", label: t("mods.tabs.config") },
   ];
   return (
-    <aside className="flex w-[440px] shrink-0 flex-col border-l border-line bg-panel">
+    <aside className="flex w-[440px] shrink-0 flex-col border-l border-border-subtle bg-surface text-text-primary">
       <div className="px-5 pt-4">
         <PageHeader
           leading={<ModThumb mod={mod} size={52} />}
@@ -59,7 +59,7 @@ export function ModDetail({ mod }: { mod: ModView }) {
           description={
             mod.version || mod.author ? (
               <>
-                {mod.version && <span className="font-mono">v{mod.version.replace(/^v/i, "")}</span>}
+                {mod.version && <span className="type-mono-code-path">v{mod.version.replace(/^v/i, "")}</span>}
                 {mod.version && mod.author && " · "}
                 {mod.author}
               </>
@@ -145,7 +145,7 @@ function Overview({ mod }: { mod: ModView }) {
   return (
     <div className="space-y-5 px-5 py-4">
       <div className="flex items-center gap-2">
-        <label className="mr-1 flex shrink-0 items-center gap-2 text-sm">
+        <label className="mr-1 flex shrink-0 items-center gap-2 type-ui-body">
           <Toggle checked={mod.enabled} label={t("common.state.enabled")} onChange={(v) => toggleMods([mod.id], v)} />
           {mod.enabled ? t("common.state.enabled") : t("common.state.disabled")}
         </label>
@@ -177,9 +177,9 @@ function Overview({ mod }: { mod: ModView }) {
       {mod.update?.available && (
         <div className="flex items-center gap-3 rounded-md border border-info/30 bg-info-soft px-3.5 py-3">
           <Sparkles size={17} className="text-info" />
-          <div className="flex-1 text-sm">
+          <div className="flex-1 type-ui-body">
             {t("mods.detail.updateAvailable")}
-            {mod.update.latestVersion && <span className="font-mono"> · v{mod.update.latestVersion}</span>}
+            {mod.update.latestVersion && <span className="type-mono-code-path"> · v{mod.update.latestVersion}</span>}
           </div>
           <Button
             size="sm"
@@ -194,10 +194,10 @@ function Overview({ mod }: { mod: ModView }) {
         </div>
       )}
 
-      {mod.summary && <p className="text-sm leading-relaxed text-muted">{mod.summary}</p>}
+      {mod.summary && <p className="type-ui-body text-text-secondary">{mod.summary}</p>}
 
-      <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-sm">
-        <dt className="text-dim">{t("mods.detail.type")}</dt>
+      <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 type-ui-body">
+        <dt className="text-text-tertiary">{t("mods.detail.type")}</dt>
         <dd className="flex flex-wrap gap-1">
           {mod.plan.kinds.length ? (
             mod.plan.kinds.map((k) => (
@@ -209,53 +209,55 @@ function Overview({ mod }: { mod: ModView }) {
             <span className="text-danger">{t("mods.detail.nothingInstallable")}</span>
           )}
         </dd>
-        <dt className="text-dim">{t("mods.detail.priority")}</dt>
-        <dd className="font-mono">{mod.priority}</dd>
-        <dt className="text-dim">{t("common.label.files")}</dt>
+        <dt className="text-text-tertiary">{t("mods.detail.priority")}</dt>
+        <dd className="type-mono-code-path">{mod.priority}</dd>
+        <dt className="text-text-tertiary">{t("common.label.files")}</dt>
         <dd>
           {mod.plan.files}
-          {mod.plan.unmapped.length > 0 && <span className="text-dim"> · {tp("mods.detail.notInstalled", mod.plan.unmapped.length)}</span>}
+          {mod.plan.unmapped.length > 0 && (
+            <span className="text-text-tertiary"> · {tp("mods.detail.notInstalled", mod.plan.unmapped.length)}</span>
+          )}
         </dd>
         {mod.category && (
           <>
-            <dt className="text-dim">{t("mods.detail.category")}</dt>
+            <dt className="text-text-tertiary">{t("mods.detail.category")}</dt>
             <dd>{mod.category}</dd>
           </>
         )}
         {mod.layout.fomod && (
           <>
-            <dt className="text-dim">{t("mods.detail.installer")}</dt>
+            <dt className="text-text-tertiary">{t("mods.detail.installer")}</dt>
             <dd>
               FOMOD
-              <span className="text-dim">
+              <span className="text-text-tertiary">
                 {" · "}
                 {mod.layout.groups.length > 0 ? tp("mods.detail.optionGroups", mod.layout.groups.length) : t("mods.detail.withoutOptions")}
               </span>
             </dd>
           </>
         )}
-        <dt className="text-dim">{t("mods.detail.installed")}</dt>
+        <dt className="text-text-tertiary">{t("mods.detail.installed")}</dt>
         <dd>{formatDate(mod.installedAt)}</dd>
         {mod.updatedAt !== mod.installedAt && (
           <>
-            <dt className="text-dim">{t("mods.detail.updated")}</dt>
+            <dt className="text-text-tertiary">{t("mods.detail.updated")}</dt>
             <dd>{formatDate(mod.updatedAt)}</dd>
           </>
         )}
         {mod.archiveName && (
           <>
-            <dt className="text-dim">{t("mods.detail.source")}</dt>
-            <dd className="truncate font-mono text-xs" title={mod.archiveName}>
+            <dt className="text-text-tertiary">{t("mods.detail.source")}</dt>
+            <dd className="truncate type-mono-code-path" title={mod.archiveName}>
               {mod.archiveName}
             </dd>
           </>
         )}
         {mod.nexus && (
           <>
-            <dt className="text-dim">{t("mods.detail.nexusId")}</dt>
-            <dd className="font-mono text-xs">
+            <dt className="text-text-tertiary">{t("mods.detail.nexusId")}</dt>
+            <dd className="type-mono-code-path">
               {mod.nexus.modId}
-              {mod.nexus.fileId && <span className="text-dim"> / {t("mods.detail.nexusFile", { id: mod.nexus.fileId })}</span>}
+              {mod.nexus.fileId && <span className="text-text-tertiary"> / {t("mods.detail.nexusFile", { id: mod.nexus.fileId })}</span>}
             </dd>
           </>
         )}
@@ -264,11 +266,13 @@ function Overview({ mod }: { mod: ModView }) {
       {selectedOptions.length > 0 && (
         <div>
           <SubsectionTitle>{t("mods.detail.selectedOptions")}</SubsectionTitle>
-          <ul className="space-y-1.5 text-sm">
+          <ul className="space-y-1.5 type-ui-body">
             {selectedOptions.map((o, i) => (
               <li key={i} className="flex gap-2">
-                <span className="text-dim">{o.group}:</span>
-                <span>{o.names.length ? o.names.join(", ") : <em className="text-dim">{t("mods.detail.none")}</em>}</span>
+                <span className="text-text-tertiary">{o.group}:</span>
+                <span>
+                  {o.names.length ? o.names.join(", ") : <em className="text-text-tertiary">{t("mods.detail.none")}</em>}
+                </span>
               </li>
             ))}
           </ul>
@@ -278,7 +282,7 @@ function Overview({ mod }: { mod: ModView }) {
       {pairs.length > 0 && (
         <div>
           <SubsectionTitle>{t("conflicts.title")}</SubsectionTitle>
-          <ul className="space-y-1.5 text-sm">
+          <ul className="space-y-1.5 type-ui-body">
             {pairs.map((p) => {
               const wins = p.winner === mod.id;
               return (
@@ -290,9 +294,9 @@ function Overview({ mod }: { mod: ModView }) {
                   )}
                   <span className="min-w-0 truncate">
                     {wins ? t("mods.detail.overrides") : t("mods.detail.overriddenBy")}{" "}
-                    <strong className="font-medium">{nameOf(wins ? p.loser : p.winner)}</strong>
+                    <strong className="type-ui-label-strong">{nameOf(wins ? p.loser : p.winner)}</strong>
                   </span>
-                  <span className="ml-auto shrink-0 font-mono text-xs text-dim">{p.count}</span>
+                  <span className="ml-auto shrink-0 type-mono-keycap-metadata text-text-tertiary">{p.count}</span>
                 </li>
               );
             })}
@@ -317,7 +321,7 @@ function Overview({ mod }: { mod: ModView }) {
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
+      <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-4">
         <Button size="sm" icon={<RefreshCcw size={14} />} onClick={reinstall}>
           {t("mods.detail.newVersion")}
         </Button>
@@ -427,7 +431,7 @@ function Files({ mod }: { mod: ModView }) {
     setOpenPak(null);
     setShowPaks(false);
   }, [mod.id]);
-  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("common.state.loading")}</p>;
+  if (!details) return <p className="px-5 py-4 type-ui-body text-text-secondary">{t("common.state.loading")}</p>;
   const excludedCount = details.files.filter((file) => file.excluded).length;
   const kinds = [...new Set(details.files.map((file) => file.kind))];
   const setExcludedMany = async (logicals: string[], excluded: boolean) => {
@@ -530,7 +534,7 @@ function Files({ mod }: { mod: ModView }) {
   };
   return (
     <div className="space-y-5 px-5 py-4">
-      <p className="text-xs text-dim">{t("mods.files.storageSize", { size: formatBytes(details.size) })}</p>
+      <p className="type-ui-caption text-text-tertiary">{t("mods.files.storageSize", { size: formatBytes(details.size) })}</p>
       <div>
         <SubsectionTitle
           className="flex-wrap justify-start! gap-2!"
@@ -552,10 +556,10 @@ function Files({ mod }: { mod: ModView }) {
         >
           {t("common.label.files")} ({details.files.length})
         </SubsectionTitle>
-        <p className="mb-2 text-xs leading-relaxed text-muted" title={t("mods.files.excludedHint")}>
+        <p className="mb-2 type-ui-caption text-text-secondary" title={t("mods.files.excludedHint")}>
           {t("mods.files.excludedHintShort")}
         </p>
-        <div className="rounded-lg border border-line bg-bg p-1.5">
+        <div className="rounded-lg border border-border-subtle bg-canvas/40 p-1.5">
           <ModFileTree
             files={details.files}
             onToggleFile={setExcluded}
@@ -563,7 +567,7 @@ function Files({ mod }: { mod: ModView }) {
             renderFileExtra={(f) =>
               f.rootDll && !f.excluded ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="shrink-0 text-xs text-muted">{t("mods.files.injectAs")}</span>
+                  <span className="shrink-0 type-ui-caption text-text-secondary">{t("mods.files.injectAs")}</span>
                   <Select
                     size="sm"
                     className="max-w-[220px] font-mono"
@@ -588,10 +592,10 @@ function Files({ mod }: { mod: ModView }) {
           <SubsectionTitle>
             {t("mods.files.notInstalled", { n: details.unmapped.length + details.unmappedDirs.length })}
           </SubsectionTitle>
-          <p className="mb-2 text-xs leading-relaxed text-muted">{t("mods.files.unmappedHint")}</p>
-          <p className="mb-2 text-xs leading-relaxed text-muted">{t("mods.files.forcedHint")}</p>
-          <p className="mb-2 text-xs leading-relaxed text-dim">{t("mods.files.dirTargetHint")}</p>
-          <div className="rounded-lg border border-line/70 bg-bg/50 p-1.5">
+          <p className="mb-2 type-ui-caption text-text-secondary">{t("mods.files.unmappedHint")}</p>
+          <p className="mb-2 type-ui-caption text-text-secondary">{t("mods.files.forcedHint")}</p>
+          <p className="mb-2 type-ui-caption text-text-tertiary">{t("mods.files.dirTargetHint")}</p>
+          <div className="rounded-lg border border-border-subtle bg-canvas/40 p-1.5">
             <UnmappedTree
               files={details.unmapped}
               dirs={details.unmappedDirs}
@@ -631,7 +635,7 @@ function Files({ mod }: { mod: ModView }) {
           }
         >
           <div className="space-y-4">
-            <p className="break-all font-mono text-xs text-muted">{targetEditor.logical}</p>
+            <p className="break-all type-mono-code-path text-text-secondary">{targetEditor.logical}</p>
             <Field
               label={targetEditor.kind === "dir" ? t("mods.files.targetDir") : t("mods.files.targetPath")}
               hint={targetEditor.kind === "dir" ? t("mods.files.targetDirHint") : t("mods.files.targetPathHint")}
@@ -647,7 +651,7 @@ function Files({ mod }: { mod: ModView }) {
                 </Button>
               </div>
             </Field>
-            {targetEditor.kind === "file" && <p className="text-xs leading-relaxed text-info">{t("mods.files.looseCfgHint")}</p>}
+            {targetEditor.kind === "file" && <p className="type-ui-caption text-info">{t("mods.files.looseCfgHint")}</p>}
           </div>
         </Modal>
       )}
@@ -661,14 +665,14 @@ function Files({ mod }: { mod: ModView }) {
             aria-expanded={showPaks}
             className="mb-2 w-full justify-start text-left"
           >
-            <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${showPaks ? "rotate-90" : ""}`} />
-            <span className="label-caps text-xs text-dim">
+            <ChevronRight size={14} className={`shrink-0 text-text-tertiary transition-transform ${showPaks ? "rotate-90" : ""}`} />
+            <span>
               {t("mods.files.pakContent")} ({details.paks.length})
             </span>
           </Button>
           {showPaks &&
             details.paks.map((p) => (
-              <div key={p.file} className="mb-1.5 rounded-md border border-line">
+              <div key={p.file} className="mb-1.5 rounded-md border border-border-subtle">
                 <Button
                   type="button"
                   variant="ghost"
@@ -677,17 +681,17 @@ function Files({ mod }: { mod: ModView }) {
                   className="w-full justify-start gap-2 text-left"
                   aria-expanded={openPak === p.file}
                 >
-                  <ChevronRight size={14} className={`text-dim transition-transform ${openPak === p.file ? "rotate-90" : ""}`} />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{p.file}</span>
-                  <span className="font-mono text-xs text-dim">
+                  <ChevronRight size={14} className={`text-text-tertiary transition-transform ${openPak === p.file ? "rotate-90" : ""}`} />
+                  <span className="min-w-0 flex-1 truncate type-mono-code-path">{p.file}</span>
+                  <span className="type-mono-keycap-metadata text-text-tertiary">
                     {p.error ? t("common.state.error") : tp("mods.files.assets", p.assets.length)}
                   </span>
                 </Button>
                 {openPak === p.file && (
-                  <div className="max-h-72 overflow-y-auto border-t border-line px-3 py-2">
-                    {p.error && <p className="text-xs text-danger">{p.error}</p>}
+                  <div className="max-h-72 overflow-y-auto border-t border-border-subtle px-3 py-2">
+                    {p.error && <p className="type-ui-caption text-danger">{p.error}</p>}
                     {p.assets.map((a) => (
-                      <div key={a} className="truncate font-mono text-xs leading-5 text-muted" title={a}>
+                      <div key={a} className="truncate type-mono-code-path text-text-secondary" title={a}>
                         {a}
                       </div>
                     ))}
@@ -719,9 +723,9 @@ function Config({ mod }: { mod: ModView }) {
   }, [file, mod.id, run]);
 
   const mcmLink = (
-    <div className="mb-4 flex items-center gap-3 rounded-md border border-line bg-bg px-3 py-2.5 text-sm">
+    <div className="mb-4 flex items-center gap-3 rounded-md border border-border-subtle bg-canvas/40 px-3 py-2.5 type-ui-body">
       <ListChecks size={16} className="shrink-0 text-accent" />
-      <span className="flex-1 text-muted">{t("mods.config.mcmHint")}</span>
+      <span className="flex-1 text-text-secondary">{t("mods.config.mcmHint")}</span>
       <Button
         size="sm"
         onClick={() => {
@@ -733,13 +737,13 @@ function Config({ mod }: { mod: ModView }) {
       </Button>
     </div>
   );
-  if (!details) return <p className="px-5 py-4 text-sm text-muted">{t("common.state.loading")}</p>;
+  if (!details) return <p className="px-5 py-4 type-ui-body text-text-secondary">{t("common.state.loading")}</p>;
   if (details.configFiles.length === 0) {
     return (
       <div className="px-5 py-4">
         {mcmLink}
-        <div className="text-sm leading-relaxed text-muted">
-          <FileCode2 size={28} className="mb-3 text-dim" />
+        <div className="type-ui-body text-text-secondary">
+          <FileCode2 size={28} className="mb-3 text-text-tertiary" />
           {t("mods.config.none")}
         </div>
       </div>
@@ -766,10 +770,10 @@ function Config({ mod }: { mod: ModView }) {
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}
             aria-label={t("mods.config.fileContent")}
-            className="mt-3 min-h-80 flex-1 resize-none font-mono leading-5"
+            className="mt-3 min-h-80 flex-1 resize-none type-mono-code-path"
           />
           <div className="mt-3 flex items-center gap-2">
-            <span className="text-xs text-dim">{dirty ? t("mods.config.unsaved") : t("mods.config.saved")}</span>
+            <span className="type-ui-caption text-text-tertiary">{dirty ? t("mods.config.unsaved") : t("mods.config.saved")}</span>
             <Button size="sm" variant="ghost" className="ml-auto" disabled={!dirty} onClick={() => setText(original)}>
               {t("mods.config.discard")}
             </Button>

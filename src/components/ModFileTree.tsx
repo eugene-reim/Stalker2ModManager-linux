@@ -135,17 +135,17 @@ function compact<F>(node: DirNode<F>): { node: DirNode<F>; label: string } {
  */
 function FolderLabel({ label, strong = false }: { label: string; strong?: boolean }) {
   const segments = label.split("/").filter(Boolean);
-  const weight = strong ? "font-medium" : "";
+  const weight = strong ? "type-ui-label-strong" : "type-ui-body";
   if (segments.length <= 2) {
-    return <span className={`min-w-0 flex-1 truncate text-sm ${weight}`}>{label}</span>;
+    return <span className={`min-w-0 flex-1 truncate ${weight}`}>{label}</span>;
   }
   return (
     <>
-      <span className="max-w-[35%] shrink-0 truncate text-xs text-dim" title={label}>
+      <span className="max-w-[35%] shrink-0 truncate type-ui-caption text-text-tertiary" title={label}>
         {segments[0]}
       </span>
-      <span className="shrink-0 text-xs text-dim">/…/</span>
-      <span className={`min-w-0 flex-1 truncate text-sm ${weight}`}>{segments[segments.length - 1]}</span>
+      <span className="shrink-0 type-ui-caption text-text-tertiary">/…/</span>
+      <span className={`min-w-0 flex-1 truncate ${weight}`}>{segments[segments.length - 1]}</span>
     </>
   );
 }
@@ -207,14 +207,14 @@ export function ModFileTree({ files, onToggleFile, onToggleFiles, renderFileExtr
     return (
       <div key={`file:${file.logical}`}>
         <div
-          className={`flex items-center gap-2 rounded px-1 py-0.5 hover:bg-hover/70 ${file.excluded ? "opacity-60" : ""}`}
+          className={`flex items-center gap-2 rounded-sm px-1 py-0.5 hover:bg-control ${file.excluded ? "opacity-60" : ""}`}
           style={{ paddingLeft: depth * 12 + 22 }}
           title={`${kind}\n${file.target}\n${file.logical}`}
         >
           <Checkbox checked={!file.excluded} onChange={(next) => onToggleFile(file.logical, !next)} label={name} />
-          <span className={`min-w-0 flex-1 truncate text-sm ${file.excluded ? "line-through" : ""}`}>{name}</span>
+          <span className={`min-w-0 flex-1 truncate type-ui-body ${file.excluded ? "line-through" : ""}`}>{name}</span>
           {showKind && <Badge>{kind}</Badge>}
-          <span className="shrink-0 text-xs text-dim">{formatBytes(file.size)}</span>
+          <span className="shrink-0 type-mono-keycap-metadata text-text-tertiary">{formatBytes(file.size)}</span>
         </div>
         {renderFileExtra && <div style={{ paddingLeft: depth * 12 + 44 }}>{renderFileExtra(file)}</div>}
       </div>
@@ -230,7 +230,7 @@ export function ModFileTree({ files, onToggleFile, onToggleFiles, renderFileExtr
 
     return (
       <div key={deepest.path}>
-        <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-hover" style={{ paddingLeft: depth * 12 + 4 }}>
+        <div className="flex items-center gap-1 rounded-sm px-1 py-0.5 hover:bg-control" style={{ paddingLeft: depth * 12 + 4 }}>
           <Checkbox
             checked={checked}
             indeterminate={indeterminate}
@@ -242,13 +242,17 @@ export function ModFileTree({ files, onToggleFile, onToggleFiles, renderFileExtr
             aria-expanded={!isCollapsed}
             onClick={() => toggle(deepest.path)}
             title={deepest.path}
-            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left"
           >
-            <ChevronRight size={14} className={`shrink-0 text-muted transition-transform ${isCollapsed ? "" : "rotate-90"}`} />
-            {isCollapsed ? <Folder size={15} className="shrink-0 text-muted" /> : <FolderOpen size={15} className="shrink-0 text-muted" />}
+            <ChevronRight size={14} className={`shrink-0 text-text-secondary transition-transform ${isCollapsed ? "" : "rotate-90"}`} />
+            {isCollapsed ? (
+              <Folder size={15} className="shrink-0 text-text-secondary" />
+            ) : (
+              <FolderOpen size={15} className="shrink-0 text-text-secondary" />
+            )}
             <FolderLabel label={label} strong />
             {showCount && (
-              <span className="ml-auto shrink-0 pl-3 text-xs text-dim">
+              <span className="ml-auto shrink-0 pl-3 type-mono-keycap-metadata text-text-tertiary">
                 {deepest.total} · {formatBytes(deepest.size)}
               </span>
             )}
@@ -265,7 +269,7 @@ export function ModFileTree({ files, onToggleFile, onToggleFiles, renderFileExtr
   };
 
   return (
-    <div className="text-text">
+    <div className="text-text-primary">
       {tree.sortedDirs.map((dir) => renderDir(dir, 0))}
       {tree.sortedFiles.map((file) => renderFile(file, 0))}
     </div>
@@ -404,14 +408,16 @@ export function UnmappedTree({
   const renderFile = (file: UnmappedFile, depth: number): ReactNode => {
     const name = baseName(file.logical);
     return (
-      <div key={`file:${file.logical}`} className="rounded px-1 py-0.5 hover:bg-hover">
+      <div key={`file:${file.logical}`} className="rounded-sm px-1 py-0.5 hover:bg-control">
         <div className="flex items-center gap-2" style={{ paddingLeft: depth * 12 + 22 }} title={file.logical}>
           <Checkbox checked={file.forced} onChange={(next) => onToggleFile(file.logical, next)} label={name} />
-          <span className={`min-w-0 flex-1 truncate text-sm ${file.forced ? "text-text" : "text-muted"}`}>{name}</span>
+          <span className={`min-w-0 flex-1 truncate type-ui-body ${file.forced ? "text-text-primary" : "text-text-secondary"}`}>
+            {name}
+          </span>
           {file.forced && <Badge tone="accent">{t("common.state.willInstall")}</Badge>}
         </div>
         <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 12 + 44 }}>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={file.target}>
+          <span className="min-w-0 flex-1 truncate type-mono-code-path text-text-tertiary" title={file.target}>
             → {file.target}
           </span>
           <IconButton label={t("common.action.changePath")} onClick={() => onEditFile(file)}>
@@ -431,7 +437,7 @@ export function UnmappedTree({
 
     return (
       <div key={`dir:${deepest.path}`}>
-        <div className="rounded px-1 py-0.5 hover:bg-hover">
+        <div className="rounded-sm px-1 py-0.5 hover:bg-control">
           <div className="flex items-center gap-1" style={{ paddingLeft: depth * 12 + 4 }}>
             <Checkbox
               checked={dir?.forced ?? false}
@@ -444,16 +450,18 @@ export function UnmappedTree({
               aria-expanded={!isCollapsed}
               onClick={() => toggle(deepest.path)}
               title={deepest.path}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left"
             >
-              <ChevronRight size={14} className={`shrink-0 text-muted transition-transform ${isCollapsed ? "" : "rotate-90"}`} />
+              <ChevronRight size={14} className={`shrink-0 text-text-secondary transition-transform ${isCollapsed ? "" : "rotate-90"}`} />
               {isCollapsed ? (
-                <Folder size={15} className="shrink-0 text-muted" />
+                <Folder size={15} className="shrink-0 text-text-secondary" />
               ) : (
-                <FolderOpen size={15} className="shrink-0 text-muted" />
+                <FolderOpen size={15} className="shrink-0 text-text-secondary" />
               )}
               <FolderLabel label={label} strong={dir?.forced} />
-              {deepest.fileCount > 0 && <span className="ml-auto shrink-0 pl-3 text-xs text-dim">{deepest.fileCount}</span>}
+              {deepest.fileCount > 0 && (
+                <span className="ml-auto shrink-0 pl-3 type-mono-keycap-metadata text-text-tertiary">{deepest.fileCount}</span>
+              )}
             </button>
             {createOnly && (
               <span className="shrink-0">
@@ -468,7 +476,7 @@ export function UnmappedTree({
           </div>
           {dir && (
             <div className={`flex items-center gap-1.5 ${dir.forced ? "" : "opacity-60"}`} style={{ paddingLeft: depth * 12 + 22 }}>
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={dir.target}>
+              <span className="min-w-0 flex-1 truncate type-mono-code-path text-text-tertiary" title={dir.target}>
                 → {dir.target}
               </span>
               <IconButton label={t("common.action.changeTarget")} onClick={() => onEditDir(dir)}>
@@ -488,7 +496,7 @@ export function UnmappedTree({
   };
 
   return (
-    <div className="text-text">
+    <div className="text-text-primary">
       {tree.sortedDirs.map((dir) => renderDir(dir, 0))}
       {tree.sortedFiles.map((file) => renderFile(file, 0))}
     </div>

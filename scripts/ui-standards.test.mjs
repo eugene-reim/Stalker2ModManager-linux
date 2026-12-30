@@ -33,11 +33,6 @@ export const ALLOWED_EXCEPTIONS = [
     reason: "tree-row expand buttons keep custom indentation and row click handling",
   },
   {
-    file: "src/components/Shell.tsx",
-    pattern: /font-display text-2xl|shell\.app\.name/,
-    reason: "Shell brand wordmark and app name keep their existing brand typography",
-  },
-  {
     file: "src/pages/TweaksPage.tsx",
     pattern: /<input\b[\s\S]*?\btype="range"/,
     reason: "range sliders cannot use the text Input primitive",
@@ -1176,10 +1171,6 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
     [
       "src/pages/TweaksPage.tsx",
       '<input\n type="range"\n value={value}\n onChange={(e) => set(e.target.value)}\n />',
-    ],
-    [
-      "src/components/Shell.tsx",
-      '<div className="font-display text-2xl font-bold">S2MM</div>\n<div className="label-caps text-[10.5px]">{t("shell.app.name")}</div>',
     ],
   ]);
   assert.deepEqual(findViolations(exceptionFixtures, { grandfathered: new Set() }), []);
