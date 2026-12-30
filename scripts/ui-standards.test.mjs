@@ -309,9 +309,9 @@ test("shared primitives export the standardized component set", () => {
   assertIncludes(
     exportedBlock(source, "PillFilter"),
     [
-      "inline-flex h-7 items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors",
-      "bg-accent text-accent-ink hover:bg-accent-hover",
-      "text-text-secondary hover:bg-control hover:text-text-primary",
+      "inline-flex h-[var(--height-control-sm)] items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled",
+      "bg-accent text-accent-ink enabled:hover:bg-accent-hover",
+      "text-text-secondary enabled:hover:bg-control enabled:hover:text-text-primary",
     ],
     "PillFilter",
   );
@@ -321,7 +321,8 @@ test("shared primitives export the standardized component set", () => {
       "flex h-10 w-full items-center gap-2.5",
       "type-ui-body",
       "bg-elevated text-text-primary",
-      "text-text-secondary hover:bg-overlay-hover hover:text-text-primary",
+      "text-text-secondary enabled:hover:bg-overlay-hover enabled:hover:text-text-primary",
+      "disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled",
       "absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent",
     ],
     "NavItem",
@@ -733,8 +734,8 @@ test("control primitives use only sm/md canonical sizes", () => {
   const ui = readFileSync("src/components/ui.tsx", "utf8");
 
   const iconButton = exportedBlock(ui, "IconButton");
-  assert.match(iconButton, /h-7 w-7/);
-  assert.match(iconButton, /h-9 w-9/);
+  assert.match(iconButton, /h-\[var\(--height-control-sm\)\] w-\[var\(--height-control-sm\)\]/);
+  assert.match(iconButton, /h-\[var\(--height-control-md\)\] w-\[var\(--height-control-md\)\]/);
   assertIncludes(
     iconButton,
     ['tone = "muted"', 'tone?: "muted" | "dim"', "text-text-secondary", "text-text-tertiary"],
@@ -742,16 +743,16 @@ test("control primitives use only sm/md canonical sizes", () => {
   );
 
   const input = exportedBlock(ui, "Input");
-  assert.match(input, /h-7/);
-  assert.match(input, /h-9/);
+  assert.match(input, /h-\[var\(--height-control-sm\)\]/);
+  assert.match(input, /h-\[var\(--height-control-md\)\]/);
   assert.match(input, /type-ui-control-sm/);
   assert.match(input, /type-ui-control-md/);
   assert.doesNotMatch(input, /text-\[/);
   assertIncludes(
     input,
     [
-      "h-7 px-2 type-ui-control-sm",
-      "h-9 px-3 type-ui-control-md",
+      "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
+      "h-[var(--height-control-md)] px-3 type-ui-control-md",
       "pl-7",
       "pl-9",
       "left-2",
@@ -776,8 +777,8 @@ test("control primitives use only sm/md canonical sizes", () => {
   assertIncludes(empty, ["type-ui-section-title text-text-primary"], "Empty");
 
   const select = readFileSync("src/components/Select.tsx", "utf8");
-  assert.match(select, /sm:\s*"h-7 pl-2 pr-1\.5 type-ui-control-sm"/);
-  assert.match(select, /md:\s*"h-9 pl-2\.5 pr-2 type-ui-control-md"/);
+  assert.match(select, /sm:\s*"h-\[var\(--height-control-sm\)\] pl-2 pr-1\.5 type-ui-control-sm"/);
+  assert.match(select, /md:\s*"h-\[var\(--height-control-md\)\] pl-2\.5 pr-2 type-ui-control-md"/);
   assert.match(select, /rounded-md border/);
   assert.match(select, /import \{ Dropdown/);
   assert.match(select, /role="listbox"/);
@@ -798,8 +799,9 @@ test("control primitives use only sm/md canonical sizes", () => {
       "rounded-lg",
       "shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]",
       "max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))]",
-      "h-9 px-2.5 type-ui-control-md",
-      "h-7 px-2 type-ui-control-sm",
+      "max-h-[calc(100vh_-_var(--space-16))]",
+      "h-[var(--height-control-md)] px-2.5 type-ui-control-md",
+      "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
       "type-ui-caption text-text-secondary",
       "bg-accent-soft",
       "bg-overlay-hover",
@@ -819,6 +821,7 @@ test("control primitives use only sm/md canonical sizes", () => {
     "Dropdown",
   );
   assert.doesNotMatch(dropdown, /text-\[/);
+  assert.doesNotMatch(dropdown, /max-h-\[calc\(100vh-16px\)\]/, "dropdown max height must use the space token");
 
   const css = readFileSync("src/styles.css", "utf8");
   assertIncludes(
@@ -907,8 +910,8 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   assertIncludes(
     exportedBlock(ui, "Button"),
     [
-      "h-7 px-2.5 gap-1.5 type-ui-control-sm",
-      "h-9 px-3.5 gap-2 type-ui-control-md",
+      "h-[var(--height-control-sm)] px-2.5 gap-1.5 type-ui-control-sm",
+      "h-[var(--height-control-md)] px-3.5 gap-2 type-ui-control-md",
       "focusRingOffset",
       "on?: SurfaceOn",
       "useSurfaceOn(on)",
@@ -1046,10 +1049,10 @@ test("bordered controls follow the modal overlay surface and disabled state cont
     /<SurfaceContext\.Provider value="overlay">[\s\S]*?\{children\}[\s\S]*?\{footer\}[\s\S]*?<\/SurfaceContext\.Provider>/,
     "Modal body and footer must inherit the overlay surface",
   );
-  for (const name of ["Button", "IconButton", "TextButton", "CardButton", "Input", "Textarea", "Checkbox"]) {
+  for (const name of ["Button", "IconButton", "TextButton", "CardButton", "Input", "Textarea", "Checkbox", "PillFilter", "NavItem"]) {
     assert.match(exportedBlock(ui, name), /disabled:text-text-disabled/, `${name} must apply the disabled text token`);
   }
-  for (const name of ["IconButton", "TextButton", "Checkbox", "Radio", "CardButton"]) {
+  for (const name of ["IconButton", "TextButton", "Checkbox", "Radio", "CardButton", "PillFilter", "NavItem"]) {
     assert.match(exportedBlock(ui, name), /enabled:hover:/, `${name} hover must be guarded by enabled:`);
   }
   assert.match(
@@ -1078,8 +1081,8 @@ test("keyboard and overlay contracts preserved", () => {
   const css = readFileSync("src/styles.css", "utf8");
   assert.match(
     css,
-    /@layer base\s*\{\s*:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/,
-    "global focus-visible outline must live in @layer base so focus utilities can override it",
+    /@layer base\s*\{\s*:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring-width\) solid var\(--color-focus-ring\);[^}]*outline-offset:\s*var\(--space-2\);/,
+    "global focus-visible outline must use the focus tokens inside @layer base",
   );
 
   const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");

@@ -410,8 +410,9 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
     "rounded-lg",
     "shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]",
     "max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))]",
-    "h-9 px-2.5 type-ui-control-md",
-    "h-7 px-2 type-ui-control-sm",
+    "max-h-[calc(100vh_-_var(--space-16))]",
+    "h-[var(--height-control-md)] px-2.5 type-ui-control-md",
+    "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
     "type-ui-caption text-text-secondary",
     "bg-accent-soft",
     "bg-overlay-hover",
@@ -422,6 +423,7 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
     assert.ok(source.includes(token), `Dropdown.tsx must include ${JSON.stringify(token)}`);
   }
   assert.doesNotMatch(source, /inset_0_0_0_2px_var\(--color-border-accent\)/);
+  assert.doesNotMatch(source, /max-h-\[calc\(100vh-16px\)\]/, "dropdown max height must use the space token");
   assert.doesNotMatch(source, /font-display|label-caps|uppercase/);
   assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
 });
@@ -466,8 +468,8 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.match(source, /\{\.\.\.triggerProps\}/);
   assert.match(source, /dropdown-trigger/);
   assert.match(source, /useMemo/);
-  assert.match(source, /sm:\s*"h-7 pl-2 pr-1\.5 type-ui-control-sm"/);
-  assert.match(source, /md:\s*"h-9 pl-2\.5 pr-2 type-ui-control-md"/);
+  assert.match(source, /sm:\s*"h-\[var\(--height-control-sm\)\] pl-2 pr-1\.5 type-ui-control-sm"/);
+  assert.match(source, /md:\s*"h-\[var\(--height-control-md\)\] pl-2\.5 pr-2 type-ui-control-md"/);
   assert.match(source, /rounded-md border bg-control/);
   assert.equal((source.match(/rounded-md/g) ?? []).length, 1, "Select radius must be defined once");
   assert.match(source, /max-w-full/);

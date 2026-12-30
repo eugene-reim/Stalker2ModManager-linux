@@ -42,8 +42,8 @@ export function Select({
   const surfaceOn = useSurfaceOn(on);
   const current = options.find((option) => option.value === value);
   const sizes = {
-    sm: "h-7 pl-2 pr-1.5 type-ui-control-sm",
-    md: "h-9 pl-2.5 pr-2 type-ui-control-md",
+    sm: "h-[var(--height-control-sm)] pl-2 pr-1.5 type-ui-control-sm",
+    md: "h-[var(--height-control-md)] pl-2.5 pr-2 type-ui-control-md",
   } as const;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;

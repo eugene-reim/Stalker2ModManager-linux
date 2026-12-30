@@ -778,7 +778,10 @@ function DropdownSurface({
     }
   };
 
-  const rowSize = size === "sm" ? "h-7 px-2 type-ui-control-sm" : "h-9 px-2.5 type-ui-control-md";
+  const rowSize =
+    size === "sm"
+      ? "h-[var(--height-control-sm)] px-2 type-ui-control-sm"
+      : "h-[var(--height-control-md)] px-2.5 type-ui-control-md";
   const headingClass =
     size === "sm"
       ? "truncate px-2 pb-1 pt-0.5 type-ui-caption text-text-secondary"
@@ -803,7 +806,7 @@ function DropdownSurface({
         visibility: position ? "visible" : "hidden",
         outline: "none",
       }}
-      className="dropdown-menu fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]"
+      className="dropdown-menu fixed z-50 max-h-[calc(100vh_-_var(--space-16))] w-max max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]"
     >
       {heading && (
         <div role="presentation" className={headingClass} title={heading}>
@@ -1043,7 +1046,10 @@ function DropdownSubmenu({
     }
   };
 
-  const rowSize = size === "sm" ? "h-7 px-2 type-ui-control-sm" : "h-9 px-2.5 type-ui-control-md";
+  const rowSize =
+    size === "sm"
+      ? "h-[var(--height-control-sm)] px-2 type-ui-control-sm"
+      : "h-[var(--height-control-md)] px-2.5 type-ui-control-md";
 
   return createPortal(
     <div
@@ -1062,7 +1068,7 @@ function DropdownSubmenu({
         visibility: position ? "visible" : "hidden",
         outline: "none",
       }}
-      className="dropdown-menu fixed z-50 max-h-[calc(100vh-16px)] w-max max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]"
+      className="dropdown-menu fixed z-50 max-h-[calc(100vh_-_var(--space-16))] w-max max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))] overflow-y-auto rounded-lg border border-border-overlay bg-overlay p-1 text-text-primary shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]"
     >
       {items.map((item, index) => {
         const isActive = active === index;

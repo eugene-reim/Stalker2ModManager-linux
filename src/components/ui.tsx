@@ -73,7 +73,10 @@ export const Button = forwardRef<
   ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; icon?: ReactNode; on?: SurfaceOn }
 >(function Button({ variant = "secondary", size = "md", icon, on, children, className = "", ...rest }, ref) {
   const surfaceOn = useSurfaceOn(on);
-  const sz = size === "sm" ? "h-7 px-2.5 gap-1.5 type-ui-control-sm" : "h-9 px-3.5 gap-2 type-ui-control-md";
+  const sz =
+    size === "sm"
+      ? "h-[var(--height-control-sm)] px-2.5 gap-1.5 type-ui-control-sm"
+      : "h-[var(--height-control-md)] px-3.5 gap-2 type-ui-control-md";
   return (
     <button
       ref={ref}
@@ -94,7 +97,10 @@ export const IconButton = forwardRef<
     tone?: "muted" | "dim" | "current";
   }
 >(function IconButton({ label, size = "sm", tone = "muted", children, className = "", ...rest }, ref) {
-  const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
+  const sz =
+    size === "md"
+      ? "h-[var(--height-control-md)] w-[var(--height-control-md)]"
+      : "h-[var(--height-control-sm)] w-[var(--height-control-sm)]";
   const toneClass =
     tone === "current"
       ? "border-transparent text-current enabled:hover:bg-canvas/15 enabled:hover:text-current"
@@ -260,8 +266,16 @@ export function Input({
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: "sm" | "md"; leadingIcon?: ReactNode; on?: SurfaceOn }) {
   const surfaceOn = useSurfaceOn(on);
   const sizes = {
-    sm: { base: "h-7 px-2 type-ui-control-sm", withIcon: "h-7 pl-7 pr-2 type-ui-control-sm", icon: "left-2" },
-    md: { base: "h-9 px-3 type-ui-control-md", withIcon: "h-9 pl-9 pr-3 type-ui-control-md", icon: "left-3" },
+    sm: {
+      base: "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
+      withIcon: "h-[var(--height-control-sm)] pl-7 pr-2 type-ui-control-sm",
+      icon: "left-2",
+    },
+    md: {
+      base: "h-[var(--height-control-md)] px-3 type-ui-control-md",
+      withIcon: "h-[var(--height-control-md)] pl-9 pr-3 type-ui-control-md",
+      icon: "left-3",
+    },
   } as const;
   const current = sizes[size];
   const baseClass = `w-full rounded-md border ${controlBorderClass(surfaceOn)} bg-control text-text-primary placeholder:text-text-tertiary transition-colors ${fieldHoverClass(surfaceOn)} disabled:cursor-not-allowed disabled:text-text-disabled disabled:opacity-50 ${focusRingFlush}`;
@@ -512,8 +526,10 @@ export function PillFilter({
   return (
     <button
       type="button"
-      className={`inline-flex h-7 items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors ${focusRingFlush} ${
-        active ? "bg-accent text-accent-ink hover:bg-accent-hover" : "text-text-secondary hover:bg-control hover:text-text-primary"
+      className={`inline-flex h-[var(--height-control-sm)] items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${
+        active
+          ? "bg-accent text-accent-ink enabled:hover:bg-accent-hover"
+          : "text-text-secondary enabled:hover:bg-control enabled:hover:text-text-primary"
       } ${className}`}
       {...rest}
     >
@@ -534,8 +550,10 @@ export function NavItem({
     <button
       type="button"
       aria-current={active ? "page" : undefined}
-      className={`relative flex h-10 w-full items-center gap-2.5 rounded-md border border-transparent px-3 text-left type-ui-body transition-colors ${focusRingFlush} ${
-        active ? "bg-elevated text-text-primary" : "text-text-secondary hover:bg-overlay-hover hover:text-text-primary"
+      className={`relative flex h-10 w-full items-center gap-2.5 rounded-md border border-transparent px-3 text-left type-ui-body transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${
+        active
+          ? "bg-elevated text-text-primary"
+          : "text-text-secondary enabled:hover:bg-overlay-hover enabled:hover:text-text-primary"
       } ${className}`}
       {...rest}
     >
@@ -749,7 +767,7 @@ export function ColorModal({
                 title={color}
                 aria-pressed={selected?.toLowerCase() === color}
                 onClick={() => setText(color)}
-                className={`h-7 w-7 rounded-md border transition-transform hover:scale-105 ${focusRingFlush} ${
+                className={`h-[var(--height-control-sm)] w-[var(--height-control-sm)] rounded-md border transition-transform hover:scale-105 ${focusRingFlush} ${
                   selected?.toLowerCase() === color ? "border-border-accent ring-2 ring-accent" : "border-border-control"
                 }`}
                 style={{ backgroundColor: color }}
@@ -765,7 +783,7 @@ export function ColorModal({
               aria-label={t("color.custom")}
               value={pickerValue}
               onChange={(e) => setText(e.target.value)}
-              className={`h-9 w-14 cursor-pointer rounded-md border border-border-control bg-control p-1 transition-colors ${focusRingFlush}`}
+              className={`h-[var(--height-control-md)] w-14 cursor-pointer rounded-md border border-border-control bg-control p-1 transition-colors ${focusRingFlush}`}
             />
           </label>
           <div className="min-w-0 flex-1">

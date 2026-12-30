@@ -135,6 +135,11 @@ test("styles.css @theme matches every token in design/tokens.json", () => {
     "design/tokens.json token names must be unique",
   );
   const declared = customProperties(themeBlock(styles));
+  assert.deepEqual(
+    [...declared.keys()].sort(),
+    all.map((token) => token.name).sort(),
+    "src/styles.css @theme must declare exactly the snapshot token names",
+  );
   for (const token of all) {
     assert.ok(declared.has(token.name), `src/styles.css @theme must define ${token.name}`);
     assert.equal(

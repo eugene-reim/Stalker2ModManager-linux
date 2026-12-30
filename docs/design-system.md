@@ -431,8 +431,9 @@ dictionaries changed. Stage B implements this design system in the app:
 `src/styles.css` uses the `@theme` tokens from this snapshot (including
 `--color-border-overlay`, `--color-overlay-hover`, elevated `#2A2C24` and
 overlay `#32342B`), Inter and JetBrains Mono are bundled offline, the shared
-primitives and screens are migrated, and the #134 universal Dropdown behavior
-is implemented. The source guards in `scripts/ui-standards.test.mjs` and
-`scripts/dropdown.test.mjs` reject legacy palette tokens, off-scale typography
-and old font names in `src/`. Verification uses `/check`, `/rebuild` and
-screen review. Deferred component API gaps stay tracked in #129.
+primitives and screens are migrated, and the existing #134 universal
+Dropdown/Select behavior is restyled to the design system. The source guards
+in `scripts/ui-standards.test.mjs` and `scripts/dropdown.test.mjs` reject
+legacy palette tokens, off-scale typography and old font names in `src/`.
+Verification uses `/check`, `/rebuild` and screen review. Deferred component
+API gaps stay tracked in #129.
