@@ -275,6 +275,7 @@ test("shared primitives export the standardized component set", () => {
       "text-danger",
       "text-text-secondary hover:text-text-primary",
       "text-text-tertiary hover:text-text-secondary",
+      "border border-transparent",
       "disabled:opacity-40 disabled:no-underline",
       "type-ui-control-sm",
       "type-ui-control-md",
@@ -311,7 +312,7 @@ test("shared primitives export the standardized component set", () => {
   assertIncludes(
     exportedBlock(source, "PillFilter"),
     [
-      "inline-flex h-7 items-center rounded-full px-3 type-ui-control-sm transition-colors",
+      "inline-flex h-7 items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors",
       "bg-accent text-accent-ink hover:bg-accent-hover",
       "text-text-secondary hover:bg-control hover:text-text-primary",
     ],
@@ -323,7 +324,7 @@ test("shared primitives export the standardized component set", () => {
       "flex h-10 w-full items-center gap-2.5",
       "type-ui-body",
       "bg-elevated text-text-primary",
-      "text-text-secondary hover:bg-elevated hover:text-text-primary",
+      "text-text-secondary hover:bg-overlay-hover hover:text-text-primary",
       "absolute -left-3 top-2 bottom-2 w-[3px] rounded-r bg-accent",
     ],
     "NavItem",
@@ -830,7 +831,10 @@ test("control primitives use only sm/md canonical sizes", () => {
     "dropdown styles",
   );
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*border-color:\s*var\(--color-border-accent\)/);
-  assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
+  assert.match(
+    css,
+    /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 var\(--focus-ring-width\) var\(--color-focus-ring\)/,
+  );
 });
 
 test("shared primitives use semantic tokens, typography roles and keyboard-only focus", () => {
@@ -839,7 +843,7 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   const select = readFileSync("src/components/Select.tsx", "utf8");
   const confirm = readFileSync("src/components/ConfirmDialog.tsx", "utf8");
   const legacy =
-    /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|text-text|text-muted|text-dim|font-display|label-caps)(?![\w-])/;
+    /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|text-text|text-muted|text-dim|font-display|label-caps|font-sans)(?![\w-])/;
   for (const [name, source] of [
     ["ui.tsx", ui],
     ["Dropdown.tsx", dropdown],
@@ -850,9 +854,11 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   }
   for (const [name, source] of [
     ["ui.tsx", ui],
+    ["Dropdown.tsx", dropdown],
+    ["Select.tsx", select],
     ["ConfirmDialog.tsx", confirm],
   ]) {
-    assert.doesNotMatch(source, /(?<!-)\bfocus:/, `${name} must use keyboard-only :focus-visible`);
+    assert.doesNotMatch(source, /(?<!-)\bfocus:(?=\S)/, `${name} must use keyboard-only :focus-visible`);
   }
   assert.match(
     ui,

@@ -650,6 +650,9 @@ test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring
     assert.ok(css.includes(token), `styles.css must define ${token}`);
   }
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*outline:\s*none/);
-  assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
+  assert.match(
+    css,
+    /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 var\(--focus-ring-width\) var\(--color-focus-ring\)/,
+  );
   assert.doesNotMatch(css, /\.select-trigger\b/, "dead select-trigger elevation rules must stay removed");
 });

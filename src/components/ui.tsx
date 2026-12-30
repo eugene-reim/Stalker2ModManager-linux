@@ -106,6 +106,9 @@ export function Toggle({
       }}
       className={`relative h-5 w-9 shrink-0 rounded-full border border-transparent transition-colors disabled:opacity-40 ${focusRingOffset} ${checked ? "bg-accent" : "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-strong)]"}`}
     >
+      {/* 36x20 outer box with 1px border leaves a 34x18 padding box; the 16px
+          thumb sits 1px from the padding edge (2px visual) unchecked and at
+          17px checked so it keeps a 2px gap on the right edge. */}
       <span
         className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full transition-all ${checked ? "left-[17px] bg-accent-ink" : "left-[1px] bg-text-secondary"}`}
       />
@@ -411,7 +414,7 @@ export function TextButton({
   return (
     <button
       type="button"
-      className={`rounded-sm ${toneClass} ${underline ? "hover:underline" : ""} disabled:text-text-disabled disabled:opacity-40 disabled:no-underline ${
+      className={`rounded-sm border border-transparent ${toneClass} ${underline ? "hover:underline" : ""} disabled:text-text-disabled disabled:opacity-40 disabled:no-underline ${
         size === "sm" ? "type-ui-control-sm" : "type-ui-control-md"
       } ${focusRingFlush} ${className}`}
       {...rest}
@@ -461,7 +464,7 @@ export function PillFilter({
   return (
     <button
       type="button"
-      className={`inline-flex h-7 items-center rounded-full px-3 type-ui-control-sm transition-colors ${focusRingFlush} ${
+      className={`inline-flex h-7 items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors ${focusRingFlush} ${
         active ? "bg-accent text-accent-ink hover:bg-accent-hover" : "text-text-secondary hover:bg-control hover:text-text-primary"
       } ${className}`}
       {...rest}
@@ -484,7 +487,7 @@ export function NavItem({
       type="button"
       aria-current={active ? "page" : undefined}
       className={`relative flex h-10 w-full items-center gap-2.5 rounded-md border border-transparent px-3 text-left type-ui-body transition-colors ${focusRingFlush} ${
-        active ? "bg-elevated text-text-primary" : "text-text-secondary hover:bg-elevated hover:text-text-primary"
+        active ? "bg-elevated text-text-primary" : "text-text-secondary hover:bg-overlay-hover hover:text-text-primary"
       } ${className}`}
       {...rest}
     >

@@ -144,7 +144,7 @@ textarea {
 .dropdown-trigger:focus-visible {
   outline: none;
   border-color: var(--color-border-accent);
-  box-shadow: 0 0 0 2px var(--color-focus-ring);
+  box-shadow: 0 0 0 var(--focus-ring-width) var(--color-focus-ring);
 }
 
 .label-caps {
