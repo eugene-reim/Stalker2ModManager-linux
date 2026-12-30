@@ -170,7 +170,7 @@ From the repository root, `npm run release` builds the host targets into `releas
 - **Mod Configuration Menu authors** — MCM support; S2MM edits the settings files created by their mod
 - [uesave](https://github.com/trumank/uesave-rs) — Unreal SaveGame handling (MIT)
 - **UnRAR**, by Alexander Roshal / RARLAB — RAR extraction, under its own license
-- **Tauri, React, Tailwind CSS, dnd-kit, Lucide, Barlow Condensed, IBM Plex Mono**, and the other projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the app's About screen
+- **Tauri, React, Tailwind CSS, dnd-kit, Lucide, Inter, JetBrains Mono**, and the other projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the app's About screen
 - Inspired by **Definitive Mod Manager** and [CDUMM](https://github.com/faisalkindi/CrimsonDesert-UltimateModsManager) for Crimson Desert
 
 Created with AI assistance using **Claude by Anthropic** and **Codex by OpenAI**. The app is completely vibe-coded.

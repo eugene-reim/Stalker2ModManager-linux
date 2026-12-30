@@ -733,7 +733,7 @@ export function ColorModal({
             className="flex h-10 items-center gap-2 rounded-md border border-border-subtle px-3 type-ui-body"
             style={{ backgroundColor: previewBackground, color: previewForeground }}
           >
-            <span className="font-medium">{t("color.preview")}</span>
+            <span className="type-ui-label-strong">{t("color.preview")}</span>
             <span className="ml-auto type-mono-code-path">{selected ?? "-"}</span>
           </div>
         </div>

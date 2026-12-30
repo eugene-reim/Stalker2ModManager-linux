@@ -13,12 +13,9 @@ import {
   shouldRestoreFocus,
   typeaheadIndex,
 } from "../src/components/dropdown-logic.mjs";
+import { LEGACY_USAGE_PATTERN } from "./legacy-ui-guard.mjs";
 
 const viewport = { width: 1000, height: 800 };
-
-// Retired palette, typography and font names from before the design system.
-const LEGACY_USAGE_PATTERN =
-  /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|divide-line|text-text|text-muted|text-dim|font-display|label-caps|font-sans|--color-bg|--color-panel|--color-raised|--color-hover|--color-line|--color-line-strong|--color-text|--color-muted|--color-dim|--font-sans|--font-display|Segoe UI|Barlow Condensed|Roboto Condensed|IBM Plex Mono)(?![\w-])/g;
 
 test("computeDropdownPosition places below an anchor when space allows", () => {
   const result = computeDropdownPosition({

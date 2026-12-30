@@ -13,6 +13,7 @@ import {
   separatorRowBackground,
   separatorRowForeground,
 } from "../src/components/separator-tint.mjs";
+import { LEGACY_USAGE_PATTERN } from "./legacy-ui-guard.mjs";
 
 // Shared primitive owners are allowed to contain the raw controls and exact
 // scale classes that implement the standardized primitives.
@@ -52,11 +53,6 @@ const OFF_SCALE_TEXT_PATTERNS = [
   "font-display text-2xl",
   "text-4xl",
 ];
-// Retired palette, typography and font names from before the design system.
-// Keep these strings only in the guard fixtures below.
-const LEGACY_USAGE_PATTERN =
-  /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|divide-line|text-text|text-muted|text-dim|font-display|label-caps|font-sans|--color-bg|--color-panel|--color-raised|--color-hover|--color-line|--color-line-strong|--color-text|--color-muted|--color-dim|--font-sans|--font-display|Segoe UI|Barlow Condensed|Roboto Condensed|IBM Plex Mono)(?![\w-])/g;
-
 function extractTag(content, start) {
   let quote = null;
   let braces = 0;
@@ -1223,7 +1219,6 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
   assert.deepEqual(real, [], `UI standard violations: ${JSON.stringify(real)}`);
 });
 
-
 test("app source contains no legacy palette, typography or font names", () => {
   const files = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
     .split("\n")
@@ -1272,25 +1267,18 @@ test("styles.css removes legacy tokens and draws the app on the canvas surface",
 });
 
 test("migrated screens use design typography roles and semantic color tokens", () => {
-  const screens = [
-    "src/App.tsx",
-    "src/components/About.tsx",
-    "src/components/KeyCapture.tsx",
-    "src/components/MangoHudPanel.tsx",
-    "src/pages/ConflictsPage.tsx",
-    "src/pages/DownloadsPage.tsx",
-    "src/pages/KeybindsPage.tsx",
-    "src/pages/McmPage.tsx",
-    "src/pages/OptionsDialog.tsx",
-    "src/pages/OverwritePage.tsx",
-    "src/pages/SettingsPage.tsx",
-    "src/pages/ToolsPage.tsx",
-    "src/pages/TweaksPage.tsx",
-  ];
+  const screens = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean)
+    .filter((file) => file.endsWith(".tsx"));
+  let checked = 0;
   for (const file of screens) {
     const source = readFileSync(file, "utf8");
+    if (!source.includes("className=")) continue;
+    checked += 1;
     assert.match(source, /\btype-(?:ui|mono)-[a-z-]+/, `${file} must use design typography roles`);
     assert.match(source, /\btext-text-(?:primary|secondary|tertiary|disabled)\b/, `${file} must use semantic text tokens`);
     assert.doesNotMatch(source, /\btext-(?:xs|sm|base|lg|xl|2xl|3xl|4xl)\b/, `${file} must not use off-role text sizes`);
   }
+  assert.ok(checked > 0, "migrated visual TSX files must be discovered from git ls-files");
 });
