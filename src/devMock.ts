@@ -6,6 +6,7 @@ import type {
   AppState,
   Binding,
   ConflictReport,
+  LaunchTargetsDraft,
   ListEntry,
   ModDetails,
   ModView,
@@ -40,7 +41,7 @@ function mockUiLanguage(): "en" | "ru" {
 }
 
 let externalTools: Tool[] = [
-  { id: "ini-editor", name: "INI-Editor", path: "C:\\Program Files\\Notepad++\\notepad++.exe", args: "-multiInst", workDir: null },
+  { id: "ini-editor", name: "INI-Editor", path: "C:\\Program Files\\Notepad++\\notepad++.exe", args: "-multiInst", workDir: null, hidden: false },
 ];
 let nextToolId = 2;
 
@@ -339,7 +340,16 @@ let setupPathOverride: string | null = null;
 const awaitingSetup = () => setupFixture !== null && !mockSetupComplete;
 const defaultProfile = params.has("lutris")
   ? null
-  : { root: mockGamePath, exe: "Stalker2.exe", prefix: mockSteamPrefix, runner: mockProtonPath, lutrisId: null };
+  : {
+      root: mockGamePath,
+      exe: "Stalker2.exe",
+      prefix: mockSteamPrefix,
+      runner: mockProtonPath,
+      title: null,
+      workDir: null,
+      hidden: false,
+      lutrisId: null,
+    };
 
 const state = (): AppState => {
   const waiting = awaitingSetup();
@@ -729,7 +739,13 @@ export function install() {
             .pop()
             ?.replace(/\.[^.]+$/, "") ||
           "Tool";
-        const saved: Tool = { ...tool, id, name, workDir: tool.workDir?.trim() || null };
+        const saved: Tool = {
+          ...tool,
+          id,
+          name,
+          workDir: tool.workDir?.trim() || null,
+          hidden: tool.hidden ?? false,
+        };
         externalTools = externalTools.some((entry) => entry.id === id)
           ? externalTools.map((entry) => (entry.id === id ? saved : entry))
           : [...externalTools, saved];
@@ -788,7 +804,14 @@ export function install() {
         }
         mockSetupComplete = true;
         setupPathOverride = mockGamePath;
-        settingsOverride.gameProfile = { root: mockGamePath, ...mockSteamSuggestion, lutrisId: null };
+        settingsOverride.gameProfile = {
+          root: mockGamePath,
+          ...mockSteamSuggestion,
+          title: null,
+          workDir: null,
+          hidden: false,
+          lutrisId: null,
+        };
         return state();
       case "set_game_path":
         mockSetupComplete = true;
@@ -802,24 +825,68 @@ export function install() {
         return state();
       case "detect_proton_runners":
         return [mockProtonPath];
-      case "save_launch_profile":
+      case "save_launch_profile": {
+        const previous = settingsOverride.gameProfile;
+        const keep = previous?.root === mockGamePath;
         settingsOverride.gameProfile = {
           root: mockGamePath,
           exe: a.exe as string,
           prefix: a.prefix as string,
           runner: a.runner as string,
-          lutrisId: settingsOverride.gameProfile?.lutrisId ?? null,
+          title: keep ? previous.title : null,
+          workDir: keep ? previous.workDir : null,
+          hidden: keep ? previous.hidden : false,
+          lutrisId: previous?.lutrisId ?? null,
         };
         return state();
-      case "import_launch_profile":
+      }
+      case "import_launch_profile": {
+        const previous = settingsOverride.gameProfile;
+        const keep = previous?.root === mockGamePath;
         settingsOverride.gameProfile = {
           root: mockGamePath,
           exe: `${mockGamePath}/Stalker2.exe`,
           prefix: "/home/stalker/Games/prefix",
           runner: mockProtonPath,
+          title: keep ? previous.title : null,
+          workDir: keep ? previous.workDir : null,
+          hidden: keep ? previous.hidden : false,
           lutrisId: Number(a.id),
         };
         return state();
+      }
+      case "save_launch_targets": {
+        const draft = a.draft as LaunchTargetsDraft;
+        const current = settingsOverride.gameProfile ?? defaultProfile;
+        if (!current) throw new Error("Set up a Proton profile in Launch settings.");
+        settingsOverride.gameProfile = {
+          ...current,
+          exe: draft.game.exe.trim(),
+          title: draft.game.name.trim() || null,
+          workDir: draft.game.workDir?.trim() || null,
+          hidden: draft.game.hidden,
+        };
+        settingsOverride.launchArgs = draft.game.args.trim();
+        externalTools = draft.tools.map((tool) => {
+          const id = tool.id.trim() || `tool-${nextToolId++}`;
+          const name =
+            tool.name.trim() ||
+            tool.path
+              .split(/[\\/]/)
+              .pop()
+              ?.replace(/\.[^.]+$/, "") ||
+            "Tool";
+          return {
+            id,
+            name,
+            path: tool.path.trim(),
+            args: tool.args.trim(),
+            workDir: tool.workDir?.trim() || null,
+            hidden: tool.hidden,
+          };
+        });
+        return state();
+      }
       case "detect_lutris_games":
         return {
           games: [

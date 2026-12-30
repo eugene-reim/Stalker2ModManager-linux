@@ -10,6 +10,9 @@ export interface LaunchProfile {
 
 export interface SavedLaunchProfile extends LaunchProfile {
   root: string;
+  title: string | null;
+  workDir: string | null;
+  hidden: boolean;
   lutrisId: number | null;
 }
 
@@ -96,6 +99,29 @@ export interface Tool {
   path: string;
   args: string;
   workDir: string | null;
+  hidden: boolean;
+}
+
+export interface GameLaunchTargetDraft {
+  name: string;
+  exe: string;
+  workDir: string | null;
+  args: string;
+  hidden: boolean;
+}
+
+export interface ToolLaunchTargetDraft {
+  id: string;
+  name: string;
+  path: string;
+  args: string;
+  workDir: string | null;
+  hidden: boolean;
+}
+
+export interface LaunchTargetsDraft {
+  game: GameLaunchTargetDraft;
+  tools: ToolLaunchTargetDraft[];
 }
 
 export interface ToolsView {

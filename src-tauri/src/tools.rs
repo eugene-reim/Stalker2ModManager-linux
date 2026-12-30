@@ -50,6 +50,24 @@ pub fn validated_path(value: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Validates the optional game working folder. Relative paths are resolved
+/// against the game root; empty values mean "use the executable parent".
+pub fn validated_game_work_dir(game_root: &Path, value: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let expanded = expand_path(raw);
+    let dir = if expanded.is_absolute() {
+        expanded
+    } else {
+        game_root.join(expanded)
+    };
+    if !dir.is_dir() {
+        return Err(working_dir_not_found(dir.display()));
+    }
+    Ok(Some(dir.to_string_lossy().into_owned()))
+}
+
 /// Splits an argument string into argv without invoking a shell. Single and
 /// double quotes group words; backslashes are left untouched so Windows paths
 /// such as `C:\Tools\x.exe` survive.
@@ -758,6 +776,7 @@ mod tests {
             path: script.to_string_lossy().into_owned(),
             args: r#"--flag "two words""#.into(),
             work_dir: Some(f.work.to_string_lossy().into_owned()),
+            hidden: false,
         };
         let command = command(
             &tool,
@@ -859,6 +878,7 @@ mod tests {
                 path: exe_tool.to_string_lossy().into_owned(),
                 args: "--x".into(),
                 work_dir: None,
+                hidden: false,
             },
             &f.game,
             &f.settings,
@@ -908,6 +928,7 @@ mod tests {
                     path: tool_file.to_string_lossy().into_owned(),
                     args: "--x".into(),
                     work_dir: Some(win_work.to_string_lossy().into_owned()),
+                    hidden: false,
                 },
                 &f.game,
                 &f.settings,
@@ -957,6 +978,7 @@ mod tests {
             path,
             args: String::new(),
             work_dir,
+            hidden: false,
         };
         let relative = command(
             &tool("relative/tool.sh".into(), None),
@@ -1161,6 +1183,7 @@ mod tests {
             path: path.into(),
             args: String::new(),
             work_dir: work_dir.map(str::to_string),
+            hidden: false,
         };
 
         for (label, configured) in [
@@ -1261,6 +1284,7 @@ mod tests {
                 path: program_rel.into(),
                 args: String::new(),
                 work_dir: Some(virtual_dir.into()),
+                hidden: false,
             };
             let resolved =
                 resolve_paths(&tool, &f.game, &Plan::default(), &f.overwrite, &f.mods_root)
@@ -1298,6 +1322,7 @@ mod tests {
                     path: virtual_rel.into(),
                     args: String::new(),
                     work_dir: None,
+                    hidden: false,
                 },
                 &f.game,
                 &f.settings,
@@ -1344,6 +1369,7 @@ mod tests {
             path: old_configured.to_string_lossy().into_owned(),
             args: "--x".into(),
             work_dir: Some("stalker2/improving stashes loot".into()),
+            hidden: false,
         };
         let launched = command_with_umu(
             &tool,
@@ -1406,6 +1432,7 @@ mod tests {
                     path: configured,
                     args: String::new(),
                     work_dir: None,
+                    hidden: false,
                 },
                 &f.game,
                 &f.settings,
@@ -1439,6 +1466,7 @@ mod tests {
                 path: game_relative.into(),
                 args: String::new(),
                 work_dir: Some("Stalker2/Real Tools".into()),
+                hidden: false,
             },
             &f.game,
             &f.settings,
@@ -1478,6 +1506,7 @@ mod tests {
             path: target.into(),
             args: "--x".into(),
             work_dir: Some("Improving Stashes Loot".into()),
+            hidden: false,
         };
         let launched = command_with_umu(
             &tool,
@@ -1580,6 +1609,7 @@ mod tests {
             path: script_rel.into(),
             args: String::new(),
             work_dir: None,
+            hidden: false,
         };
         let command = command(
             &tool,
@@ -1613,6 +1643,7 @@ mod tests {
             path: library.program.to_string_lossy().into_owned(),
             args: "--x".into(),
             work_dir: Some(library.files_dir.to_string_lossy().into_owned()),
+            hidden: false,
         };
         for platform in [Platform::Gog, Platform::Steam] {
             let mut settings = f.settings.clone();
@@ -1687,6 +1718,7 @@ mod tests {
             path: source.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: None,
+            hidden: false,
         };
         for (label, plan) in [("unmapped", Plan::default()), ("covered", covered)] {
             let error = command_with_umu(
@@ -1727,6 +1759,7 @@ mod tests {
             path: library.program.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: None,
+            hidden: false,
         };
         let error = command_with_umu(
             &tool,
@@ -1770,6 +1803,7 @@ mod tests {
             path: script.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: Some(library.files_dir.to_string_lossy().into_owned()),
+            hidden: false,
         };
         let error = command(
             &tool,
@@ -1828,6 +1862,7 @@ mod tests {
                 path: script.to_string_lossy().into_owned(),
                 args: String::new(),
                 work_dir: Some(root_files.to_string_lossy().into_owned()),
+                hidden: false,
             },
             &f.game,
             &f.settings,
@@ -1852,6 +1887,7 @@ mod tests {
             path: script.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: Some(work_dir.to_string_lossy().into_owned()),
+            hidden: false,
         };
 
         let empty_dir = f.mods_root.join("Empty");
@@ -1928,6 +1964,7 @@ mod tests {
             path: program.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: Some(work_dir.to_string_lossy().into_owned()),
+            hidden: false,
         };
         let launched = command(
             &tool,

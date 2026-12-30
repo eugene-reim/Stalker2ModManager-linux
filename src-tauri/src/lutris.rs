@@ -743,6 +743,9 @@ pub fn profile_from_runtime(runtime: &Runtime, root: &Path, id: u64, now: u64) -
         runner: runtime.runner.as_deref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
         wine: runtime.wine.to_string_lossy().into_owned(),
         exe: runtime.exe.as_deref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        title: None,
+        work_dir: None,
+        hidden: false,
         env: runtime.env.clone(),
         overrides: runtime.overrides.clone(),
         lutris_id: Some(id),
@@ -1073,6 +1076,9 @@ mod tests {
             overrides: BTreeMap::from([("dwmapi".into(), "n,b".into())]),
             lutris_id: Some(3),
             imported_at: 7,
+            title: None,
+            work_dir: None,
+            hidden: false,
         };
         let json = serde_json::to_string(&profile).unwrap();
         let back: GameProfile = serde_json::from_str(&json).unwrap();

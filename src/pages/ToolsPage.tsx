@@ -8,7 +8,7 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import type { Tool } from "../types";
 import { t } from "../i18n";
 
-const EMPTY: Tool = { id: "", name: "", path: "", args: "", workDir: null };
+const EMPTY: Tool = { id: "", name: "", path: "", args: "", workDir: null, hidden: false };
 
 export function ToolsPage() {
   const { state, run, setState } = useStore();
@@ -38,6 +38,7 @@ export function ToolsPage() {
           path: draft.path.trim(),
           args: draft.args,
           workDir: draft.workDir?.trim() || null,
+          hidden: draft.hidden,
         }),
       { success: t("tools.toast.saved") },
     );

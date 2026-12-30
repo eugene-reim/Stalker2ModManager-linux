@@ -30,6 +30,15 @@ pub struct GameProfile {
     pub wine: String,
     /// Absolute path of the Windows executable.
     pub exe: String,
+    /// User-defined title shown in the launch target selector.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional working folder for the game; defaults to the executable parent.
+    #[serde(default)]
+    pub work_dir: Option<String>,
+    /// Hide the game target from the launch menu.
+    #[serde(default)]
+    pub hidden: bool,
     pub env: BTreeMap<String, String>,
     pub overrides: BTreeMap<String, String>,
     /// Lutris database id this profile was imported from.
@@ -366,6 +375,41 @@ pub struct Tool {
     pub path: String,
     pub args: String,
     pub work_dir: Option<String>,
+    /// Hide the tool from the launch menu.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// Game target fields edited in the unified launch settings dialog.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameLaunchTargetDraft {
+    pub name: String,
+    pub exe: String,
+    pub work_dir: Option<String>,
+    pub args: String,
+    pub hidden: bool,
+}
+
+/// Tool target fields edited in the unified launch settings dialog. An empty
+/// `id` marks a new tool whose id is generated on save.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ToolLaunchTargetDraft {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub args: String,
+    pub work_dir: Option<String>,
+    pub hidden: bool,
+}
+
+/// Complete ordered launch-target draft saved in one atomic commit.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LaunchTargetsDraft {
+    pub game: GameLaunchTargetDraft,
+    pub tools: Vec<ToolLaunchTargetDraft>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -586,4 +630,67 @@ mod tests {
             serde_json::to_value(Settings::default()).unwrap()
         );
     }
+
+    #[test]
+    fn legacy_game_profile_and_tool_default_launch_target_fields() {
+        let profile: GameProfile = serde_json::from_value(serde_json::json!({
+            "root": "/games/Stalker 2",
+            "prefix": "/prefix",
+            "runner": "/runner",
+            "wine": "/runner/wine",
+            "exe": "/games/Stalker 2/Stalker2.exe",
+            "env": {},
+            "overrides": {},
+            "lutrisId": null,
+            "importedAt": 0
+        }))
+        .unwrap();
+        assert_eq!(profile.title, None);
+        assert_eq!(profile.work_dir, None);
+        assert!(!profile.hidden);
+        let saved_profile = serde_json::to_value(&profile).unwrap();
+        assert_eq!(saved_profile.get("title"), Some(&serde_json::Value::Null));
+        assert_eq!(saved_profile.get("workDir"), Some(&serde_json::Value::Null));
+        assert_eq!(saved_profile.get("hidden"), Some(&serde_json::json!(false)));
+
+        let tool: Tool = serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "name": "Tool",
+            "path": "/tools/tool.exe",
+            "args": "",
+            "workDir": null
+        }))
+        .unwrap();
+        assert!(!tool.hidden);
+        assert_eq!(serde_json::to_value(&tool).unwrap()["hidden"], false);
+
+        let db: Db = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "settings": {
+                "gameProfile": {
+                    "root": "/games/Stalker 2",
+                    "prefix": "/prefix",
+                    "runner": "/runner",
+                    "exe": "/games/Stalker 2/Stalker2.exe",
+                    "lutrisId": null,
+                    "importedAt": 0
+                }
+            },
+            "mods": [],
+            "activeProfile": "Default",
+            "tools": [{
+                "id": "t1",
+                "name": "Tool",
+                "path": "/tools/tool.exe",
+                "args": ""
+            }]
+        }))
+        .unwrap();
+        let loaded_profile = db.settings.game_profile.unwrap();
+        assert_eq!(loaded_profile.title, None);
+        assert_eq!(loaded_profile.work_dir, None);
+        assert!(!loaded_profile.hidden);
+        assert!(!db.tools[0].hidden);
+    }
+
 }
