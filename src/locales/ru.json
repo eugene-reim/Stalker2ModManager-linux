@@ -833,5 +833,19 @@
   "mods.separator.sendAction": "Отправить в разделитель",
   "mods.separator.sendSeparatorHint": "Выберите разделитель, в конец группы которого переместить «{name}».",
   "mods.separator.sendNoTargets": "Сначала создайте другой разделитель",
-  "mods.separator.info": "Информация"
+  "mods.separator.info": "Информация",
+  "launch.dialog.title": "Настройка запуска",
+  "launch.dialog.description": "Выберите программу для запуска и настройте её параметры.",
+  "launch.dialog.programs": "Программы",
+  "launch.dialog.addProgram": "Добавить программу",
+  "launch.dialog.removeProgram": "Удалить программу",
+  "launch.dialog.moveUp": "Переместить вверх",
+  "launch.dialog.moveDown": "Переместить вниз",
+  "launch.dialog.newProgram": "Новая программа",
+  "launch.dialog.name": "Название",
+  "launch.dialog.workDirHint": "Необязательно; по умолчанию папка файла программы.",
+  "launch.dialog.hidden": "Скрыть в интерфейсе",
+  "launch.dialog.apply": "Применить",
+  "launch.dialog.launchSettingsHint": "Проверьте профиль запуска в настройках запуска, чтобы исправить это.",
+  "launch.dialog.openLaunchSettings": "Открыть настройки запуска"
 }

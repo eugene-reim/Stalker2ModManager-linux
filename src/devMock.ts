@@ -887,6 +887,8 @@ export function install() {
         });
         return state();
       }
+      case "launch_icons":
+        return {};
       case "detect_lutris_games":
         return {
           games: [

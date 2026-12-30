@@ -833,5 +833,19 @@
   "mods.separator.sendAction": "Send to separator",
   "mods.separator.sendSeparatorHint": "Choose a separator whose group should receive “{name}” at the end.",
   "mods.separator.sendNoTargets": "Create another separator first",
-  "mods.separator.info": "Information"
+  "mods.separator.info": "Information",
+  "launch.dialog.title": "Launch settings",
+  "launch.dialog.description": "Choose the program to launch and configure its launch options.",
+  "launch.dialog.programs": "Programs",
+  "launch.dialog.addProgram": "Add program",
+  "launch.dialog.removeProgram": "Remove program",
+  "launch.dialog.moveUp": "Move up",
+  "launch.dialog.moveDown": "Move down",
+  "launch.dialog.newProgram": "New program",
+  "launch.dialog.name": "Name",
+  "launch.dialog.workDirHint": "Optional; defaults to the program file's folder.",
+  "launch.dialog.hidden": "Hide in the interface",
+  "launch.dialog.apply": "Apply",
+  "launch.dialog.launchSettingsHint": "Review the launch profile in Launch settings to fix this.",
+  "launch.dialog.openLaunchSettings": "Open Launch settings"
 }

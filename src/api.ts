@@ -32,6 +32,7 @@ export const api = {
   importLaunchProfile: (id: number) => invoke<AppState>("import_launch_profile", { id }),
   saveLaunchProfile: (profile: LaunchProfile) => invoke<AppState>("save_launch_profile", { ...profile }),
   saveLaunchTargets: (draft: LaunchTargetsDraft) => invoke<AppState>("save_launch_targets", { draft }),
+  launchIcons: () => invoke<Record<string, string>>("launch_icons"),
   setGamePath: (path: string, platform?: Platform) => invoke<AppState>("set_game_path", { path, platform: platform ?? null }),
   saveSettings: (settings: Settings) => invoke<AppState>("save_settings", { settings }),
   setModLibrary: (path: string | null) => invoke<AppState>("set_mod_library", { path }),
