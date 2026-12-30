@@ -88,7 +88,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (state) queue.setLatest(state.settings);
-  }, [state]);
+  }, [state, queue]);
 
   if (!state) return null;
   const s = state.settings;

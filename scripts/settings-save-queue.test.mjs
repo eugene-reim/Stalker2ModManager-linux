@@ -64,8 +64,18 @@ test("rapid consecutive edits stay ordered and keep every queued change", async 
   assert.equal(await third, true);
 
   assert.deepEqual(queue.getLatest(), makeSettings({ language: "ru", launchArgs: "-nolog", mangohud: { enabled: false, fps: true } }));
-  assert.equal(saved.length, 3);
-  assert.equal(saved[2].settings.launchArgs, "-nolog");
+  assert.deepEqual(
+    saved.map((state) => ({
+      language: state.settings.language,
+      fps: state.settings.mangohud.fps,
+      launchArgs: state.settings.launchArgs,
+    })),
+    [
+      { language: "ru", fps: false, launchArgs: "" },
+      { language: "ru", fps: true, launchArgs: "" },
+      { language: "ru", fps: true, launchArgs: "-nolog" },
+    ],
+  );
 });
 
 test("a failed save neither persists its change nor blocks the next action", async () => {
