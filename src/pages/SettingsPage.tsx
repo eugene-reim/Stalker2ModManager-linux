@@ -7,8 +7,9 @@ import { Button, Field, Input, Panel, PageHeader, SectionTitle, TextButton, Togg
 import { Select } from "../components/Select";
 import { AboutSection } from "../components/About";
 import { MangoHudPanel } from "../components/MangoHudPanel";
-import type { DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
+import type { AppState, DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
+import { createSettingsSaveQueue } from "./settings-save-queue.mjs";
 
 function Row({ label, desc, children }: { label: string; desc?: ReactNode; children: ReactNode }) {
   return (
@@ -34,8 +35,15 @@ export function SettingsPage() {
   const [lutrisId, setLutrisId] = useState("");
   const [protonRunners, setProtonRunners] = useState<string[]>([]);
   const [launchProfile, setLaunchProfile] = useState<LaunchProfile>({ exe: "", prefix: "", runner: "" });
-  const latestSettingsRef = useRef<Settings | null>(state?.settings ?? null);
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveQueue = useRef<ReturnType<typeof createSettingsSaveQueue<Settings, AppState>> | null>(null);
+  if (!saveQueue.current) {
+    saveQueue.current = createSettingsSaveQueue<Settings, AppState>({
+      initialSettings: state?.settings ?? null,
+      save: (nextSettings) => run(() => api.saveSettings(nextSettings)),
+      onSaved: (next) => setState(next),
+    });
+  }
+  const queue = saveQueue.current;
   const selectedProfile = state?.settings.gameProfile;
   const savedProfile = selectedProfile?.root === state?.game?.path ? selectedProfile : null;
   const savedExe = savedProfile?.exe ?? state?.game?.exe ?? "";
@@ -79,7 +87,7 @@ export function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    if (state) latestSettingsRef.current = state.settings;
+    if (state) queue.setLatest(state.settings);
   }, [state]);
 
   if (!state) return null;
@@ -88,20 +96,7 @@ export function SettingsPage() {
   const customLibrary = !!s.libraryDir;
 
   const save = (patch: Partial<Settings> | ((base: Settings) => Settings)): Promise<boolean> => {
-    const task = saveQueueRef.current.then(async () => {
-      const base = latestSettingsRef.current ?? s;
-      const nextSettings = typeof patch === "function" ? patch(base) : { ...base, ...patch };
-      const next = await run(() => api.saveSettings(nextSettings));
-      if (!next) return false;
-      latestSettingsRef.current = next.settings;
-      setState(next);
-      return true;
-    });
-    saveQueueRef.current = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+    return queue.save(patch, s);
   };
 
   const browseGame = async () => {
