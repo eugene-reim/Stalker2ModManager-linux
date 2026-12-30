@@ -318,7 +318,21 @@ fn launch_spec_with_client_root(
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
     argv.extend(crate::tools::split_args(args));
-    Ok(LaunchSpec { argv, cwd: exe.parent().unwrap_or(game).to_path_buf(), env, removed_env })
+    let cwd = profile
+        .work_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| {
+            let path = Path::new(dir);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                game.join(path)
+            }
+        })
+        .unwrap_or_else(|| exe.parent().unwrap_or(game).to_path_buf());
+    Ok(LaunchSpec { argv, cwd, env, removed_env })
 }
 
 pub fn tool_launch_spec(
@@ -508,6 +522,73 @@ mod tests {
             assert!(aliases.contains(&expected.as_str()), "missing alias {expected} in {:?}", spec.env["S2MM_VFS_ALIAS"]);
         }
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn launch_spec_uses_configured_work_dir_or_exe_parent() {
+        let vfs = || VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        };
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        let default_spec = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            "",
+            BTreeMap::new(),
+            vfs(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(default_spec.cwd, PathBuf::from("/games/Stalker 2"));
+
+        let configured = GameProfile {
+            work_dir: Some("/games/Stalker 2/Work".into()),
+            ..profile
+        };
+        let spec = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &configured,
+            Platform::Gog,
+            "--dx12",
+            BTreeMap::new(),
+            vfs(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(spec.cwd, PathBuf::from("/games/Stalker 2/Work"));
+        assert_eq!(
+            spec.argv,
+            [
+                "/usr/bin/umu-run",
+                "/games/Stalker 2/Stalker2.exe",
+                "--dx12"
+            ]
+        );
+
+        let relative = GameProfile {
+            work_dir: Some("Work".into()),
+            ..configured
+        };
+        let spec = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &relative,
+            Platform::Gog,
+            "",
+            BTreeMap::new(),
+            vfs(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(spec.cwd, PathBuf::from("/games/Stalker 2/Work"));
     }
 
     #[test]

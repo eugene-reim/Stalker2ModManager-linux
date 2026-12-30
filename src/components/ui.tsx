@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
@@ -12,7 +13,7 @@ import {
   type ReactNode,
   type TextareaHTMLAttributes,
 } from "react";
-import { Check, Minus, X } from "lucide-react";
+import { Check, ChevronDown, Grid2x2, Minus, X } from "lucide-react";
 import { locale, t, type MessageKey } from "../i18n";
 import {
   SEPARATOR_COLOR_PRESETS as COLOR_PRESETS,
@@ -23,6 +24,7 @@ import {
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
+import { isTopModal, registerModal } from "./modal-stack.mjs";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -114,6 +116,54 @@ export const IconButton = forwardRef<
       {...rest}
     >
       {children}
+    </button>
+  );
+});
+
+export function LaunchTargetIcon({ src, className = "" }: { src?: string | null; className?: string }) {
+  return (
+    <span className={`flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-sm ${className}`}>
+      {src ? (
+        <img src={src} alt="" draggable={false} className="h-full w-full object-contain" />
+      ) : (
+        <Grid2x2 size={16} className="text-text-secondary" aria-hidden />
+      )}
+    </span>
+  );
+}
+
+export const LaunchTargetTrigger = forwardRef<
+  HTMLButtonElement,
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> & {
+    icon?: ReactNode;
+    value: ReactNode;
+    open?: boolean;
+    on?: SurfaceOn;
+  }
+>(function LaunchTargetTrigger({ icon, value, open, on, className = "", type = "button", ...rest }, ref) {
+  const surfaceOn = useSurfaceOn(on);
+  const expanded = open ?? rest["aria-expanded"] === true;
+  return (
+    <button
+      ref={ref}
+      type={type}
+      {...rest}
+      className={`dropdown-trigger inline-flex h-[var(--height-control-md)] max-w-full items-center gap-2 rounded-md border bg-control px-2.5 text-left type-ui-control-md text-text-primary transition-colors disabled:pointer-events-none disabled:text-text-disabled disabled:opacity-50 ${
+        expanded
+          ? "border-border-accent shadow-[inset_0_0_0_var(--border-width)_var(--color-border-accent)]"
+          : `${controlBorderClass(surfaceOn)} enabled:hover:border-border-control enabled:hover:bg-elevated`
+      } ${className}`}
+    >
+      {icon && (
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-sm [&_img]:h-full [&_img]:w-full [&_img]:object-contain">
+          {icon}
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate">{value}</span>
+      <ChevronDown
+        size={14}
+        className={`shrink-0 text-text-secondary transition-transform ${expanded ? "rotate-180" : ""}`}
+      />
     </button>
   );
 });
@@ -630,6 +680,8 @@ export function Modal({
   width = "max-w-2xl",
   role = "dialog",
   describedBy,
+  hideClose = false,
+  bodyClassName = "overflow-y-auto",
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -638,13 +690,20 @@ export function Modal({
   width?: string;
   role?: "dialog" | "alertdialog";
   describedBy?: string;
+  hideClose?: boolean;
+  bodyClassName?: string;
 }) {
   const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => registerModal(titleId), [titleId]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isTopModal(titleId)) onCloseRef.current();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [titleId]);
   return (
     <Overlay z={40} className="p-6" onMouseDown={onClose}>
       <SurfaceContext.Provider value="overlay">
@@ -656,13 +715,15 @@ export function Modal({
           className={`flex max-h-full w-full ${width} flex-col overflow-hidden rounded-xl border border-border-overlay bg-overlay text-text-primary shadow-[0_var(--space-16)_var(--space-40)_var(--color-shadow),0_var(--space-2)_var(--space-8)_var(--color-shadow-soft)]`}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between border-b border-border-subtle px-5 py-3">
+          <div className="flex items-center justify-between gap-4 border-b border-border-subtle px-5 py-3">
             <h2 id={titleId} className="type-ui-modal-title text-text-primary">{title}</h2>
-            <IconButton label={t("common.action.close")} onClick={onClose}>
-              <X size={18} />
-            </IconButton>
+            {!hideClose && (
+              <IconButton label={t("common.action.close")} onClick={onClose}>
+                <X size={18} />
+              </IconButton>
+            )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className={`min-h-0 flex-1 px-5 py-4 ${bodyClassName}`}>{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border-subtle px-5 py-3">{footer}</div>}
         </div>
       </SurfaceContext.Provider>

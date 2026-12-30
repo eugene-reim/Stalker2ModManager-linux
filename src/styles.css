@@ -137,6 +137,16 @@ textarea {
   box-shadow: 0 0 0 var(--focus-ring-width) var(--color-focus-ring);
 }
 
+/* Launch settings dialog: fixed-height body and list column so the program list scrolls. */
+.launch-dialog-body {
+  height: min(calc(var(--space-48) * 11), calc(100vh - var(--space-48) * 6));
+}
+
+.launch-dialog-layout {
+  display: grid;
+  grid-template-columns: calc(var(--space-48) * 5) minmax(0, 1fr);
+}
+
 /* Bundled variable fonts take precedence over the canonical token stacks. */
 @layer utilities {
   .font-ui {

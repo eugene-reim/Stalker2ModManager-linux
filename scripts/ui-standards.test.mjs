@@ -1168,8 +1168,8 @@ test("deferred UI minor follow-ups use primitive contracts", () => {
   );
   assert.doesNotMatch(shell, /text-dim hover:text-muted/);
   assert.match(shell, /shrink! justify-start! gap-2!/);
-  assert.match(shell, /rounded-r-none!/);
-  assert.match(shell, /rounded-l-none!/);
+  assert.match(shell, /<LaunchTargetTrigger\b/, "topbar launch target must use the shared trigger");
+  assert.doesNotMatch(shell, /rounded-r-none!|rounded-l-none!/, "split Run trigger seams must stay removed");
 
   for (const [name, source, toggle] of [
     ["Shell", shell, "setCopy"],

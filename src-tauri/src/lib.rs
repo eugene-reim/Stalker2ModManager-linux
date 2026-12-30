@@ -5,6 +5,7 @@ mod fomod;
 mod game;
 mod gvas;
 mod i18n;
+mod icons;
 mod install;
 mod keybinds;
 mod launcher;
@@ -35,7 +36,10 @@ mod util;
 use anyhow::{anyhow, bail, Context, Result};
 use game::{DetectedInstall, GameInfo};
 use install::InstallMeta;
-use model::{Db, ModEntry, NexusRef, Platform, Settings, SteamSetupSuggestion, Tool, UpdateInfo};
+use model::{
+    Db, GameProfile, LaunchTargetsDraft, ModEntry, NexusRef, Platform, Settings,
+    SteamSetupSuggestion, Tool, UpdateInfo,
+};
 use profiles::{ProfileData, ProfileEntry};
 use nexus::NexusUser;
 use plan::{ConflictReport, ModConflicts, ModPlanInfo, PakCache};
@@ -794,8 +798,12 @@ async fn suggest_steam_setup(path: String) -> Res<SteamSetupSuggestion> {
 async fn setup_steam_profile(core: State<'_, AppCore>, path: String) -> Res<StateView> {
     with_core(&core, move |c| {
         let previous = c.db.settings.clone();
+        let previous_profile = c.db.settings.game_profile.clone();
         launcher::setup_steam_install(&mut c.db, Path::new(&path), &installed_proton_paths())
             .map_err(anyhow::Error::msg)?;
+        if let Some(profile) = c.db.settings.game_profile.as_mut() {
+            preserve_launch_target_fields(profile, previous_profile.as_ref());
+        }
         if let Err(error) = c.save() {
             c.db.settings = previous;
             return Err(error);
@@ -809,7 +817,8 @@ async fn setup_steam_profile(core: State<'_, AppCore>, path: String) -> Res<Stat
 async fn import_launch_profile(core: State<'_, AppCore>, id: u64) -> Res<StateView> {
     with_core(&core, move |c| {
         let game = c.require_game()?;
-        let profile = lutris::import_profile(id, now())?;
+        let mut profile = lutris::import_profile(id, now())?;
+        preserve_launch_target_fields(&mut profile, c.db.settings.game_profile.as_ref());
         launcher::validate_profile(&profile, &game)?;
         c.db.settings.game_profile = Some(profile);
         c.save()?;
@@ -818,29 +827,155 @@ async fn import_launch_profile(core: State<'_, AppCore>, id: u64) -> Res<StateVi
     .await
 }
 
+fn preserve_launch_target_fields(profile: &mut GameProfile, existing: Option<&GameProfile>) {
+    let Some(existing) = existing.filter(|existing| existing.root == profile.root) else {
+        return;
+    };
+    profile.title = existing.title.clone();
+    profile.work_dir = existing.work_dir.clone();
+    profile.hidden = existing.hidden;
+}
+
+fn save_launch_profile_impl(
+    c: &mut Core,
+    exe: String,
+    prefix: String,
+    runner: String,
+) -> Result<()> {
+    let game = c.require_game()?;
+    let existing = c.db.settings.game_profile.clone();
+    let mut profile = existing
+        .clone()
+        .filter(|profile| profile.root == game.path && profile.prefix == prefix)
+        .unwrap_or_default();
+    profile.root = game.path.clone();
+    profile.exe = exe;
+    profile.prefix = prefix;
+    profile.runner = runner;
+    preserve_launch_target_fields(&mut profile, existing.as_ref());
+    launcher::validate_profile(&profile, &game)?;
+    if !Path::new(&profile.runner).is_absolute()
+        || !lutris::proton_script_ready(Path::new(&profile.runner))
+    {
+        bail!(tr!(
+            "Select a folder containing an executable Proton script.",
+            "Выберите папку с исполняемым скриптом Proton."
+        ));
+    }
+    c.db.settings.game_profile = Some(profile);
+    c.save()?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn save_launch_profile(core: State<'_, AppCore>, exe: String, prefix: String, runner: String) -> Res<StateView> {
     with_core(&core, move |c| {
-        let game = c.require_game()?;
-        let mut profile = c.db.settings.game_profile.clone()
-            .filter(|profile| profile.root == game.path && profile.prefix == prefix)
-            .unwrap_or_default();
-        profile.root = game.path.clone();
-        profile.exe = exe;
-        profile.prefix = prefix;
-        profile.runner = runner;
-        launcher::validate_profile(&profile, &game)?;
-        if !Path::new(&profile.runner).is_absolute() || !lutris::proton_script_ready(Path::new(&profile.runner)) {
-            bail!(tr!(
-                "Select a folder containing an executable Proton script.",
-                "Выберите папку с исполняемым скриптом Proton."
-            ));
-        }
-        c.db.settings.game_profile = Some(profile);
-        c.save()?;
+        save_launch_profile_impl(c, exe, prefix, runner)?;
         Ok(c.state_view())
     })
     .await
+}
+
+fn save_launch_targets_impl(c: &mut Core, draft: LaunchTargetsDraft) -> Result<()> {
+    let game = c.require_game()?;
+    let game_root = game.root();
+    let mut profile = c.db.settings.game_profile.clone().ok_or_else(|| {
+        anyhow!(tr!(
+            "Set up a Proton profile in Launch settings.",
+            "Настройте профиль Proton в настройках запуска."
+        ))
+    })?;
+    let title = draft.game.name.trim();
+    profile.title = if title.is_empty() {
+        None
+    } else {
+        Some(title.to_string())
+    };
+    profile.exe = draft.game.exe.trim().to_string();
+    profile.work_dir = tools::validated_game_work_dir(&game_root, draft.game.work_dir.as_deref())?;
+    profile.hidden = draft.game.hidden;
+    launcher::validate_profile(&profile, &game)?;
+    let launch_args = draft.game.args.trim().to_string();
+
+    let mut tools_out = Vec::with_capacity(draft.tools.len());
+    let mut seen_ids = BTreeSet::new();
+    for tool_draft in &draft.tools {
+        let raw = Tool {
+            id: tool_draft.id.trim().to_string(),
+            name: tool_draft.name.trim().to_string(),
+            path: tool_draft.path.trim().to_string(),
+            args: tool_draft.args.trim().to_string(),
+            work_dir: tool_draft
+                .work_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            hidden: tool_draft.hidden,
+        };
+        let (path, work_dir) = save_tool_paths(c, &raw)?;
+        let name = if raw.name.is_empty() {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Tool".into())
+        } else {
+            raw.name
+        };
+        let id = if raw.id.is_empty() {
+            uuid::Uuid::new_v4().simple().to_string()
+        } else {
+            raw.id
+        };
+        if !seen_ids.insert(id.clone()) {
+            bail!(tr!(
+                "Duplicate tool id: {}",
+                "Повторяющийся идентификатор инструмента: {}",
+                id
+            ));
+        }
+        tools_out.push(Tool {
+            id,
+            name,
+            path: path.to_string_lossy().into_owned(),
+            args: raw.args,
+            work_dir: work_dir.map(|dir| dir.to_string_lossy().into_owned()),
+            hidden: raw.hidden,
+        });
+    }
+
+    let previous_profile = c.db.settings.game_profile.clone();
+    let previous_launch_args = c.db.settings.launch_args.clone();
+    let previous_tools = c.db.tools.clone();
+    c.db.settings.game_profile = Some(profile);
+    c.db.settings.launch_args = launch_args;
+    c.db.tools = tools_out;
+    if let Err(error) = c.save() {
+        c.db.settings.game_profile = previous_profile;
+        c.db.settings.launch_args = previous_launch_args;
+        c.db.tools = previous_tools;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_launch_targets(core: State<'_, AppCore>, draft: LaunchTargetsDraft) -> Res<StateView> {
+    with_core(&core, move |c| {
+        save_launch_targets_impl(c, draft)?;
+        Ok(c.state_view())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_icons(core: State<'_, AppCore>) -> Res<BTreeMap<String, String>> {
+    let targets = {
+        let c = core.lock();
+        icons::IconTargets::from_core(&c)
+    };
+    tauri::async_runtime::spawn_blocking(move || targets.collect())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1413,6 +1548,7 @@ async fn save_tool(core: State<'_, AppCore>, tool: Tool) -> Res<StateView> {
             path: path.to_string_lossy().into_owned(),
             args: tool.args.trim().to_string(),
             work_dir: work_dir.map(|dir| dir.to_string_lossy().into_owned()),
+            hidden: tool.hidden,
         };
         if let Some(existing) = c.db.tools.iter_mut().find(|entry| entry.id == id) {
             *existing = saved;
@@ -4913,6 +5049,8 @@ pub fn run() {
             setup_steam_profile,
             import_launch_profile,
             save_launch_profile,
+            save_launch_targets,
+            launch_icons,
             set_game_path,
             save_settings,
             set_mod_library,
@@ -5794,6 +5932,7 @@ esac
                     .into_owned(),
                 args: "--config".into(),
                 work_dir: None,
+                hidden: false,
             };
             Self {
                 root,
@@ -6171,6 +6310,7 @@ exit 0
             path: "Stalker2/Tools/Overlay Tool/overlay.exe".into(),
             args: String::new(),
             work_dir: Some("Stalker2/Tools/Overlay Tool".into()),
+            hidden: false,
         };
         let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
         assert_eq!(program, game_root.join("Stalker2/Tools/Overlay Tool/overlay.exe"));
@@ -6229,6 +6369,7 @@ exit 0
             path: source.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: Some(source.parent().unwrap().to_string_lossy().into_owned()),
+            hidden: false,
         };
 
         let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
@@ -6304,6 +6445,7 @@ exit 0
             path: source.to_string_lossy().into_owned(),
             args: String::new(),
             work_dir: Some(source.parent().unwrap().to_string_lossy().into_owned()),
+            hidden: false,
         };
 
         let (program, work_dir) = save_tool_paths(&core, &tool).unwrap();
@@ -6412,5 +6554,439 @@ exit 0
                 "a background S2MM process must leave the terminal foreground group unchanged"
             );
         }
+    }
+
+    struct LaunchTargetFixture {
+        root: PathBuf,
+        data: PathBuf,
+        core: Core,
+        game_root: PathBuf,
+        exe: PathBuf,
+        alt_exe: PathBuf,
+        outside_exe: PathBuf,
+        work_dir: PathBuf,
+        extra_dir: PathBuf,
+        prefix: PathBuf,
+        runner: PathBuf,
+        tool_a: PathBuf,
+        tool_b: PathBuf,
+        tool_c: PathBuf,
+        text_file: PathBuf,
+    }
+
+    fn launch_target_fixture(label: &str) -> LaunchTargetFixture {
+        use crate::model::GameProfile;
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-launch-targets-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let data = root.join("data");
+        let game_root = root.join("game");
+        std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+        let exe = game_root.join("Stalker2.exe");
+        let alt_exe = game_root.join("Stalker2-Win64-Shipping.exe");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(&alt_exe, b"").unwrap();
+        let work_dir = game_root.join("Stalker2/Work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let extra_dir = root.join("extra-work");
+        std::fs::create_dir_all(&extra_dir).unwrap();
+        let prefix = root.join("prefix");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        let runner = root.join("runner");
+        std::fs::create_dir_all(&runner).unwrap();
+        let proton = runner.join("proton");
+        std::fs::write(&proton, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&proton, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_exe = outside.join("outside.exe");
+        std::fs::write(&outside_exe, b"").unwrap();
+        let tools = root.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let tool_a = tools.join("tool-a.exe");
+        let tool_b = tools.join("tool-b.exe");
+        let tool_c = tools.join("tool-c.exe");
+        std::fs::write(&tool_a, b"").unwrap();
+        std::fs::write(&tool_b, b"").unwrap();
+        std::fs::write(&tool_c, b"").unwrap();
+        let text_file = tools.join("readme.txt");
+        std::fs::write(&text_file, b"not a program").unwrap();
+        let mut core = core_with_library(&data);
+        core.db.settings.game_path = Some(game_root.to_string_lossy().into_owned());
+        core.db.settings.platform = Platform::Gog;
+        core.db.settings.game_profile = Some(GameProfile {
+            root: game_root.to_string_lossy().into_owned(),
+            prefix: prefix.to_string_lossy().into_owned(),
+            runner: runner.to_string_lossy().into_owned(),
+            exe: exe.to_string_lossy().into_owned(),
+            title: Some("Old title".into()),
+            work_dir: None,
+            hidden: false,
+            ..GameProfile::default()
+        });
+        LaunchTargetFixture {
+            root,
+            data,
+            core,
+            game_root,
+            exe,
+            alt_exe,
+            outside_exe,
+            work_dir,
+            extra_dir,
+            prefix,
+            runner,
+            tool_a,
+            tool_b,
+            tool_c,
+            text_file,
+        }
+    }
+
+    fn game_draft(
+        name: &str,
+        exe: &Path,
+        work_dir: Option<&Path>,
+        args: &str,
+        hidden: bool,
+    ) -> crate::model::GameLaunchTargetDraft {
+        crate::model::GameLaunchTargetDraft {
+            name: name.into(),
+            exe: exe.to_string_lossy().into_owned(),
+            work_dir: work_dir.map(|dir| dir.to_string_lossy().into_owned()),
+            args: args.into(),
+            hidden,
+        }
+    }
+
+    fn tool_draft(
+        id: &str,
+        name: &str,
+        path: &Path,
+        args: &str,
+        work_dir: Option<&Path>,
+        hidden: bool,
+    ) -> crate::model::ToolLaunchTargetDraft {
+        crate::model::ToolLaunchTargetDraft {
+            id: id.into(),
+            name: name.into(),
+            path: path.to_string_lossy().into_owned(),
+            args: args.into(),
+            work_dir: work_dir.map(|dir| dir.to_string_lossy().into_owned()),
+            hidden,
+        }
+    }
+
+    #[test]
+    fn save_launch_targets_rejects_game_exe_outside_game_folder_without_changing_state() {
+        use crate::model::LaunchTargetsDraft;
+        let mut f = launch_target_fixture("outside-exe");
+        let before_settings = serde_json::to_value(&f.core.db.settings).unwrap();
+        let before_tools = serde_json::to_value(&f.core.db.tools).unwrap();
+        let draft = LaunchTargetsDraft {
+            game: game_draft("Bad", &f.outside_exe, None, "--bad", true),
+            tools: vec![tool_draft("", "Tool A", &f.tool_a, "", None, false)],
+        };
+
+        let error = save_launch_targets_impl(&mut f.core, draft).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("inside the game folder"),
+            "outside exe error: {error:#}"
+        );
+        assert_eq!(
+            serde_json::to_value(&f.core.db.settings).unwrap(),
+            before_settings
+        );
+        assert_eq!(serde_json::to_value(&f.core.db.tools).unwrap(), before_tools);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn save_launch_targets_validates_every_tool_before_committing() {
+        use crate::model::LaunchTargetsDraft;
+        let mut f = launch_target_fixture("invalid-tool");
+        let existing = Tool {
+            id: "keep".into(),
+            name: "Keep".into(),
+            path: f.tool_a.to_string_lossy().into_owned(),
+            args: "--old".into(),
+            work_dir: None,
+            hidden: false,
+        };
+        f.core.db.tools = vec![existing];
+        let before_settings = serde_json::to_value(&f.core.db.settings).unwrap();
+        let before_tools = serde_json::to_value(&f.core.db.tools).unwrap();
+        let draft = LaunchTargetsDraft {
+            game: game_draft(
+                "Changed title",
+                &f.alt_exe,
+                Some(&f.work_dir),
+                "--changed",
+                true,
+            ),
+            tools: vec![
+                tool_draft("keep", "Edited", &f.tool_b, "--new", None, true),
+                tool_draft("", "Bad", &f.text_file, "", None, false),
+            ],
+        };
+
+        let error = save_launch_targets_impl(&mut f.core, draft).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Only .exe, .bat, .cmd and .sh files are supported."),
+            "unsupported tool error: {error:#}"
+        );
+        assert_eq!(
+            serde_json::to_value(&f.core.db.settings).unwrap(),
+            before_settings
+        );
+        assert_eq!(serde_json::to_value(&f.core.db.tools).unwrap(), before_tools);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn save_launch_targets_rejects_missing_game_work_dir_without_changing_state() {
+        use crate::model::LaunchTargetsDraft;
+        let mut f = launch_target_fixture("bad-work-dir");
+        let before_settings = serde_json::to_value(&f.core.db.settings).unwrap();
+        let missing = f.root.join("missing-work-dir");
+        let draft = LaunchTargetsDraft {
+            game: game_draft("Bad dir", &f.exe, Some(&missing), "", false),
+            tools: Vec::new(),
+        };
+
+        let error = save_launch_targets_impl(&mut f.core, draft).unwrap_err();
+        assert!(
+            error.to_string().contains("Working directory not found:"),
+            "missing work dir error: {error:#}"
+        );
+        assert_eq!(
+            serde_json::to_value(&f.core.db.settings).unwrap(),
+            before_settings
+        );
+        assert!(f.core.db.tools.is_empty());
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn save_launch_targets_updates_game_fields_orders_tools_and_persists_hidden() {
+        use crate::model::{LaunchTargetsDraft, Tool};
+        let mut f = launch_target_fixture("commit");
+        f.core.db.tools = vec![
+            Tool {
+                id: "keep".into(),
+                name: "Keep".into(),
+                path: f.tool_a.to_string_lossy().into_owned(),
+                args: "--old".into(),
+                work_dir: None,
+                hidden: false,
+            },
+            Tool {
+                id: "drop".into(),
+                name: "Drop".into(),
+                path: f.tool_b.to_string_lossy().into_owned(),
+                args: String::new(),
+                work_dir: None,
+                hidden: false,
+            },
+        ];
+        let draft = LaunchTargetsDraft {
+            game: game_draft(
+                "  Stalker 2 Custom  ",
+                &f.alt_exe,
+                Some(&f.work_dir),
+                "  --dx12  ",
+                true,
+            ),
+            tools: vec![
+                tool_draft(
+                    "keep",
+                    "  Edited  ",
+                    &f.tool_b,
+                    "  --new  ",
+                    Some(&f.extra_dir),
+                    true,
+                ),
+                tool_draft("", "", &f.tool_a, "  ", None, false),
+                tool_draft("  ", "", &f.tool_c, "", None, true),
+            ],
+        };
+
+        save_launch_targets_impl(&mut f.core, draft).unwrap();
+
+        let profile = f.core.db.settings.game_profile.clone().unwrap();
+        assert_eq!(profile.title.as_deref(), Some("Stalker 2 Custom"));
+        assert_eq!(profile.exe, f.alt_exe.to_string_lossy());
+        assert_eq!(
+            profile.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(profile.hidden);
+        assert_eq!(profile.root, f.game_root.to_string_lossy());
+        assert_eq!(f.core.db.settings.launch_args, "--dx12");
+
+        assert_eq!(f.core.db.tools.len(), 3);
+        let first = &f.core.db.tools[0];
+        assert_eq!(first.id, "keep");
+        assert_eq!(first.name, "Edited");
+        assert_eq!(first.path, f.tool_b.to_string_lossy());
+        assert_eq!(first.args, "--new");
+        assert_eq!(
+            first.work_dir.as_deref(),
+            Some(f.extra_dir.to_string_lossy().as_ref())
+        );
+        assert!(first.hidden);
+
+        let second = &f.core.db.tools[1];
+        assert!(!second.id.is_empty() && second.id != "keep");
+        assert_eq!(second.name, "tool-a");
+        assert_eq!(second.path, f.tool_a.to_string_lossy());
+        assert_eq!(second.args, "");
+        assert_eq!(second.work_dir, None);
+        assert!(!second.hidden);
+
+        let third = &f.core.db.tools[2];
+        assert!(!third.id.is_empty());
+        assert_ne!(third.id, second.id);
+        assert_eq!(third.name, "tool-c");
+        assert_eq!(third.path, f.tool_c.to_string_lossy());
+        assert!(third.hidden);
+        assert!(f.core.db.tools.iter().all(|tool| tool.id != "drop"));
+
+        let saved: Db = crate::util::read_json(&f.data.join("state.json")).unwrap();
+        let saved_profile = saved.settings.game_profile.unwrap();
+        assert_eq!(saved_profile.title.as_deref(), Some("Stalker 2 Custom"));
+        assert_eq!(
+            saved_profile.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(saved_profile.hidden);
+        assert!(saved.tools[0].hidden);
+        assert!(!saved.tools[1].hidden);
+        assert_eq!(saved.tools[1].id, second.id);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+    #[test]
+    fn save_launch_profile_preserves_launch_target_fields() {
+        use crate::model::GameProfile;
+        let mut f = launch_target_fixture("preserve-save");
+        let mut profile = f.core.db.settings.game_profile.clone().unwrap();
+        profile.title = Some("Custom game".into());
+        profile.work_dir = Some(f.work_dir.to_string_lossy().into_owned());
+        profile.hidden = true;
+        profile.wine = "/old/runner/wine".into();
+        profile.env = BTreeMap::from([("OLD".into(), "1".into())]);
+        profile.overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
+        profile.lutris_id = Some(42);
+        profile.imported_at = 123;
+        f.core.db.settings.game_profile = Some(profile);
+        let new_prefix = f.root.join("second-prefix");
+        std::fs::create_dir_all(new_prefix.join("drive_c")).unwrap();
+        let new_runner = f.root.join("second-runner");
+        std::fs::create_dir_all(&new_runner).unwrap();
+        let proton = new_runner.join("proton");
+        std::fs::write(&proton, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&proton, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        save_launch_profile_impl(
+            &mut f.core,
+            f.alt_exe.to_string_lossy().into_owned(),
+            new_prefix.to_string_lossy().into_owned(),
+            new_runner.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+
+        let saved = f.core.db.settings.game_profile.clone().unwrap();
+        assert_eq!(saved.exe, f.alt_exe.to_string_lossy());
+        assert_eq!(saved.prefix, new_prefix.to_string_lossy());
+        assert_eq!(saved.runner, new_runner.to_string_lossy());
+        assert_eq!(saved.title.as_deref(), Some("Custom game"));
+        assert_eq!(
+            saved.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(saved.hidden);
+        assert_eq!(saved.wine, "", "prefix change must reset prefix-specific wine");
+        assert!(saved.env.is_empty(), "prefix change must reset prefix-specific env");
+        assert!(
+            saved.overrides.is_empty(),
+            "prefix change must reset prefix-specific overrides"
+        );
+        assert_eq!(saved.lutris_id, None, "prefix change must reset Lutris metadata");
+        assert_eq!(saved.imported_at, 0, "prefix change must reset importedAt");
+
+        let mut imported = GameProfile {
+            root: f.game_root.to_string_lossy().into_owned(),
+            exe: f.exe.to_string_lossy().into_owned(),
+            prefix: f.prefix.to_string_lossy().into_owned(),
+            runner: f.runner.to_string_lossy().into_owned(),
+            lutris_id: Some(7),
+            ..GameProfile::default()
+        };
+        preserve_launch_target_fields(&mut imported, Some(&saved));
+        assert_eq!(imported.title.as_deref(), Some("Custom game"));
+        assert_eq!(
+            imported.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(imported.hidden);
+        assert_eq!(imported.lutris_id, Some(7));
+
+        let mut other_root = GameProfile {
+            root: "/other/game".into(),
+            ..GameProfile::default()
+        };
+        preserve_launch_target_fields(&mut other_root, Some(&saved));
+        assert_eq!(other_root.title, None);
+        assert_eq!(other_root.work_dir, None);
+        assert!(!other_root.hidden);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+
+    #[test]
+    fn save_launch_profile_keeps_prefix_profile_fields_when_prefix_unchanged() {
+        let mut f = launch_target_fixture("keep-save");
+        let mut profile = f.core.db.settings.game_profile.clone().unwrap();
+        profile.title = Some("Custom game".into());
+        profile.work_dir = Some(f.work_dir.to_string_lossy().into_owned());
+        profile.hidden = true;
+        profile.wine = "/old/runner/wine".into();
+        profile.env = BTreeMap::from([("KEEP".into(), "1".into())]);
+        profile.overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
+        profile.lutris_id = Some(9);
+        profile.imported_at = 77;
+        f.core.db.settings.game_profile = Some(profile);
+
+        save_launch_profile_impl(
+            &mut f.core,
+            f.alt_exe.to_string_lossy().into_owned(),
+            f.prefix.to_string_lossy().into_owned(),
+            f.runner.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+
+        let saved = f.core.db.settings.game_profile.clone().unwrap();
+        assert_eq!(saved.exe, f.alt_exe.to_string_lossy());
+        assert_eq!(saved.wine, "/old/runner/wine");
+        assert_eq!(saved.env, BTreeMap::from([("KEEP".into(), "1".into())]));
+        assert_eq!(
+            saved.overrides,
+            BTreeMap::from([("dwmapi".into(), "n,b".into())])
+        );
+        assert_eq!(saved.lutris_id, Some(9));
+        assert_eq!(saved.imported_at, 77);
+        assert_eq!(saved.title.as_deref(), Some("Custom game"));
+        assert_eq!(
+            saved.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(saved.hidden);
+        std::fs::remove_dir_all(&f.root).unwrap();
     }
 }

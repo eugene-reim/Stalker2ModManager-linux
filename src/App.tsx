@@ -14,7 +14,6 @@ import { SetupScreen } from "./pages/SetupScreen";
 import { OptionsDialog } from "./pages/OptionsDialog";
 import { KeybindsPage } from "./pages/KeybindsPage";
 import { McmPage } from "./pages/McmPage";
-import { ToolsPage } from "./pages/ToolsPage";
 import { t, tp } from "./i18n";
 
 export function useInstall() {
@@ -100,7 +99,6 @@ export default function App() {
           {page === "tweaks" && <TweaksPage />}
           {page === "keybinds" && <KeybindsPage />}
           {page === "mcm" && <McmPage />}
-          {page === "tools" && <ToolsPage />}
           {page === "downloads" && <DownloadsPage />}
           {page === "settings" && <SettingsPage />}
         </main>

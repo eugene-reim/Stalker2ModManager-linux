@@ -6,6 +6,12 @@ All notable changes to the Linux build of S2MM.
 
 ### Added
 
+- Unified launch target selector and Launch settings dialog: choose the game or
+  an external tool from the top bar next to a separate Run button, edit game
+  title, executable, working folder, arguments and hidden state, and add, edit,
+  remove or reorder tools in one dialog. Executable icons are extracted and
+  cached with a four-square fallback. The separate External tools page and
+  sidebar item are removed.
 - MangoHud overlay toggle and configurable overlay settings (presets, grouped
   metrics, appearance, optional FPS limit and extra lines) with its own
   `<data>/mangohud.conf` config file, without touching the system MangoHud

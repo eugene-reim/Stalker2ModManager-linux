@@ -1095,6 +1095,7 @@ mod tests {
                     path: "/default/mods/aaa/files/ModA_P.pak".into(),
                     args: String::new(),
                     work_dir: Some("/default/mods/bbb/files".into()),
+                    hidden: false,
                 },
                 Tool {
                     id: "t2".into(),
@@ -1102,6 +1103,7 @@ mod tests {
                     path: "Stalker2/Tools/x.exe".into(),
                     args: String::new(),
                     work_dir: None,
+                    hidden: false,
                 },
             ],
         }
