@@ -5,6 +5,7 @@ mod fomod;
 mod game;
 mod gvas;
 mod i18n;
+mod icons;
 mod install;
 mod keybinds;
 mod launcher;
@@ -964,6 +965,17 @@ async fn save_launch_targets(core: State<'_, AppCore>, draft: LaunchTargetsDraft
         Ok(c.state_view())
     })
     .await
+}
+
+#[tauri::command]
+async fn launch_icons(core: State<'_, AppCore>) -> Res<BTreeMap<String, String>> {
+    let targets = {
+        let c = core.lock();
+        icons::IconTargets::from_core(&c)
+    };
+    tauri::async_runtime::spawn_blocking(move || targets.collect())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -5038,6 +5050,7 @@ pub fn run() {
             import_launch_profile,
             save_launch_profile,
             save_launch_targets,
+            launch_icons,
             set_game_path,
             save_settings,
             set_mod_library,
