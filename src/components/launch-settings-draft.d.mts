@@ -1,5 +1,6 @@
-import type { AppState, GameLaunchTargetDraft, LaunchTargetsDraft, ToolLaunchTargetDraft } from "../types";
+import type { AppState, GameLaunchTargetDraft, LaunchTargetsDraft, SavedLaunchProfile, ToolLaunchTargetDraft } from "../types";
 
+export function matchingProfile(state: AppState | null | undefined): SavedLaunchProfile | null;
 export function initialDraft(state: AppState | null | undefined): LaunchTargetsDraft;
 export function emptyToolDraft(id: string): ToolLaunchTargetDraft;
 export function isDraftDirty(draft: LaunchTargetsDraft | null, saved: LaunchTargetsDraft | null): boolean;

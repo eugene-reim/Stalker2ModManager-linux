@@ -484,11 +484,11 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.doesNotMatch(source, /focus-visible:|focus:border-accent|focus:outline-none/);
 });
 
-test("Shell profile and run menus use shared Dropdown triggers", () => {
+test("Shell profile and launch target menus use shared Dropdown triggers", () => {
   const source = readFileSync("src/components/Shell.tsx", "utf8");
   assert.match(source, /import \{[^}]*\bDropdown\b[^}]*\} from "\.\/Dropdown"/);
   assert.match(source, /\bDropdownItem\b/);
-  assert.equal((source.match(/<Dropdown\b/g) ?? []).length, 2, "Shell must render profile and run menus through Dropdown");
+  assert.equal((source.match(/<Dropdown\b/g) ?? []).length, 2, "Shell must render profile and launch target menus through Dropdown");
   assert.equal(
     (source.match(/trigger=\{\(triggerProps\) => \(/g) ?? []).length,
     2,
@@ -497,12 +497,12 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   assert.equal(
     (source.match(/\.\.\.triggerProps/g) ?? []).length,
     2,
-    "profile Button and run IconButton must receive shared trigger ref/ARIA props",
+    "profile Button and launch target trigger must receive shared trigger ref/ARIA props",
   );
   assert.equal((source.match(/role="menu"/g) ?? []).length, 2, "both Shell menus must keep menu role");
   // Check attributes per Dropdown tag so declaration order is not significant.
   const attributeBlocks = [...source.matchAll(/<Dropdown\b([\s\S]*?)trigger=\{/g)].map((match) => match[1]);
-  assert.equal(attributeBlocks.length, 2, "Shell must define profile and run Dropdown attribute blocks");
+  assert.equal(attributeBlocks.length, 2, "Shell must define profile and launch target Dropdown attribute blocks");
   const expectDropdownAttrs = (attrs, label) => {
     assert.ok(
       attributeBlocks.some((block) => attrs.every((attr) => block.includes(attr))),
@@ -515,7 +515,7 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   );
   expectDropdownAttrs(
     ['role="menu"', 'align="end"', 'size="md"', 'label={t("shell.topbar.runMenu")}'],
-    "run",
+    "launch target",
   );
   assert.doesNotMatch(source, /from "\.\/Menu"/);
   assert.doesNotMatch(source, /<Menu\b/);
@@ -533,6 +533,8 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
   assert.doesNotMatch(source, /\baria-expanded\s*=/, "Shell triggers must inherit aria-expanded from triggerProps");
   assert.doesNotMatch(source, /\baria-controls\s*=/, "Shell triggers must inherit aria-controls from triggerProps");
   assert.doesNotMatch(source, /<div className="relative">\s*<Dropdown/, "ProfileMenu wrapper has no positioning role");
+  assert.doesNotMatch(source, /rounded-l-none!|rounded-r-none!/, "split Run control seam must stay removed");
+  assert.doesNotMatch(source, /shell\.topbar\.runGame/, "old Run game item label must stay removed");
   for (const token of [
     "api.switchProfile",
     "api.createProfile",
@@ -541,9 +543,17 @@ test("Shell profile and run menus use shared Dropdown triggers", () => {
     "confirmDialog",
     "api.runGame",
     "api.runTool",
+    "api.launchIcons",
+    "api.stopRun",
+    "LaunchTargetTrigger",
+    "LaunchTargetIcon",
+    "LaunchSettingsDialog",
     "shell.profile.title",
     "shell.topbar.runMenu",
-    "shell.topbar.runGame",
+    "shell.topbar.configureLaunch",
+    "shell.topbar.noTargets",
+    "buildLaunchTargets",
+    "orderedMenuTargets",
   ]) {
     assert.ok(source.includes(token), `Shell.tsx must preserve ${JSON.stringify(token)}`);
   }

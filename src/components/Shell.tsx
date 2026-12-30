@@ -29,6 +29,8 @@ import {
   Checkbox,
   IconButton,
   Input,
+  LaunchTargetIcon,
+  LaunchTargetTrigger,
   Modal,
   NavItem,
   Overlay,
@@ -38,6 +40,8 @@ import {
 } from "./ui";
 import { confirmDialog } from "./ConfirmDialog";
 import { Dropdown, type DropdownItem } from "./Dropdown";
+import { LaunchSettingsDialog } from "./LaunchSettingsDialog";
+import { buildLaunchTargets, resolveLaunchTarget, orderedMenuTargets, type LaunchTarget } from "./launch-targets.mjs";
 import { t } from "../i18n";
 
 export function Logo() {
@@ -79,7 +83,6 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
         { id: "mcm", label: t("shell.nav.modSettings"), icon: ListChecks },
         { id: "keybinds", label: t("shell.nav.keybinds"), icon: Keyboard },
         { id: "tweaks", label: t("shell.nav.tweaks"), icon: SlidersHorizontal },
-        { id: "tools", label: t("shell.nav.externalTools"), icon: Wrench },
       ],
     },
     { items: [{ id: "settings", label: t("shell.nav.settings"), icon: Settings }] },
@@ -265,13 +268,49 @@ function ProfileMenu() {
 
 export function TopBar() {
   const { state, run, setState, setPage, refresh } = useStore();
+  const [selectedTarget, setSelectedTarget] = useState<string | null>("game");
+  const [icons, setIcons] = useState<Record<string, string>>({});
+  const [launchSettingsOpen, setLaunchSettingsOpen] = useState(false);
+  const iconPaths = state
+    ? `${state.settings.gameProfile?.exe ?? ""}|${state.externalTools
+        .map((tool) => `${tool.id}:${tool.path}`)
+        .join("|")}`
+    : "";
+
+  useEffect(() => {
+    let cancelled = false;
+    api.launchIcons()
+      .then((next) => {
+        if (!cancelled) setIcons(next);
+      })
+      .catch(() => {
+        if (!cancelled) setIcons({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [iconPaths]);
+
+  useEffect(() => {
+    if (!state) return;
+    const targets = buildLaunchTargets(state, t("setup.gameName"));
+    setSelectedTarget((current) => {
+      if (targets.length === 0) return current === null ? current : null;
+      if (current && targets.some((target) => target.id === current)) return current;
+      return targets[0].id;
+    });
+  }, [state]);
+
   if (!state) return null;
   const game = state.game;
   const runState = state.run;
   const owned = runState.kind === "owned";
   const external = runState.kind === "external";
   const launchIssue = state.launchIssue;
-  const runMenuDisabled = !game?.valid || external || (!!launchIssue && state.externalTools.length === 0);
+  const targets = buildLaunchTargets(state, t("setup.gameName"));
+  const activeTarget = resolveLaunchTarget(targets, selectedTarget);
+  const menuTargets = orderedMenuTargets(targets, activeTarget?.id ?? selectedTarget);
+  const selectorDisabled = !game?.valid || external;
 
   const confirmConflicts = async () => {
     if (state.dllConflicts.length === 0) return true;
@@ -279,11 +318,12 @@ export function TopBar() {
     return confirmDialog(t("shell.topbar.dllConflictConfirm", { files: files.join(", ") }), t("shell.topbar.dllConflictContinue"));
   };
 
-  const start = async (toolId?: string) => {
-    if (!toolId && launchIssue) return;
+  const start = async (target: LaunchTarget | null) => {
+    if (!target) return;
+    if (target.kind === "game" && launchIssue) return;
     if (!(await confirmConflicts())) return;
-    const next = await run(() => (toolId ? api.runTool(toolId) : api.runGame()), {
-      busy: toolId ? t("common.state.startingTool") : t("common.state.startingGame"),
+    const next = await run(() => (target.kind === "game" ? api.runGame() : api.runTool(target.id)), {
+      busy: target.kind === "game" ? t("common.state.startingGame") : t("common.state.startingTool"),
     });
     if (next) setState(next);
     else await refresh();
@@ -301,105 +341,108 @@ export function TopBar() {
     else await refresh();
   };
 
-  const runItems: DropdownItem[] = [
+  const menuItems: DropdownItem[] = [
     {
-      key: "run",
-      label: t("shell.topbar.runGame"),
-      icon: <Play size={15} />,
-      disabled: !!launchIssue,
-      hint: launchIssue ?? undefined,
-      onSelect: () => start(),
-    },
-    ...state.externalTools.map((tool, index) => ({
-      key: tool.id,
-      label: tool.name,
+      key: "configure-launch",
+      label: t("shell.topbar.configureLaunch"),
       icon: <Wrench size={15} />,
+      onSelect: () => setLaunchSettingsOpen(true),
+    },
+    ...menuTargets.map((target, index) => ({
+      key: `target:${target.id}`,
+      label: target.label,
+      icon: <LaunchTargetIcon src={icons[target.iconKey]} className="h-4! w-4!" />,
+      checked: target.id === activeTarget?.id,
       separated: index === 0,
-      onSelect: () => start(tool.id),
+      onSelect: () => setSelectedTarget(target.id),
     })),
   ];
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface/60 px-5">
-      <ProfileMenu />
-      {game && (
-        // Game path overrides Button's centered, shrink-0 and sm gap defaults explicitly.
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<FolderOpen size={15} className="shrink-0 text-text-tertiary" />}
-          onClick={() => run(() => api.openLocation("game"))}
-          className="min-w-0 shrink! justify-start! gap-2!"
-          title={t("shell.topbar.openGameFolder")}
-        >
-          <span className="min-w-0 truncate type-mono-code-path">{game.path}</span>
-          <span className="shrink-0 rounded-sm bg-elevated px-1.5 py-0.5 type-mono-keycap-metadata text-text-secondary">
-            {t(platformLabel[game.platform])}
-          </span>
-        </Button>
-      )}
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        {owned ? (
-          <Button variant="danger" icon={<Square size={14} />} onClick={stop}>
-            {t("shell.topbar.stop")}
-          </Button>
-        ) : (
-          <div className="relative flex">
-            {/* Split control shares its seam with the adjacent trigger. */}
-            <Button
-              variant="primary"
-              className="rounded-r-none!"
-              icon={<Play size={16} />}
-              onClick={() => start()}
-              disabled={!game?.valid || external || !!launchIssue}
-              title={external ? t("shell.topbar.externalGame") : (launchIssue ?? undefined)}
-            >
-              {t("shell.topbar.run")}
-            </Button>
-            <Dropdown
-              role="menu"
-              align="end"
-              size="md"
-              label={t("shell.topbar.runMenu")}
-              disabled={runMenuDisabled}
-              items={runItems}
-              trigger={(triggerProps) => (
-                // Joined split trigger overrides IconButton's radius and accent colors explicitly.
-                <IconButton
-                  {...triggerProps}
-                  type="button"
-                  size="md"
-                  label={t("shell.topbar.runMenu")}
-                  disabled={runMenuDisabled}
-                  className="rounded-l-none! border-l border-accent-ink/20 bg-accent! text-accent-ink! disabled:pointer-events-none"
-                >
-                  <ChevronDown size={15} />
-                </IconButton>
-              )}
-            />
-          </div>
-        )}
-        {!owned && !external && launchIssue && (
-          <TextButton
+    <>
+      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface/60 px-5">
+        <ProfileMenu />
+        {game && (
+          // Game path overrides Button's centered, shrink-0 and sm gap defaults explicitly.
+          <Button
+            variant="ghost"
             size="sm"
-            className="max-w-52 text-right"
-            title={launchIssue}
-            onClick={() => {
-              setPage("settings");
-              requestAnimationFrame(() => document.getElementById("launch-settings")?.scrollIntoView());
-            }}
+            icon={<FolderOpen size={15} className="shrink-0 text-text-tertiary" />}
+            onClick={() => run(() => api.openLocation("game"))}
+            className="min-w-0 shrink! justify-start! gap-2!"
+            title={t("shell.topbar.openGameFolder")}
           >
-            <span className="block truncate text-text-secondary">{launchIssue}</span>
-            <span>{t("settings.section.launch")}</span>
-          </TextButton>
+            <span className="min-w-0 truncate type-mono-code-path">{game.path}</span>
+            <span className="shrink-0 rounded-sm bg-elevated px-1.5 py-0.5 type-mono-keycap-metadata text-text-secondary">
+              {t(platformLabel[game.platform])}
+            </span>
+          </Button>
         )}
-        {external && (
-          <span className="max-w-56 text-right type-ui-caption text-text-tertiary" title={t("shell.topbar.externalGame")}>
-            {t("shell.topbar.externalShort")}
-          </span>
-        )}
-      </div>
-    </header>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {owned ? (
+            <Button variant="danger" icon={<Square size={14} />} onClick={stop}>
+              {t("shell.topbar.stop")}
+            </Button>
+          ) : (
+            <>
+              <Dropdown
+                role="menu"
+                align="end"
+                size="md"
+                label={t("shell.topbar.runMenu")}
+                disabled={selectorDisabled}
+                items={menuItems}
+                trigger={(triggerProps) => (
+                  <LaunchTargetTrigger
+                    {...triggerProps}
+                    aria-label={t("shell.topbar.runMenu")}
+                    icon={activeTarget ? <LaunchTargetIcon src={icons[activeTarget.iconKey]} /> : undefined}
+                    value={activeTarget ? activeTarget.label : t("shell.topbar.noTargets")}
+                    disabled={selectorDisabled}
+                    title={external ? t("shell.topbar.externalGame") : activeTarget?.label}
+                  />
+                )}
+              />
+              <Button
+                variant="primary"
+                icon={<Play size={16} />}
+                onClick={() => start(activeTarget)}
+                disabled={!activeTarget || !game?.valid || external || (activeTarget.kind === "game" && !!launchIssue)}
+                title={
+                  external
+                    ? t("shell.topbar.externalGame")
+                    : activeTarget?.kind === "game"
+                      ? (launchIssue ?? undefined)
+                      : undefined
+                }
+              >
+                {t("shell.topbar.run")}
+              </Button>
+            </>
+          )}
+          {!owned && !external && launchIssue && (
+            <TextButton
+              size="sm"
+              className="max-w-52 text-right"
+              title={launchIssue}
+              onClick={() => {
+                setPage("settings");
+                requestAnimationFrame(() => document.getElementById("launch-settings")?.scrollIntoView());
+              }}
+            >
+              <span className="block truncate text-text-secondary">{launchIssue}</span>
+              <span>{t("settings.section.launch")}</span>
+            </TextButton>
+          )}
+          {external && (
+            <span className="max-w-56 text-right type-ui-caption text-text-tertiary" title={t("shell.topbar.externalGame")}>
+              {t("shell.topbar.externalShort")}
+            </span>
+          )}
+        </div>
+      </header>
+      <LaunchSettingsDialog open={launchSettingsOpen} onClose={() => setLaunchSettingsOpen(false)} />
+    </>
   );
 }
 

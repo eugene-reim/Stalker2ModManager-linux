@@ -4,7 +4,7 @@
  * launch-settings-draft.d.mts.
  */
 
-function matchingProfile(state) {
+export function matchingProfile(state) {
   const profile = state?.settings?.gameProfile ?? null;
   const gamePath = state?.game?.path ?? null;
   return profile && gamePath && profile.root === gamePath ? profile : null;

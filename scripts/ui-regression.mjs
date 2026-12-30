@@ -2518,7 +2518,7 @@ try {
   });
   console.log("PASS Select Tab/Shift+Tab move focus and end-of-list falls back safely");
 
-  // Shell profile and run menus: ARIA, focus, keyboard open/navigation,
+  // Shell profile and launch target menus: ARIA, focus, keyboard open/navigation,
   // typeahead, Enter selection, Escape focus restore and Tab movement.
   await open("lang=en");
   await page.waitForSelector("header");
@@ -2529,15 +2529,20 @@ try {
     return {
       count: menuTriggers.length,
       profile: profile && { expanded: profile.getAttribute("aria-expanded"), controls: profile.getAttribute("aria-controls") },
-      run: run && { expanded: run.getAttribute("aria-expanded"), controls: run.getAttribute("aria-controls") },
+      run: run && {
+        expanded: run.getAttribute("aria-expanded"),
+        controls: run.getAttribute("aria-controls"),
+        hasIcon: !!run.querySelector("svg"),
+      },
     };
   });
-  assert.equal(shellTriggers.count, 2, "expected profile and run menu triggers in the header");
+  assert.equal(shellTriggers.count, 2, "expected profile and launch target menu triggers in the header");
   assert.ok(shellTriggers.profile && shellTriggers.run);
   assert.equal(shellTriggers.profile.expanded, "false");
   assert.equal(shellTriggers.profile.controls, null);
   assert.equal(shellTriggers.run.expanded, "false");
   assert.equal(shellTriggers.run.controls, null);
+  assert.equal(shellTriggers.run.hasIcon, true, "launch target trigger must render its icon fallback");
   const profileTrigger = 'header button[data-shell-menu="profile"]';
 
   await focusControl(profileTrigger);
@@ -2612,18 +2617,28 @@ try {
     const menu = document.querySelector('[role="menu"]');
     const trigger = document.querySelector('header button[aria-label="Run options"]');
     const activeId = menu.getAttribute("aria-activedescendant");
+    const active = document.getElementById(activeId);
+    const items = [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
     return {
       menuFocused: document.activeElement === menu,
-      activeText: document.getElementById(activeId)?.textContent.trim(),
+      activeText: active?.textContent.trim(),
+      activeChecked: active?.getAttribute("aria-checked") === "true",
       menuId: menu.id,
       expanded: trigger.getAttribute("aria-expanded"),
       controls: trigger.getAttribute("aria-controls"),
+      itemLabels: items.map((item) => item.textContent.trim()),
+      itemIcons: items.map((item) => !!item.querySelector("svg")),
+      separators: [...menu.children].filter((el) => el.getAttribute("role") === "separator").length,
     };
   });
   assert.equal(runOpen.menuFocused, true);
   assert.equal(runOpen.expanded, "true");
   assert.equal(runOpen.controls, runOpen.menuId);
-  assert.equal(runOpen.activeText, "Run game");
+  assert.equal(runOpen.activeText, "S.T.A.L.K.E.R. 2: Heart of Chornobyl");
+  assert.equal(runOpen.activeChecked, true, "initial active target must be the selected target");
+  assert.deepEqual(runOpen.itemLabels, ["Configure launch…", "S.T.A.L.K.E.R. 2: Heart of Chornobyl", "INI-Editor"]);
+  assert.deepEqual(runOpen.itemIcons, [true, true, true], "configure and every target row must render an icon");
+  assert.equal(runOpen.separators, 1, "configure item must be separated from the target list");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector('[role="menu"]'));
   assert.equal(
