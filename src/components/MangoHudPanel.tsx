@@ -162,8 +162,8 @@ function CheckRow({
         <Checkbox checked={checked} onChange={onChange} label={label} />
       </span>
       <span className="min-w-0">
-        <span className="block text-sm font-medium leading-5">{label}</span>
-        <span className="block text-xs leading-relaxed text-muted">{hint}</span>
+        <span className="block type-ui-label-strong">{label}</span>
+        <span className="block type-ui-caption text-text-secondary">{hint}</span>
       </span>
     </label>
   );
@@ -482,21 +482,21 @@ export function MangoHudPanel({
     <div className="space-y-5">
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{t("settings.mangohud.enable")}</div>
-          <div className="mt-0.5 text-xs leading-relaxed text-muted">{t("settings.mangohud.enableHint")}</div>
+          <div className="type-ui-label-strong">{t("settings.mangohud.enable")}</div>
+          <div className="mt-0.5 type-ui-caption text-text-secondary">{t("settings.mangohud.enableHint")}</div>
         </div>
         <Toggle checked={settings.enabled} onChange={() => toggleBoolean("enabled")} label={t("settings.mangohud.enableToggle")} />
       </div>
 
-      {installed === true && <p className="text-xs text-muted">{t("settings.mangohud.installFound")}</p>}
+      {installed === true && <p className="type-ui-caption text-text-secondary">{t("settings.mangohud.installFound")}</p>}
       {installed === false && (
-        <p className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs leading-relaxed text-danger">
+        <p className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 type-ui-caption text-danger">
           {t("settings.mangohud.installMissing")}
         </p>
       )}
 
       <div className="space-y-2">
-        <div className="text-sm font-medium">{t("settings.mangohud.presets.title")}</div>
+        <div className="type-ui-label-strong">{t("settings.mangohud.presets.title")}</div>
         <div className="flex flex-wrap items-center gap-2">
           {PRESETS.map((preset) => (
             <Button
@@ -508,9 +508,9 @@ export function MangoHudPanel({
               {t(preset.label)}
             </Button>
           ))}
-          {activePreset === "custom" && <span className="label-caps text-xs text-dim">{t("settings.mangohud.presets.custom")}</span>}
+          {activePreset === "custom" && <span className="type-ui-caption text-text-tertiary">{t("settings.mangohud.presets.custom")}</span>}
         </div>
-        <p className="text-xs leading-relaxed text-muted">{t("settings.mangohud.presets.hint")}</p>
+        <p className="type-ui-caption text-text-secondary">{t("settings.mangohud.presets.hint")}</p>
       </div>
 
       <div className="space-y-4">
@@ -532,11 +532,11 @@ export function MangoHudPanel({
         ))}
       </div>
 
-      <div className="space-y-4 border-t border-line pt-4">
+      <div className="space-y-4 border-t border-border-subtle pt-4">
         <SubsectionTitle>{t("settings.mangohud.appearance.title")}</SubsectionTitle>
         <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
           <div className="min-w-40">
-            <div className="mb-1.5 text-sm font-medium text-text">{t("settings.mangohud.appearance.position")}</div>
+            <div className="mb-1.5 type-ui-label-strong text-text-primary">{t("settings.mangohud.appearance.position")}</div>
             <Select
               ariaLabel={t("settings.mangohud.appearance.position")}
               value={settings.position}
@@ -602,10 +602,10 @@ export function MangoHudPanel({
         </Field>
       </div>
 
-      <details className="rounded-md border border-line px-4 py-3">
-        <summary className="cursor-pointer select-none text-sm font-medium">{t("settings.mangohud.advanced.title")}</summary>
+      <details className="rounded-md border border-border-subtle px-4 py-3">
+        <summary className="cursor-pointer select-none type-ui-label-strong">{t("settings.mangohud.advanced.title")}</summary>
         <div className="mt-3 space-y-2">
-          <p className="text-xs leading-relaxed text-muted">{t("settings.mangohud.advanced.hint")}</p>
+          <p className="type-ui-caption text-text-secondary">{t("settings.mangohud.advanced.hint")}</p>
           <Textarea
             size="sm"
             value={extra}

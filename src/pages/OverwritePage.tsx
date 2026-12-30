@@ -50,24 +50,24 @@ export function OverwritePage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between border-b border-line px-6 py-4">
+      <div className="flex items-center justify-between border-b border-border-subtle px-6 py-4">
         <div className="min-w-0 flex-1 [&>header]:mb-0">
           <PageHeader
             title={t("overwrite.page.title")}
             description={
               <span className="block max-w-3xl">
                 <span className="block">{t("overwrite.page.description")}</span>
-                <span className="mt-1 block text-xs leading-relaxed text-dim">{t("overwrite.page.precedence")}</span>
+                <span className="mt-1 block type-ui-caption text-text-tertiary">{t("overwrite.page.precedence")}</span>
               </span>
             }
           />
         </div>
-        <span className="font-mono text-sm text-dim">{files.length}</span>
+        <span className="type-mono-keycap-metadata text-text-tertiary">{files.length}</span>
       </div>
 
-      <div className="grid gap-4 border-b border-line px-6 py-4 lg:grid-cols-2">
+      <div className="grid gap-4 border-b border-border-subtle px-6 py-4 lg:grid-cols-2">
         <Panel>
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+          <div className="mb-2 flex items-center gap-2 type-ui-label-strong">
             <Archive size={16} className="text-accent" />
             {t("overwrite.create.title")}
           </div>
@@ -80,7 +80,7 @@ export function OverwritePage() {
         </Panel>
 
         <Panel>
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+          <div className="mb-2 flex items-center gap-2 type-ui-label-strong">
             <Merge size={16} className="text-accent" />
             {t("overwrite.sync.title")}
           </div>
@@ -107,10 +107,10 @@ export function OverwritePage() {
           </Empty>
         ) : (
           <Panel className="p-0!">
-            <ul className="divide-y divide-line">
+            <ul className="divide-y divide-border-subtle">
               {files.map((file) => (
-                <li key={file} className="flex items-center gap-3 px-4 py-2.5 font-mono text-xs">
-                  <FileArchive size={14} className="shrink-0 text-dim" />
+                <li key={file} className="flex items-center gap-3 px-4 py-2.5 type-mono-code-path">
+                  <FileArchive size={14} className="shrink-0 text-text-tertiary" />
                   <span className="min-w-0 flex-1 truncate" title={file}>
                     {file}
                   </span>
@@ -121,7 +121,7 @@ export function OverwritePage() {
         )}
       </div>
 
-      <div className="flex justify-end border-t border-line px-6 py-3">
+      <div className="flex justify-end border-t border-border-subtle px-6 py-3">
         <Button variant="ghost" disabled={files.length === 0} onClick={clear}>
           <Eraser size={15} /> {t("overwrite.clear.button")}
         </Button>

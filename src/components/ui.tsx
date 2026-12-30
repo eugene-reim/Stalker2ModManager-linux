@@ -32,12 +32,11 @@ const variants: Record<Variant, string> = {
 };
 
 // Keyboard-only focus rings from docs/design-system.md. The global :focus-visible
-// outline in styles.css is unlayered, so important utilities keep these
-// focus-visible design rings authoritative without using bare :focus.
+// outline lives in @layer base, so these utilities override it without using bare :focus.
 const focusRingOffset =
-  "focus-visible:border-border-accent focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-focus-ring)]! focus-visible:[outline-offset:var(--space-2)]!";
+  "focus-visible:border-border-accent focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-focus-ring)] focus-visible:[outline-offset:var(--space-2)]";
 const focusRingFlush =
-  "focus-visible:border-border-accent focus-visible:[outline:none]! focus-visible:shadow-[0_0_0_var(--focus-ring-width)_var(--color-focus-ring)]";
+  "focus-visible:border-border-accent focus-visible:[outline:none] focus-visible:shadow-[0_0_0_var(--focus-ring-width)_var(--color-focus-ring)]";
 
 export const Button = forwardRef<
   HTMLButtonElement,

@@ -15,8 +15,8 @@ function Row({ label, desc, children }: { label: string; desc?: ReactNode; child
   return (
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{label}</div>
-        {desc && <div className="mt-0.5 text-xs leading-relaxed text-muted">{desc}</div>}
+        <div className="type-ui-label-strong">{label}</div>
+        {desc && <div className="mt-0.5 type-ui-caption text-text-secondary">{desc}</div>}
       </div>
       {children}
     </div>
@@ -168,7 +168,7 @@ export function SettingsPage() {
               </div>
             </Field>
             {detected.filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase()).length > 0 && (
-              <div className="text-xs text-muted">
+              <div className="type-ui-caption text-text-secondary">
                 {t("settings.game.otherInstalls")}{" "}
                 {detected
                   .filter((d) => d.path.toLowerCase() !== game?.path.toLowerCase())
@@ -200,17 +200,17 @@ export function SettingsPage() {
               />
             </Row>
             {game && (
-              <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 text-xs">
-                <dt className="text-dim">{t("settings.game.modsFolder")}</dt>
-                <dd className="font-mono text-muted">{game.modsDir}</dd>
-                <dt className="text-dim">UE4SS</dt>
-                <dd className="text-muted">
+              <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 type-ui-caption">
+                <dt className="text-text-tertiary">{t("settings.game.modsFolder")}</dt>
+                <dd className="type-mono-code-path text-text-secondary">{game.modsDir}</dd>
+                <dt className="text-text-tertiary">UE4SS</dt>
+                <dd className="text-text-secondary">
                   {game.ue4ssInstalled ? t("settings.game.ue4ssInstalled", { dir: game.ue4ssModsDir }) : t("settings.game.ue4ssMissing")}
                 </dd>
                 {game.build && (
                   <>
-                    <dt className="text-dim">{t("settings.game.steamBuild")}</dt>
-                    <dd className="font-mono text-muted">{game.build}</dd>
+                    <dt className="text-text-tertiary">{t("settings.game.steamBuild")}</dt>
+                    <dd className="type-mono-code-path text-text-secondary">{game.build}</dd>
                   </>
                 )}
               </dl>
@@ -235,7 +235,7 @@ export function SettingsPage() {
           <SectionTitle>{t("settings.section.launch")}</SectionTitle>
           <Panel className="space-y-5 px-5! py-5!">
             <>
-              {state.launchIssue && <p className="text-sm text-muted">{state.launchIssue}</p>}
+              {state.launchIssue && <p className="type-ui-body text-text-secondary">{state.launchIssue}</p>}
               {(
                 [
                   { field: "exe", label: t("settings.launch.profileExe") },
@@ -382,7 +382,7 @@ export function SettingsPage() {
           <SectionTitle>{t("settings.section.nexus")}</SectionTitle>
           <Panel className="space-y-5 px-5! py-5!">
             {!state.nexusEnabled ? (
-              <p className="text-sm leading-relaxed text-muted">{t("settings.nexus.disabled")}</p>
+              <p className="type-ui-body text-text-secondary">{t("settings.nexus.disabled")}</p>
             ) : (
               <>
                 {state.nexusUser || s.nexusApiKey ? (
@@ -475,7 +475,7 @@ export function SettingsPage() {
         <section className="mt-8">
           <SectionTitle>{t("settings.section.data")}</SectionTitle>
           <Panel className="space-y-5 px-5! py-5!">
-            <Row label={t("settings.data.folder")} desc={<span className="font-mono break-all">{state.dataDir}</span>}>
+            <Row label={t("settings.data.folder")} desc={<span className="break-all type-mono-code-path">{state.dataDir}</span>}>
               <Button variant="ghost" icon={<FolderOpen size={15} />} onClick={() => run(() => api.openLocation("data"))}>
                 {t("common.action.open")}
               </Button>
@@ -483,9 +483,9 @@ export function SettingsPage() {
             <Row
               label={t("settings.data.library")}
               desc={
-                <span className="font-mono break-all">
+                <span className="break-all type-mono-code-path">
                   {state.libraryDir}
-                  {!customLibrary && <span className="text-dim"> · {t("common.label.default")}</span>}
+                  {!customLibrary && <span className="text-text-tertiary"> · {t("common.label.default")}</span>}
                 </span>
               }
             >
@@ -503,9 +503,9 @@ export function SettingsPage() {
                 )}
               </div>
             </Row>
-            <p className="text-xs leading-relaxed text-dim">{t("settings.data.libraryHint")}</p>
-            <p className="text-xs leading-relaxed text-dim">
-              {t("settings.data.portableBefore")} <code className="font-mono">portable.txt</code> {t("settings.data.portableAfter")}
+            <p className="type-ui-caption text-text-tertiary">{t("settings.data.libraryHint")}</p>
+            <p className="type-ui-caption text-text-tertiary">
+              {t("settings.data.portableBefore")} <code className="type-mono-code-path">portable.txt</code> {t("settings.data.portableAfter")}
             </p>
           </Panel>
         </section>

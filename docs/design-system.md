@@ -225,8 +225,9 @@ surfaces.
   matching rhythm and weights. Do not use Segoe UI Variable, Barlow Condensed
   or IBM Plex Mono in new specs. Do not use condensed or uppercase display
   headings; hierarchy comes from Inter size and weight.
-- Doop hosts both families through generated frame links; Stage B bundles
-  them locally for the offline desktop app (no runtime web loading).
+- Doop hosts both families through generated frame links; the app bundles
+  them locally for offline use (no runtime web loading) through the
+  `@fontsource-variable` Inter and JetBrains Mono packages.
 
 | Role | Font | Weight | Size/line | Tracking | Use |
 | --- | --- | --- | --- | --- | --- |
@@ -417,21 +418,21 @@ Doop canvas tokens are canonical. Change flow:
    `design/tokens.json`: update the verbatim token arrays, the semantic role
    map, and any affected typography roles or effect recipes. Do not hand-edit
    a token value that differs from Doop.
-3. Stage B adds `src/styles.css` `@theme` tokens equal to this snapshot and a
-   check in `npm test` that fails on drift between `src/styles.css` tokens
-   and this snapshot. Tailwind utilities and components consume semantic
-   tokens only.
+3. Stage B added `src/styles.css` `@theme` tokens equal to this snapshot and a
+   check in `npm test` (`scripts/design-tokens.test.mjs`) that fails on drift
+   between `src/styles.css` tokens and this snapshot. Tailwind utilities and
+   components consume semantic tokens only.
 4. Update code and docs only after the canvas and snapshot change; run
    checks and refresh screenshots after canvas edits. No hand-editing code
    tokens without updating Doop.
 
-Stage A is design-only: no product code, fonts in the app or i18n
-dictionaries change. The approved specifications here, Task 6 dropdown
-refinements and `design/tokens.json` feed the separate Stage B follow-up
-issue after visual approval: bundle Inter and JetBrains Mono offline, replace
-`src/styles.css` tokens from this snapshot (including `--color-border-overlay`,
-`--color-overlay-hover`, elevated `#2A2C24` and overlay `#32342B`), restyle
-the shared primitives from issue #124, implement the #134 universal Dropdown
-behavior spec, update the source guard test, migrate screens, and verify with
-full `/check` and `/rebuild`. Deferred component API gaps stay tracked in
-#129.
+Stage A was design-only: no product code, fonts in the app or i18n
+dictionaries changed. Stage B implements this design system in the app:
+`src/styles.css` uses the `@theme` tokens from this snapshot (including
+`--color-border-overlay`, `--color-overlay-hover`, elevated `#2A2C24` and
+overlay `#32342B`), Inter and JetBrains Mono are bundled offline, the shared
+primitives and screens are migrated, and the #134 universal Dropdown behavior
+is implemented. The source guards in `scripts/ui-standards.test.mjs` and
+`scripts/dropdown.test.mjs` reject legacy palette tokens, off-scale typography
+and old font names in `src/`. Verification uses `/check`, `/rebuild` and
+screen review. Deferred component API gaps stay tracked in #129.

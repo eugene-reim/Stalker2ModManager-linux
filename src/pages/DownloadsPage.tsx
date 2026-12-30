@@ -75,7 +75,7 @@ export function DownloadsPage() {
           title={t("shell.nav.downloads")}
           description={
             <>
-              {t("downloads.intro.before")} <strong className="text-text">{t("downloads.intro.strong")}</strong>{" "}
+              {t("downloads.intro.before")} <strong className="text-text-primary">{t("downloads.intro.strong")}</strong>{" "}
               {t("downloads.intro.after")}
             </>
           }
@@ -147,17 +147,17 @@ export function DownloadsPage() {
                   <Panel className="px-4! py-3!">
                     <div className="flex items-center gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">{d.modName ?? d.fileName}</div>
-                        <div className="truncate font-mono text-xs text-dim">
+                        <div className="truncate type-ui-label-strong">{d.modName ?? d.fileName}</div>
+                        <div className="truncate type-mono-code-path text-text-tertiary">
                           {d.fileName}
                           {d.version && ` · v${d.version}`}
                         </div>
                       </div>
                       {d.state === "running" && (
-                        <span className="font-mono text-xs text-muted">
+                        <span className="type-mono-keycap-metadata text-text-secondary">
                           {formatBytes(d.received)}
                           {d.total ? ` / ${formatBytes(d.total)}` : ""}
-                          <span className="text-dim"> · {formatBytes(speeds.get(d.id)?.speed ?? 0)}/s</span>
+                          <span className="text-text-tertiary"> · {formatBytes(speeds.get(d.id)?.speed ?? 0)}/s</span>
                         </span>
                       )}
                       {d.state === "done" && <Badge tone="accent">{t("downloads.state.downloaded")}</Badge>}
@@ -196,7 +196,7 @@ export function DownloadsPage() {
                         <Progress value={d.total ? d.received / d.total : null} />
                       </div>
                     )}
-                    {d.error && <p className="mt-2 whitespace-pre-line text-xs text-danger">{d.error}</p>}
+                    {d.error && <p className="mt-2 whitespace-pre-line type-ui-caption text-danger">{d.error}</p>}
                   </Panel>
                 </li>
               ))}
@@ -211,10 +211,10 @@ export function DownloadsPage() {
 function Status({ ok, label, detail }: { ok: boolean; label: string; detail: string }) {
   return (
     <Panel className="flex items-center gap-3 px-4! py-3!">
-      <span className={`h-2.5 w-2.5 rounded-full ${ok ? "bg-ok" : "bg-dim"}`} />
+      <span className={`h-2.5 w-2.5 rounded-full ${ok ? "bg-ok" : "bg-text-tertiary"}`} />
       <div className="min-w-0">
-        <div className="text-sm font-medium">{label}</div>
-        <div className="truncate text-xs text-muted">{detail}</div>
+        <div className="type-ui-label-strong">{label}</div>
+        <div className="truncate type-ui-caption text-text-secondary">{detail}</div>
       </div>
     </Panel>
   );

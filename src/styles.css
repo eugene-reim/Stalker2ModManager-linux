@@ -74,19 +74,6 @@
   --text-mono-keycap-line: 14px;
   --text-page-title-tracking: -0.5px;
   --text-mono-keycap-tracking: 0.2px;
-
-  /* Legacy tokens retained until Tasks 2-4 migrate primitives and screens. */
-  --color-bg: #121311;
-  --color-panel: #191a16;
-  --color-raised: #20211c;
-  --color-hover: #282922;
-  --color-line: #2d2e27;
-  --color-line-strong: #3d3e35;
-  --color-text: #e9e5d8;
-  --color-muted: #a3a092;
-  --color-dim: #6f6d62;
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
-  --font-display: "Barlow Condensed", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
 }
 
 html,
@@ -101,10 +88,11 @@ html {
 
 body {
   margin: 0;
-  background: var(--color-bg);
-  color: var(--color-text);
+  background: var(--color-canvas);
+  color: var(--color-text-primary);
   font-family: "Inter Variable", var(--font-ui);
-  font-size: 14px;
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-line);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -122,12 +110,14 @@ textarea {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-line-strong) transparent;
+  scrollbar-color: var(--color-border-strong) transparent;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
 }
 
 /* The mod list draws its own aligned scrollbar overlay. */
@@ -145,13 +135,6 @@ textarea {
   outline: none;
   border-color: var(--color-border-accent);
   box-shadow: 0 0 0 var(--focus-ring-width) var(--color-focus-ring);
-}
-
-.label-caps {
-  font-family: var(--font-display);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 600;
 }
 
 /* Bundled variable fonts take precedence over the canonical token stacks. */

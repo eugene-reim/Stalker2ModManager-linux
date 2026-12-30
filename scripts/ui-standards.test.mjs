@@ -52,6 +52,10 @@ const OFF_SCALE_TEXT_PATTERNS = [
   "font-display text-2xl",
   "text-4xl",
 ];
+// Retired palette, typography and font names from before the design system.
+// Keep these strings only in the guard fixtures below.
+const LEGACY_USAGE_PATTERN =
+  /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|divide-line|text-text|text-muted|text-dim|font-display|label-caps|font-sans|--color-bg|--color-panel|--color-raised|--color-hover|--color-line|--color-line-strong|--color-text|--color-muted|--color-dim|--font-sans|--font-display|Segoe UI|Barlow Condensed|Roboto Condensed|IBM Plex Mono)(?![\w-])/g;
 
 function extractTag(content, start) {
   let quote = null;
@@ -121,12 +125,12 @@ function scanSource(file, content) {
   let tagMatch;
   while ((tagMatch = tagPattern.exec(content))) {
     const tag = extractTag(content, tagMatch.index);
-    if (tag.includes("rounded-lg border") && tag.includes("bg-panel")) {
+    if (tag.includes("rounded-lg border") && tag.includes("bg-surface")) {
       violations.push({
         file,
         line: lineNumberAt(starts, tagMatch.index),
         rule: "duplicated-panel",
-        match: "rounded-lg border + bg-panel",
+        match: "rounded-lg border + bg-surface",
         context: tag,
       });
     }
@@ -138,6 +142,9 @@ function scanSource(file, content) {
       if (line.includes(pattern)) {
         violations.push({ file, line: lineNumber, rule: "off-scale-text", match: pattern, context: line });
       }
+    }
+    for (const match of line.matchAll(new RegExp(LEGACY_USAGE_PATTERN.source, "g"))) {
+      violations.push({ file, line: lineNumber, rule: "legacy-usage", match: match[0], context: line });
     }
   });
   return violations;
@@ -837,15 +844,14 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   const dropdown = readFileSync("src/components/Dropdown.tsx", "utf8");
   const select = readFileSync("src/components/Select.tsx", "utf8");
   const confirm = readFileSync("src/components/ConfirmDialog.tsx", "utf8");
-  const legacy =
-    /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|text-text|text-muted|text-dim|font-display|label-caps|font-sans)(?![\w-])/;
   for (const [name, source] of [
     ["ui.tsx", ui],
     ["Dropdown.tsx", dropdown],
     ["Select.tsx", select],
     ["ConfirmDialog.tsx", confirm],
   ]) {
-    assert.doesNotMatch(source, legacy, `${name} must not use legacy palette, font or label classes`);
+    const matches = [...source.matchAll(new RegExp(LEGACY_USAGE_PATTERN.source, "g"))].map((match) => match[0]);
+    assert.deepEqual(matches, [], `${name} must not use legacy palette, font or label classes`);
   }
   for (const [name, source] of [
     ["ui.tsx", ui],
@@ -857,11 +863,16 @@ test("shared primitives use semantic tokens, typography roles and keyboard-only 
   }
   assert.match(
     ui,
-    /const focusRingOffset =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:var\(--focus-ring-width\)_solid_var\(--color-focus-ring\)\]![\s\S]*?focus-visible:\[outline-offset:var\(--space-2\)\]!/,
+    /const focusRingOffset =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:var\(--focus-ring-width\)_solid_var\(--color-focus-ring\)\][\s\S]*?focus-visible:\[outline-offset:var\(--space-2\)\]/,
   );
   assert.match(
     ui,
-    /const focusRingFlush =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:none\]![\s\S]*?focus-visible:shadow-\[0_0_0_var\(--focus-ring-width\)_var\(--color-focus-ring\)\]/,
+    /const focusRingFlush =[\s\S]*?focus-visible:border-border-accent[\s\S]*?focus-visible:\[outline:none\][\s\S]*?focus-visible:shadow-\[0_0_0_var\(--focus-ring-width\)_var\(--color-focus-ring\)\]/,
+  );
+  assert.doesNotMatch(
+    ui,
+    /focus-visible:\[[^\]]+\]!/,
+    "focus utilities must not rely on !important because the global outline lives in @layer base",
   );
   for (const role of [
     "type-ui-page-title",
@@ -958,7 +969,11 @@ test("keyboard and overlay contracts preserved", () => {
   assert.match(overlay, /"z-50"/);
 
   const css = readFileSync("src/styles.css", "utf8");
-  assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+  assert.match(
+    css,
+    /@layer base\s*\{\s*:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/,
+    "global focus-visible outline must live in @layer base so focus utilities can override it",
+  );
 
   const options = readFileSync("src/pages/OptionsDialog.tsx", "utf8");
   assert.match(options, /<Panel as="fieldset"/);
@@ -1110,7 +1125,7 @@ test("deferred UI minor follow-ups use primitive contracts", () => {
   assertIncludes(
     openingTag(mcm, "span", "max-w-full truncate"),
     [
-      'className="block max-w-full truncate font-mono text-xs text-dim"',
+      'className="block max-w-full truncate type-mono-code-path text-text-tertiary"',
       "title={dir ?? undefined}",
     ],
     "McmPage empty directory path",
@@ -1125,20 +1140,31 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
     "    <select value={kind} />",
     "    <button onClick={() => save()}>Save</button>",
     '    <div className="text-[13px] font-display text-2xl text-4xl">Heading</div>',
-    '    <div className="rounded-lg border border-line bg-panel p-4">Panel</div>',
+    '    <div className="rounded-lg border border-border-subtle bg-surface p-4">Panel</div>',
   ].join("\n");
   const violations = findViolations(new Map([["src/pages/Example.tsx", offending]]));
   assert.equal(violations.filter((v) => v.rule === "raw-control").length, 4);
   assert.equal(violations.filter((v) => v.rule === "off-scale-text").length, 3);
   assert.equal(violations.filter((v) => v.rule === "duplicated-panel").length, 1);
+  assert.equal(violations.filter((v) => v.rule === "legacy-usage").length, 1);
+
+  const legacyFixture = [
+    '<div className="bg-panel text-muted border-line font-display label-caps font-sans">x</div>',
+    '<div className="bg-raised bg-hover bg-line bg-line-strong border-line-strong text-text text-dim divide-line">y</div>',
+    '<div style={{ color: "var(--color-bg)", fontFamily: "var(--font-display)" }}>Segoe UI Barlow Condensed Roboto Condensed IBM Plex Mono</div>',
+  ].join("\n");
+  const legacyViolations = findViolations(new Map([["src/pages/Legacy.tsx", legacyFixture]])).filter(
+    (v) => v.rule === "legacy-usage",
+  );
+  assert.equal(legacyViolations.length, 20, "every retired class, token and font name must be reported");
 
   const multilinePanel = new Map([
     [
       "src/pages/ExampleMultiline.tsx",
       [
         "    <div",
-        "      className={`mt-4 rounded-lg border border-line ${",
-        '        active ? "border-accent bg-raised" : "bg-panel"',
+        "      className={`mt-4 rounded-lg border border-border-subtle ${",
+        '        active ? "border-accent bg-elevated" : "bg-surface"',
         "      }`}",
         "    >",
         "      content",
@@ -1148,11 +1174,12 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
   ]);
   const multilineViolations = findViolations(multilinePanel);
   assert.equal(multilineViolations.filter((v) => v.rule === "duplicated-panel").length, 1);
+  assert.equal(multilineViolations.filter((v) => v.rule === "legacy-usage").length, 0);
 
   const separateTags = new Map([
     [
       "src/pages/ExampleSeparate.tsx",
-      '<div className="rounded-lg border border-line"></div>\n<div className="bg-panel"></div>',
+      '<div className="rounded-lg border border-border-subtle"></div>\n<div className="bg-surface"></div>',
     ],
   ]);
   assert.deepEqual(findViolations(separateTags), []);
@@ -1160,7 +1187,7 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
   const skipped = new Map([
     [
       "src/components/ui.tsx",
-      '<input />\n<button>x</button>\n<div className="rounded-lg border bg-panel" />\n<p className="text-[13px]">x</p>',
+      '<input />\n<button>x</button>\n<div className="rounded-lg border bg-surface" />\n<p className="text-[13px]">x</p>',
     ],
     ["src/pages/FutureScreen.tsx", '<button className="text-[13px]">x</button>'],
   ]);
@@ -1194,4 +1221,76 @@ test("source guard flags raw controls and off-scale sizes outside primitives", (
   const contentByFile = new Map(files.map((file) => [file, readFileSync(file, "utf8")]));
   const real = findViolations(contentByFile);
   assert.deepEqual(real, [], `UI standard violations: ${JSON.stringify(real)}`);
+});
+
+
+test("app source contains no legacy palette, typography or font names", () => {
+  const files = execFileSync("git", ["ls-files", "src"], { encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean)
+    .filter((file) => /\.(?:tsx?|mjs|css)$/.test(file));
+  const violations = [];
+  for (const file of files) {
+    const lines = readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, index) => {
+      for (const match of line.matchAll(new RegExp(LEGACY_USAGE_PATTERN.source, "g"))) {
+        violations.push({ file, line: index + 1, match: match[0] });
+      }
+    });
+  }
+  assert.deepEqual(violations, [], `legacy palette or font usage remains: ${JSON.stringify(violations)}`);
+});
+
+test("styles.css removes legacy tokens and draws the app on the canvas surface", () => {
+  const css = readFileSync("src/styles.css", "utf8");
+  for (const legacy of [
+    "--color-bg:",
+    "--color-panel:",
+    "--color-raised:",
+    "--color-hover:",
+    "--color-line:",
+    "--color-line-strong:",
+    "--color-text:",
+    "--color-muted:",
+    "--color-dim:",
+    "--font-sans:",
+    "--font-display:",
+    ".label-caps",
+    "Segoe UI",
+    "Barlow Condensed",
+    "Roboto Condensed",
+    "IBM Plex Mono",
+  ]) {
+    assert.equal(css.includes(legacy), false, `styles.css must not define legacy ${legacy}`);
+  }
+  assert.match(css, /body\s*\{[^}]*background:\s*var\(--color-canvas\)/);
+  assert.match(css, /body\s*\{[^}]*color:\s*var\(--color-text-primary\)/);
+  assert.match(css, /body\s*\{[^}]*font-family:\s*"Inter Variable", var\(--font-ui\)/);
+  assert.match(css, /@layer utilities\s*\{[\s\S]*?\.font-ui\s*\{[^}]*Inter Variable[\s\S]*?\.font-mono\s*\{[^}]*JetBrains Mono Variable/);
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.match(app, /<main className="[^"]*\bbg-canvas\b/, "main must paint the canvas surface");
+});
+
+test("migrated screens use design typography roles and semantic color tokens", () => {
+  const screens = [
+    "src/App.tsx",
+    "src/components/About.tsx",
+    "src/components/KeyCapture.tsx",
+    "src/components/MangoHudPanel.tsx",
+    "src/pages/ConflictsPage.tsx",
+    "src/pages/DownloadsPage.tsx",
+    "src/pages/KeybindsPage.tsx",
+    "src/pages/McmPage.tsx",
+    "src/pages/OptionsDialog.tsx",
+    "src/pages/OverwritePage.tsx",
+    "src/pages/SettingsPage.tsx",
+    "src/pages/ToolsPage.tsx",
+    "src/pages/TweaksPage.tsx",
+  ];
+  for (const file of screens) {
+    const source = readFileSync(file, "utf8");
+    assert.match(source, /\btype-(?:ui|mono)-[a-z-]+/, `${file} must use design typography roles`);
+    assert.match(source, /\btext-text-(?:primary|secondary|tertiary|disabled)\b/, `${file} must use semantic text tokens`);
+    assert.doesNotMatch(source, /\btext-(?:xs|sm|base|lg|xl|2xl|3xl|4xl)\b/, `${file} must not use off-role text sizes`);
+  }
 });

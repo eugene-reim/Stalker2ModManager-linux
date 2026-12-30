@@ -92,6 +92,11 @@ All notable changes to the Linux build of S2MM.
 
 ### Changed
 
+- New dark design system applied across the app: semantic color, spacing and
+  typography tokens drive the canvas, panels, controls, menus and modals, with
+  Inter for UI text and JetBrains Mono for paths, keycaps and code values. Both
+  families are bundled offline (Latin and Cyrillic), replacing the previous UI
+  and display fonts; legacy palette tokens and classes are removed.
 - The obsolete Launch method setting is removed (#131). The Settings -> Launch
   row, `LaunchMethod` type/enum, `Settings.launch_method` field, dev preview
   mock value and launch method labels are gone; stale `launchMethod` values in

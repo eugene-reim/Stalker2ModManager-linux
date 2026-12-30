@@ -105,7 +105,7 @@ export function McmPage() {
           title={t("shell.nav.modSettings")}
           description={
             <>
-              {t("mcm.intro.before")} <strong className="text-text">Mod Configuration Menu (MCM)</strong>{" "}
+              {t("mcm.intro.before")} <strong className="text-text-primary">Mod Configuration Menu (MCM)</strong>{" "}
               {t("mcm.intro.after")}
             </>
           }
@@ -113,8 +113,8 @@ export function McmPage() {
 
         <Panel className="mt-5 flex flex-wrap items-center gap-3 px-4! py-3!">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium">Mod Configuration Menu</div>
-            <div className="text-xs text-muted">
+            <div className="type-ui-label-strong">Mod Configuration Menu</div>
+            <div className="type-ui-caption text-text-secondary">
               {mcm.modId ? (mcm.enabled ? t("mcm.status.enabled") : t("mcm.status.disabled")) : t("mcm.status.missing")}
             </div>
           </div>
@@ -142,12 +142,12 @@ export function McmPage() {
         </Panel>
 
         {files === null ? (
-          <p className="mt-8 text-sm text-muted">{t("common.state.loading")}</p>
+          <p className="mt-8 type-ui-body text-text-secondary">{t("common.state.loading")}</p>
         ) : files.length === 0 ? (
           <Empty icon={<ListChecks size={44} />} title={t("mcm.empty.title")}>
             {t("mcm.empty.body")}
             <br />
-            <span className="block max-w-full truncate font-mono text-xs text-dim" title={dir ?? undefined}>
+            <span className="block max-w-full truncate type-mono-code-path text-text-tertiary" title={dir ?? undefined}>
               {dir}
             </span>
           </Empty>
@@ -174,7 +174,7 @@ export function McmPage() {
                 aria-label={t("mcm.filterLabel")}
               />
               <span
-                className="flex cursor-pointer items-center gap-2 text-xs text-muted"
+                className="flex cursor-pointer items-center gap-2 type-ui-caption text-text-secondary"
                 onClick={() => setShowText((value) => !value)}
               >
                 <Checkbox checked={showText} onChange={setShowText} label={showTextLabel} />
@@ -183,14 +183,14 @@ export function McmPage() {
             </div>
 
             {dir && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                <span className="min-w-0 truncate font-mono text-dim" title={dir}>
+              <div className="mt-2 flex flex-wrap items-center gap-2 type-ui-caption text-text-secondary">
+                <span className="min-w-0 truncate type-mono-code-path text-text-tertiary" title={dir}>
                   {dir}
                 </span>
                 <Button size="sm" variant="ghost" icon={<FolderOpen size={14} />} onClick={() => run(() => api.openFolder(dir))}>
                   {t("common.action.openFolder")}
                 </Button>
-                <span className="text-dim">{t("mcm.folderHint")}</span>
+                <span className="text-text-tertiary">{t("mcm.folderHint")}</span>
               </div>
             )}
 
@@ -199,7 +199,7 @@ export function McmPage() {
                 {t("mcm.error.body")}
               </Empty>
             ) : !view ? (
-              <p className="mt-6 text-sm text-muted">{t("mcm.reading")}</p>
+              <p className="mt-6 type-ui-body text-text-secondary">{t("mcm.reading")}</p>
             ) : visible.length === 0 ? (
               <Empty icon={<FileWarning size={40} />} title={t("mcm.noMatches")} />
             ) : (
@@ -209,15 +209,15 @@ export function McmPage() {
                     <SectionTitle truncate>
                       <span title={group}>{group}</span>
                     </SectionTitle>
-                    <Panel className="divide-y divide-line p-0!">
+                    <Panel className="divide-y divide-border-subtle p-0!">
                       {leaves.map((l) => {
                         const v = value(l);
                         const changed = l.pointer in draft;
                         return (
                           <div key={l.pointer} className="flex items-center gap-4 px-4 py-2.5">
-                            <div className="min-w-0 flex-1 text-sm">
+                            <div className="min-w-0 flex-1 type-ui-body">
                               {l.label}
-                              {changed && <span className="ml-2 text-xs text-accent">{t("mcm.changed")}</span>}
+                              {changed && <span className="ml-2 type-ui-caption text-accent">{t("mcm.changed")}</span>}
                             </div>
                             {l.kind === "bool" && (
                               <Toggle
@@ -265,8 +265,8 @@ export function McmPage() {
               </div>
             )}
 
-            <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-line bg-bg/95 py-4 backdrop-blur">
-              <span className="text-xs text-muted">{dirty ? tp("common.state.unsavedChanges", dirty) : t("common.state.allSaved")}</span>
+            <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-border-subtle bg-canvas/95 py-4 backdrop-blur">
+              <span className="type-ui-caption text-text-secondary">{dirty ? tp("common.state.unsavedChanges", dirty) : t("common.state.allSaved")}</span>
               <Button
                 variant="ghost"
                 size="sm"
@@ -291,7 +291,7 @@ export function McmPage() {
             </div>
           </>
         )}
-        <p className="mt-4 text-xs text-dim">
+        <p className="mt-4 type-ui-caption text-text-tertiary">
           {t("mcm.tip.before")}{" "}
           <TextButton size="sm" onClick={() => setPage("keybinds")}>
             {t("shell.nav.keybinds")}

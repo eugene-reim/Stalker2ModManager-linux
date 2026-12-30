@@ -16,6 +16,10 @@ import {
 
 const viewport = { width: 1000, height: 800 };
 
+// Retired palette, typography and font names from before the design system.
+const LEGACY_USAGE_PATTERN =
+  /(?<![\w-])(?:bg-bg|bg-panel|bg-raised|bg-hover|bg-line|bg-line-strong|border-line|border-line-strong|divide-line|text-text|text-muted|text-dim|font-display|label-caps|font-sans|--color-bg|--color-panel|--color-raised|--color-hover|--color-line|--color-line-strong|--color-text|--color-muted|--color-dim|--font-sans|--font-display|Segoe UI|Barlow Condensed|Roboto Condensed|IBM Plex Mono)(?![\w-])/g;
+
 test("computeDropdownPosition places below an anchor when space allows", () => {
   const result = computeDropdownPosition({
     anchor: { left: 100, top: 80, right: 200, bottom: 120, width: 100, height: 40 },
@@ -655,4 +659,17 @@ test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring
     /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 var\(--focus-ring-width\) var\(--color-focus-ring\)/,
   );
   assert.doesNotMatch(css, /\.select-trigger\b/, "dead select-trigger elevation rules must stay removed");
+  const legacy = [...css.matchAll(LEGACY_USAGE_PATTERN)].map((match) => match[0]);
+  assert.deepEqual(legacy, [], "styles.css must not keep legacy palette, typography or font tokens");
+});
+
+test("Dropdown and Select use semantic tokens without legacy palette or font names", () => {
+  for (const [name, source] of [
+    ["Dropdown.tsx", readFileSync("src/components/Dropdown.tsx", "utf8")],
+    ["Select.tsx", readFileSync("src/components/Select.tsx", "utf8")],
+  ]) {
+    const legacy = [...source.matchAll(LEGACY_USAGE_PATTERN)].map((match) => match[0]);
+    assert.deepEqual(legacy, [], `${name} must not use legacy palette, typography or font names`);
+    assert.match(source, /\btype-(?:ui|mono)-[a-z-]+/, `${name} must use design typography roles`);
+  }
 });

@@ -47,7 +47,7 @@ export function ConflictsPage() {
         <PageHeader title={t("conflicts.title")} description={t("conflicts.description")} />
 
         {report === null ? (
-          <p className="mt-8 text-sm text-muted">{t("conflicts.analyzing")}</p>
+          <p className="mt-8 type-ui-body text-text-secondary">{t("conflicts.analyzing")}</p>
         ) : pairs.length === 0 && report.errors.length === 0 ? (
           <div className="-mt-5">
             <Empty icon={<ShieldCheck size={44} className="text-ok" />} title={t("conflicts.empty.title")}>
@@ -57,7 +57,7 @@ export function ConflictsPage() {
         ) : (
           <>
             {pairs.length > 0 && (
-              <div className="mt-6 flex items-center gap-2 text-sm">
+              <div className="mt-6 flex items-center gap-2 type-ui-body">
                 <Swords size={16} className="text-accent" />
                 <span>
                   {tp("conflicts.summary", pairs.length, { m: involved })}
@@ -80,17 +80,17 @@ export function ConflictsPage() {
                         >
                           <ChevronRight size={16} className={`transition-transform ${isOpen ? "rotate-90" : ""}`} />
                         </IconButton>
-                        <div className="min-w-0 flex-1 text-sm">
-                          <TextButton onClick={() => open(p.winner)} tone="ok" className="font-medium">
+                        <div className="min-w-0 flex-1 type-ui-body">
+                          <TextButton onClick={() => open(p.winner)} tone="ok">
                             {nameOf(p.winner)}
                           </TextButton>
-                          <span className="font-mono text-xs text-dim"> #{prio(p.winner)}</span>
-                          <span className="text-muted"> {t("conflicts.overrides")} </span>
-                          <TextButton onClick={() => open(p.loser)} tone="danger" className="font-medium">
+                          <span className="type-mono-keycap-metadata text-text-tertiary"> #{prio(p.winner)}</span>
+                          <span className="text-text-secondary"> {t("conflicts.overrides")} </span>
+                          <TextButton onClick={() => open(p.loser)} tone="danger">
                             {nameOf(p.loser)}
                           </TextButton>
-                          <span className="font-mono text-xs text-dim"> #{prio(p.loser)}</span>
-                          <div className="mt-0.5 text-xs text-dim">
+                          <span className="type-mono-keycap-metadata text-text-tertiary"> #{prio(p.loser)}</span>
+                          <div className="mt-0.5 type-ui-caption text-text-tertiary">
                             {p.kind === "asset" ? tp("conflicts.filesInPaks", p.count) : tp("conflicts.filesInGameFolder", p.count)}
                           </div>
                         </div>
@@ -99,14 +99,14 @@ export function ConflictsPage() {
                         </Button>
                       </div>
                       {isOpen && (
-                        <div className="max-h-80 overflow-y-auto border-t border-line px-5 py-3">
+                        <div className="max-h-80 overflow-y-auto border-t border-border-subtle px-5 py-3">
                           {p.items.map((it) => (
-                            <div key={it} className="truncate font-mono text-xs leading-5 text-muted" title={it}>
+                            <div key={it} className="truncate type-mono-code-path text-text-secondary" title={it}>
                               {it}
                             </div>
                           ))}
                           {p.count > p.items.length && (
-                            <div className="mt-1 text-xs text-dim">{t("conflicts.more", { count: p.count - p.items.length })}</div>
+                            <div className="mt-1 type-ui-caption text-text-tertiary">{t("conflicts.more", { count: p.count - p.items.length })}</div>
                           )}
                         </div>
                       )}
@@ -123,9 +123,9 @@ export function ConflictsPage() {
                   {report.errors.map((e, i) => (
                     <li key={i}>
                       <Panel className="px-4! py-2.5!">
-                        <span className="text-sm font-medium">{nameOf(e.modId)}</span>
-                        <span className="ml-2 font-mono text-xs text-muted">{e.file}</span>
-                        <div className="mt-0.5 text-xs text-danger">{e.error}</div>
+                        <span className="type-ui-label-strong">{nameOf(e.modId)}</span>
+                        <span className="ml-2 type-mono-code-path text-text-secondary">{e.file}</span>
+                        <div className="mt-0.5 type-ui-caption text-danger">{e.error}</div>
                       </Panel>
                     </li>
                   ))}

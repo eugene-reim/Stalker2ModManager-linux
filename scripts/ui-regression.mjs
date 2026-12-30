@@ -358,7 +358,7 @@ try {
     const aside = document.querySelector("aside");
     return {
       oldRow: Boolean(document.querySelector('[data-mod-id="overhaul"]')),
-      selected: Boolean(row?.classList.contains("bg-raised")),
+      selected: Boolean(row?.classList.contains("bg-elevated")),
       asideText: aside?.textContent ?? "",
     };
   });
@@ -749,7 +749,7 @@ try {
     const rowStyle = getComputedStyle(el);
     const button = el.querySelector("button[aria-expanded]");
     const priority = el.querySelector("span.w-7");
-    const count = el.querySelector("span.shrink-0.font-mono");
+    const count = el.querySelector("span.shrink-0.type-mono-keycap-metadata");
     return {
       background: rowStyle.backgroundColor,
       text: rowStyle.color,
@@ -760,7 +760,7 @@ try {
       countOpacity: count ? getComputedStyle(count).opacity : "",
     };
   });
-  assert.equal(brightColors.background, "rgb(116, 97, 19)", "separator surface uses the 42% soft tint");
+  assert.equal(brightColors.background, "rgb(116, 98, 18)", "separator surface uses the 42% soft tint");
   assert.ok(
     contrastRatio(brightColors.text, brightColors.background) >= 4.5,
     `row text needs readable contrast on bright preset: ${JSON.stringify(brightColors)}`,
@@ -1327,7 +1327,7 @@ try {
     };
   });
   assert.equal(markerContrast.darkFill, "rgb(44, 62, 80)", "dark marker keeps the real fill color");
-  assert.match(markerContrast.darkShadow, /rgb\(233, 229, 216\)/, "dark marker gets a readable contrast outline");
+  assert.match(markerContrast.darkShadow, /rgb\(236, 232, 219\)/, "dark marker gets a readable contrast outline");
   assert.equal(markerContrast.brightFill, "rgb(241, 196, 15)", "bright marker keeps the real fill color");
   assert.equal(markerContrast.brightShadow, "none", "bright marker needs no contrast outline");
   assert.ok(await page.$('[aria-label="Mod: Zone Survival Overhaul"]'), "mod status marker is present");
@@ -2101,7 +2101,7 @@ try {
       menuId: menu.id,
       activeId,
       activeText: document.getElementById(activeId)?.textContent.trim(),
-      activeRing: document.getElementById(activeId)?.className.includes("inset_0_0_0_2px"),
+      activeRing: document.getElementById(activeId)?.className.includes("inset_0_0_0_var(--focus-ring-width)_var(--color-focus-ring)"),
       optionCount: options.length,
       directOptions: [...menu.children].filter((el) => el.getAttribute("role") === "option").length,
       selectedText: options.find((el) => el.getAttribute("aria-selected") === "true")?.textContent.trim(),
@@ -2143,7 +2143,7 @@ try {
     const menu = document.querySelector('[role="listbox"]');
     const activeId = menu.getAttribute("aria-activedescendant");
     const active = document.getElementById(activeId);
-    return { activeId, activeText: active?.textContent.trim(), activeRing: active?.className.includes("inset_0_0_0_2px") };
+    return { activeId, activeText: active?.textContent.trim(), activeRing: active?.className.includes("inset_0_0_0_var(--focus-ring-width)_var(--color-focus-ring)") };
   });
   assert.equal(selectKey.activeText, "Русский");
   assert.equal(selectKey.activeRing, true, "keyboard navigation must show the active ring");

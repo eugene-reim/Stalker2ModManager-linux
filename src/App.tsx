@@ -59,7 +59,7 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="flex h-full items-center justify-center text-muted">
+      <div className="flex h-full items-center justify-center bg-canvas type-ui-body text-text-secondary">
         <Loader2 className="mr-3 animate-spin text-accent" /> {t("common.state.loading")}
       </div>
     );
@@ -78,22 +78,22 @@ export default function App() {
   const conflictCount = state.mods.filter((m) => m.enabled && m.conflicts.loses > 0).length;
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full bg-canvas">
       <Sidebar conflictCount={conflictCount} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
         {!!state.recoveryWarnings.length && (
           <div
             role="alert"
-            className="max-h-32 shrink-0 overflow-y-auto border-b border-accent/30 bg-accent-soft px-5 py-3 text-xs leading-relaxed"
+            className="max-h-32 shrink-0 overflow-y-auto border-b border-accent/30 bg-accent-soft px-5 py-3 type-ui-caption text-text-primary"
           >
-            <div className="mb-1 font-medium text-accent">{t("shell.recovery.title")}</div>
+            <div className="mb-1 type-ui-label-strong text-accent">{t("shell.recovery.title")}</div>
             {state.recoveryWarnings.map((warning, index) => (
               <p key={index}>{warning}</p>
             ))}
           </div>
         )}
-        <main className="min-h-0 flex-1">
+        <main className="min-h-0 flex-1 bg-canvas">
           {page === "mods" && <ModsPage />}
           {page === "conflicts" && <ConflictsPage />}
           {page === "overwrite" && <OverwritePage />}
