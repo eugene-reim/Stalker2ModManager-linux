@@ -63,6 +63,18 @@ test("LaunchSettingsDialog uses the approved modal and Stage 1 commands", () => 
   assert.match(styles, /\.launch-dialog-layout\s*\{[^}]*grid-template-columns:\s*calc\(var\(--space-48\) \* 5\) minmax\(0, 1fr\)/);
 });
 
+test("Modal Escape handling is guarded by the topmost modal stack", () => {
+  const modalStart = ui.indexOf("export function Modal");
+  const modalEnd = ui.indexOf("export function normalizeHexColor");
+  assert.ok(modalStart !== -1 && modalEnd > modalStart, "Modal must sit in ui.tsx");
+  const modal = ui.slice(modalStart, modalEnd);
+  assert.match(modal, /registerModal\(titleId\)/);
+  assert.match(modal, /isTopModal\(titleId\)/);
+  assert.match(modal, /e\.key === "Escape"/);
+  assert.match(modal, /onCloseRef\.current\(\)/);
+  assert.doesNotMatch(modal, /e\.key === "Escape" && onClose\(\)/);
+});
+
 test("api and devMock expose the launch icon command", () => {
   assert.match(api, /launchIcons:\s*\(\)\s*=>\s*invoke<Record<string, string>>\("launch_icons"\)/);
   assert.match(mock, /case "launch_icons":/);

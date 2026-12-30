@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
@@ -23,6 +24,7 @@ import {
   separatorRowBackground as separatorRowBackgroundTint,
   separatorRowForeground as separatorRowForegroundTint,
 } from "./separator-tint.mjs";
+import { isTopModal, registerModal } from "./modal-stack.mjs";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -692,11 +694,16 @@ export function Modal({
   bodyClassName?: string;
 }) {
   const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => registerModal(titleId), [titleId]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isTopModal(titleId)) onCloseRef.current();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [titleId]);
   return (
     <Overlay z={40} className="p-6" onMouseDown={onClose}>
       <SurfaceContext.Provider value="overlay">
