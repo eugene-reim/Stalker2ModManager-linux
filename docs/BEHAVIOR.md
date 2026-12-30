@@ -71,8 +71,9 @@ stale; treat it as local context, not as repository documentation.
 - Backend messages use `tr!("English", "Русский")`.
 - Plurals use `tp()` with `.one/.few/.many/.other` forms.
 - The user prefers the Russian UI. Check Russian translations, not only English.
-- Display typography uses `Barlow Condensed` for Latin and `Roboto Condensed`
-  (Cyrillic subset) for Cyrillic headings; body text uses system UI fonts.
+- Typography follows the design system roles in `docs/design-system.md`:
+  bundled `Inter` for all UI text and `JetBrains Mono` for paths, keycaps and
+  code values, covering Latin and Cyrillic offline.
 - Fallback order in `src/i18n.ts`: selected language → English. A missing key
   cannot reach the UI: `MessageKey` is the `en.json` key union and
   `npm run i18n:check` enforces en/ru parity, so there is no bare-key tier.

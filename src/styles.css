@@ -1,26 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #121311;
-  --color-panel: #191a16;
-  --color-raised: #20211c;
-  --color-hover: #282922;
-  --color-line: #2d2e27;
-  --color-line-strong: #3d3e35;
-  --color-text: #e9e5d8;
-  --color-muted: #a3a092;
-  --color-dim: #6f6d62;
-  --color-accent: #e0a526;
-  --color-accent-soft: rgba(224,165,38,0.14);
-  --color-accent-ink: #1b1404;
-  --color-ok: #8bb662;
-  --color-ok-soft: #8bb6621c;
-  --color-danger: #d9654a;
-  --color-danger-soft: #d9654a1f;
-  --color-info: #7fb0c4;
-  --color-info-soft: #7fb0c41c;
-
-  /* Dropdown/Select semantic tokens from design/tokens.json (issue #127). */
+  /* Design system tokens from design/tokens.json (issue #146). */
+  --color-canvas: #0F100D;
+  --color-surface: #191B15;
   --color-control: #24261E;
   --color-elevated: #2A2C24;
   --color-overlay: #32342B;
@@ -33,14 +16,64 @@
   --color-text-secondary: #B9B5A6;
   --color-text-tertiary: #939183;
   --color-text-disabled: #66685D;
-  --color-overlay-hover: rgba(236,232,219,0.07);
-  --color-focus-ring: rgba(224,165,38,0.9);
+  --color-accent: #E0A526;
+  --color-accent-hover: #F0B63A;
+  --color-accent-ink: #1B1404;
+  --color-accent-soft: rgba(224,165,38,0.14);
+  --color-ok: #8BB662;
+  --color-ok-soft: rgba(139,182,98,0.14);
+  --color-danger: #EC927B;
+  --color-danger-soft: rgba(236,146,123,0.16);
+  --color-info: #89BACE;
+  --color-info-soft: rgba(137,186,206,0.14);
   --color-shadow: rgba(0,0,0,0.55);
+  --color-shadow-popover: rgba(0,0,0,0.45);
   --color-shadow-soft: rgba(0,0,0,0.35);
+  --color-scrim: rgba(0,0,0,0.64);
+  --color-focus-ring: rgba(224,165,38,0.9);
+  --color-overlay-hover: rgba(236,232,219,0.07);
 
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
-  --font-display: "Barlow Condensed", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-40: 40px;
+  --space-48: 48px;
+  --height-control-sm: 28px;
+  --height-control-md: 36px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --border-width: 1px;
+  --focus-ring-width: 2px;
+
+  --font-ui: 'Inter', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --text-caption-size: 12px;
+  --text-body-size: 14px;
+  --text-section-title-size: 16px;
+  --text-modal-title-size: 20px;
+  --text-page-title-size: 28px;
+  --text-mono-code-size: 12px;
+  --text-mono-keycap-size: 11px;
+  --text-caption-line: 16px;
+  --text-body-line: 20px;
+  --text-section-title-line: 22px;
+  --text-modal-title-line: 26px;
+  --text-page-title-line: 32px;
+  --text-mono-code-line: 18px;
+  --text-mono-keycap-line: 14px;
+  --text-page-title-tracking: -0.5px;
+  --text-mono-keycap-tracking: 0.2px;
 }
 
 html,
@@ -55,10 +88,11 @@ html {
 
 body {
   margin: 0;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-sans);
-  font-size: 14px;
+  background: var(--color-canvas);
+  color: var(--color-text-primary);
+  font-family: "Inter Variable", var(--font-ui);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-line);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -76,12 +110,14 @@ textarea {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-line-strong) transparent;
+  scrollbar-color: var(--color-border-strong) transparent;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+@layer base {
+  :focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-focus-ring);
+    outline-offset: var(--space-2);
+  }
 }
 
 /* The mod list draws its own aligned scrollbar overlay. */
@@ -98,14 +134,101 @@ textarea {
 .dropdown-trigger:focus-visible {
   outline: none;
   border-color: var(--color-border-accent);
-  box-shadow: 0 0 0 2px var(--color-focus-ring);
+  box-shadow: 0 0 0 var(--focus-ring-width) var(--color-focus-ring);
 }
 
-.label-caps {
-  font-family: var(--font-display);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 600;
+/* Bundled variable fonts take precedence over the canonical token stacks. */
+@layer utilities {
+  .font-ui {
+    font-family: "Inter Variable", var(--font-ui);
+  }
+
+  .font-mono {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+  }
+}
+
+/* Typography roles from design/tokens.json (typography.roles). */
+@layer components {
+  .type-ui-caption {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-caption-size);
+    line-height: var(--text-caption-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-body {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-label-strong {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-control-sm {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-caption-size);
+    line-height: var(--text-caption-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-control-md {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-section-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-section-title-size);
+    line-height: var(--text-section-title-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-modal-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-modal-title-size);
+    line-height: var(--text-modal-title-line);
+    letter-spacing: 0;
+  }
+
+  .type-ui-page-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-page-title-size);
+    line-height: var(--text-page-title-line);
+    letter-spacing: var(--text-page-title-tracking);
+  }
+
+  .type-mono-code-path {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-mono-code-size);
+    line-height: var(--text-mono-code-line);
+    letter-spacing: 0;
+  }
+
+  .type-mono-keycap-metadata {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-mono-keycap-size);
+    line-height: var(--text-mono-keycap-line);
+    letter-spacing: var(--text-mono-keycap-tracking);
+  }
 }
 
 /* Faint scanline texture for the sidebar, a nod to the PDA. */

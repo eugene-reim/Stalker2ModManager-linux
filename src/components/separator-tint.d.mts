@@ -2,15 +2,15 @@ export const SEPARATOR_TINT_OPACITY: 0.42;
 
 export const SEPARATOR_COLOR_PRESETS: readonly string[];
 export const SEPARATOR_THEME_COLORS: {
-  bg: "#121311";
-  panel: "#191a16";
-  text: "#e9e5d8";
+  canvas: "#0F100D";
+  surface: "#191B15";
+  textPrimary: "#ECE8DB";
 };
 
 export const SEPARATOR_STATUS_COLORS: {
-  ok: "#8bb662";
-  danger: "#d9654a";
-  info: "#7fb0c4";
+  ok: "#8BB662";
+  danger: "#EC927B";
+  info: "#89BACE";
 };
 
 export function relativeLuminance(rgb: readonly [number, number, number]): number;
@@ -19,13 +19,13 @@ export function contrastRatio(first: number, second: number): number;
 
 export function separatorRowBackground(
   color: string | null | undefined,
-  panel?: string,
+  surface?: string,
   opacity?: number,
 ): string | null;
 
 export function separatorRowForeground(
   color: string | null | undefined,
-  panel?: string,
+  surface?: string,
   opacity?: number,
 ): string;
 

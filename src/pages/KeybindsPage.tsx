@@ -70,7 +70,7 @@ export function KeybindsPage() {
           description={
             <>
               {t("keybinds.intro.before")}
-              <code className="font-mono text-text">RegisterKeyBind</code>
+              <code className="type-mono-code-path text-text-primary">RegisterKeyBind</code>
               {t("keybinds.intro.after")}
             </>
           }
@@ -87,21 +87,21 @@ export function KeybindsPage() {
             aria-label={t("keybinds.search.label")}
           />
           <span
-            className="flex cursor-pointer items-center gap-2 text-sm text-muted"
+            className="flex cursor-pointer items-center gap-2 type-ui-body text-text-secondary"
             onClick={() => setOnlyActive((value) => !value)}
           >
             <Checkbox checked={onlyActive} onChange={setOnlyActive} label={onlyActiveLabel} />
             <span>{onlyActiveLabel}</span>
           </span>
           {modConflicts > 0 && (
-            <span className="ml-auto flex items-center gap-1.5 text-sm text-danger">
+            <span className="ml-auto flex items-center gap-1.5 type-ui-body text-danger">
               <AlertTriangle size={15} /> {tp("keybinds.conflict.summary", modConflicts)}
             </span>
           )}
         </div>
 
         {list === null ? (
-          <p className="mt-8 text-sm text-muted">{t("keybinds.scanning")}</p>
+          <p className="mt-8 type-ui-body text-text-secondary">{t("keybinds.scanning")}</p>
         ) : groups.length === 0 || list.every((b) => b.source === "game") ? (
           <Empty icon={<Keyboard size={44} />} title={t("keybinds.empty.title")}>
             {t("keybinds.empty.body")}
@@ -114,21 +114,21 @@ export function KeybindsPage() {
               <SectionTitle secondary={items[0].source === "game" ? t("keybinds.conflictOnly") : undefined}>
                 {mod}
               </SectionTitle>
-              <Panel className="divide-y divide-line p-0!">
+              <Panel className="divide-y divide-border-subtle p-0!">
                 {items.map((b) => {
                   const clash = conflicts.get(comboId(b.key, b.modifiers));
                   const others = clash?.filter((o) => o.id !== b.id) ?? [];
                   return (
                     <div key={b.id} className={`flex items-center gap-3 px-4 py-2.5 ${b.enabled ? "" : "opacity-50"}`}>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm">{b.action}</div>
+                        <div className="truncate type-ui-body">{b.action}</div>
                         {b.file && b.source !== "mcm" && (
-                          <div className="truncate font-mono text-xs text-dim">
+                          <div className="truncate type-mono-code-path text-text-tertiary">
                             {b.file}:{b.line}
                           </div>
                         )}
                         {others.length > 0 && (
-                          <div className="mt-0.5 text-xs text-danger">
+                          <div className="mt-0.5 type-ui-caption text-danger">
                             {t("keybinds.alsoUsedBy")} {others.map((o) => `${o.modName} (${o.action})`).join(", ")}
                           </div>
                         )}

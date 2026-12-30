@@ -23,20 +23,20 @@ export const SEPARATOR_COLOR_PRESETS = [
   "#5d4037",
 ];
 
-// Mirrors the --color-bg, --color-panel and --color-text tokens in
-// src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
+// Mirrors the semantic --color-canvas, --color-surface and --color-text-primary
+// tokens in src/styles.css. ui-standards.test.mjs keeps these in sync with the theme.
 export const SEPARATOR_THEME_COLORS = {
-  bg: "#121311",
-  panel: "#191a16",
-  text: "#e9e5d8",
+  canvas: "#0F100D",
+  surface: "#191B15",
+  textPrimary: "#ECE8DB",
 };
 
 // Mirrors the --color-ok, --color-danger and --color-info tokens used by mod
 // status markers. ui-standards.test.mjs keeps these in sync with styles.css.
 export const SEPARATOR_STATUS_COLORS = {
-  ok: "#8bb662",
-  danger: "#d9654a",
-  info: "#7fb0c4",
+  ok: "#8BB662",
+  danger: "#EC927B",
+  info: "#89BACE",
 };
 
 function parseHexColor(value) {
@@ -67,9 +67,9 @@ export function contrastRatio(first, second) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function tintRgb(color, panel, opacity) {
+function tintRgb(color, surface, opacity) {
   const foreground = parseHexColor(color);
-  const background = parseHexColor(panel);
+  const background = parseHexColor(surface);
   if (!foreground || !background) return null;
   const weight = Math.min(Math.max(opacity, 0), 1) * foreground.a;
   return /** @type {[number, number, number]} */ ([
@@ -79,8 +79,8 @@ function tintRgb(color, panel, opacity) {
   ]);
 }
 
-export function separatorRowBackground(color, panel = SEPARATOR_THEME_COLORS.panel, opacity = SEPARATOR_TINT_OPACITY) {
-  const rgb = tintRgb(color, panel, opacity);
+export function separatorRowBackground(color, surface = SEPARATOR_THEME_COLORS.surface, opacity = SEPARATOR_TINT_OPACITY) {
+  const rgb = tintRgb(color, surface, opacity);
   return rgb ? `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})` : null;
 }
 
@@ -90,8 +90,8 @@ function rgbTuple(parsed) {
 
 function readableTextForRgb(rgb) {
   const background = relativeLuminance(rgb);
-  const themeDark = SEPARATOR_THEME_COLORS.bg;
-  const themeLight = SEPARATOR_THEME_COLORS.text;
+  const themeDark = SEPARATOR_THEME_COLORS.canvas;
+  const themeLight = SEPARATOR_THEME_COLORS.textPrimary;
   const dark = relativeLuminance(rgbTuple(parseHexColor(themeDark)));
   const light = relativeLuminance(rgbTuple(parseHexColor(themeLight)));
   const preferred = contrastRatio(light, background) >= contrastRatio(dark, background) ? themeLight : themeDark;
@@ -102,22 +102,22 @@ function readableTextForRgb(rgb) {
   return contrastRatio(white, background) >= contrastRatio(black, background) ? "#ffffff" : "#000000";
 }
 
-export function separatorRowForeground(color, panel = SEPARATOR_THEME_COLORS.panel, opacity = SEPARATOR_TINT_OPACITY) {
-  const rgb = tintRgb(color, panel, opacity);
-  if (!rgb) return SEPARATOR_THEME_COLORS.text;
+export function separatorRowForeground(color, surface = SEPARATOR_THEME_COLORS.surface, opacity = SEPARATOR_TINT_OPACITY) {
+  const rgb = tintRgb(color, surface, opacity);
+  if (!rgb) return SEPARATOR_THEME_COLORS.textPrimary;
   return readableTextForRgb(rgb);
 }
 
 export function readableTextOn(color) {
   const raw = typeof color === "string" ? color.trim() : "";
   const foreground = parseHexColor(raw.startsWith("#") ? raw : `#${raw}`);
-  if (!foreground) return "var(--color-text)";
-  const panel = parseHexColor(SEPARATOR_THEME_COLORS.panel);
+  if (!foreground) return "var(--color-text-primary)";
+  const surface = parseHexColor(SEPARATOR_THEME_COLORS.surface);
   const alpha = foreground.a;
   const blended = /** @type {[number, number, number]} */ ([
-    foreground.r * alpha + panel.r * (1 - alpha),
-    foreground.g * alpha + panel.g * (1 - alpha),
-    foreground.b * alpha + panel.b * (1 - alpha),
+    foreground.r * alpha + surface.r * (1 - alpha),
+    foreground.g * alpha + surface.g * (1 - alpha),
+    foreground.b * alpha + surface.b * (1 - alpha),
   ]);
   return readableTextForRgb(blended);
 }
@@ -126,7 +126,7 @@ export function resolveThemeColor(color) {
   if (typeof color !== "string") return color;
   const match = color.trim().match(/^var\(--color-([a-z0-9-]+)\)$/i);
   if (!match) return color;
-  const key = match[1];
+  const key = match[1].replace(/-([a-z0-9])/g, (_, letter) => letter.toUpperCase());
   if (Object.prototype.hasOwnProperty.call(SEPARATOR_THEME_COLORS, key)) return SEPARATOR_THEME_COLORS[key];
   if (Object.prototype.hasOwnProperty.call(SEPARATOR_STATUS_COLORS, key)) return SEPARATOR_STATUS_COLORS[key];
   return color;
@@ -139,7 +139,7 @@ export function resolveThemeColor(color) {
  */
 export function markerContrastOutline(
   color,
-  track = SEPARATOR_THEME_COLORS.bg,
+  track = SEPARATOR_THEME_COLORS.canvas,
   minContrast = 3,
 ) {
   const fill = parseHexColor(resolveThemeColor(color));
@@ -152,5 +152,5 @@ export function markerContrastOutline(
     background.b * (1 - fill.a) + fill.b * fill.a,
   ]);
   const contrast = contrastRatio(relativeLuminance(composited), trackLum);
-  return contrast >= minContrast ? null : SEPARATOR_THEME_COLORS.text;
+  return contrast >= minContrast ? null : SEPARATOR_THEME_COLORS.textPrimary;
 }

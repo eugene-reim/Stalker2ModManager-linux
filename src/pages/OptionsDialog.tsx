@@ -96,7 +96,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
       width={hasImages ? "max-w-5xl" : "max-w-2xl"}
       footer={
         <>
-          {errors.length > 0 && <span className="mr-auto self-center text-xs text-danger">{errors[0]}</span>}
+          {errors.length > 0 && <span className="mr-auto self-center type-ui-caption text-danger">{errors[0]}</span>}
           <Button variant="ghost" onClick={onClose}>
             {t("common.action.cancel")}
           </Button>
@@ -108,7 +108,7 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
     >
       <div className={hasImages ? "grid grid-cols-[1fr_340px] gap-6" : ""}>
         <div className="space-y-6">
-          <p className="text-sm leading-relaxed text-muted">
+          <p className="type-ui-body text-text-secondary">
             {mod.layout.fomod ? t("options.hint.fomod") : t("options.hint.variants")} {t("options.hint.selection")}
           </p>
           {steps.map(([step, groups]) => (
@@ -123,15 +123,15 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                 return (
                   <Panel as="fieldset" surface="inset" key={g.id} className="p-3!">
                     <legend className="px-1.5">
-                      <span className="text-sm font-medium">{g.name}</span>
-                      <span className="ml-2 text-xs text-dim">{t(kindHint[g.kind])}</span>
+                      <span className="type-ui-label-strong">{g.name}</span>
+                      <span className="ml-2 type-ui-caption text-text-tertiary">{t(kindHint[g.kind])}</span>
                     </legend>
                     <div className="space-y-1">
                       {g.options.map((o) => {
                         const checked = (sel[g.id] ?? []).includes(o.id);
                         const descriptionId = o.description ? `option-${g.id}-${o.id}-description` : undefined;
                         const rowClass = `flex cursor-pointer items-start gap-3 rounded-md px-2.5 py-2 transition-colors ${
-                          checked ? "bg-accent-soft" : "hover:bg-hover/60"
+                          checked ? "bg-accent-soft" : "hover:bg-overlay-hover"
                         }`;
                         return single ? (
                           <label key={o.id} onMouseEnter={() => o.image && setFocus(o)} className={rowClass}>
@@ -148,9 +148,9 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                               aria-describedby={descriptionId}
                             />
                             <span className="min-w-0">
-                              <span className="block text-sm">{o.name}</span>
+                              <span className="block type-ui-body">{o.name}</span>
                               {o.description && (
-                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">
+                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line type-ui-caption text-text-secondary">
                                   {o.description}
                                 </span>
                               )}
@@ -173,9 +173,9 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
                               />
                             </span>
                             <span className="min-w-0">
-                              <span className="block text-sm">{o.name}</span>
+                              <span className="block type-ui-body">{o.name}</span>
                               {o.description && (
-                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line text-xs leading-relaxed text-muted">
+                                <span id={descriptionId} className="mt-0.5 block whitespace-pre-line type-ui-caption text-text-secondary">
                                   {o.description}
                                 </span>
                               )}
@@ -196,10 +196,10 @@ export function OptionsDialog({ modId, onClose }: { modId: string; onClose: () =
               {imageSrc(preview) ? (
                 <img src={imageSrc(preview)!} alt={preview?.name ?? ""} className="h-full w-full object-contain" />
               ) : (
-                <ImageOff size={28} className="text-dim" />
+                <ImageOff size={28} className="text-text-tertiary" />
               )}
             </Panel>
-            {preview && <p className="mt-2 text-sm font-medium">{preview.name}</p>}
+            {preview && <p className="mt-2 type-ui-label-strong">{preview.name}</p>}
           </div>
         )}
       </div>

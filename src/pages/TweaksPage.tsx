@@ -209,7 +209,7 @@ export function TweaksPage() {
   }, [draft, custom, tw]);
   const dirty = Object.keys(changes).length > 0;
 
-  if (!tw || !state) return <p className="p-8 text-sm text-muted">{t("tweaks.loading")}</p>;
+  if (!tw || !state) return <p className="p-8 type-ui-body text-text-secondary">{t("tweaks.loading")}</p>;
 
   const save = async () => {
     const ts = await run(() => api.setTweaks(changes), { success: t("tweaks.savedToast") });
@@ -223,16 +223,16 @@ export function TweaksPage() {
           title={t("shell.nav.tweaks")}
           description={
             <>
-              {t("tweaks.intro.before")} <code className="font-mono text-text">Engine.ini</code> →{" "}
-              <code className="font-mono text-text">[SystemSettings]</code>
+              {t("tweaks.intro.before")} <code className="type-mono-code-path text-text-primary">Engine.ini</code> →{" "}
+              <code className="type-mono-code-path text-text-primary">[SystemSettings]</code>
               {t("tweaks.intro.after")}
             </>
           }
         />
         <Panel className="mt-5 flex items-center gap-4 px-4! py-3!">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium">{t("tweaks.protect.title")}</div>
-            <p className="mt-1 text-xs leading-relaxed text-muted">{t("tweaks.protect.hint")}</p>
+            <div className="type-ui-label-strong">{t("tweaks.protect.title")}</div>
+            <p className="mt-1 type-ui-caption text-text-secondary">{t("tweaks.protect.hint")}</p>
           </div>
           <Toggle
             label={t("tweaks.protect.title")}
@@ -259,7 +259,7 @@ export function TweaksPage() {
         </Panel>
         <Panel className="mt-3 flex flex-wrap items-center gap-2 px-3.5! py-2.5!">
           <span
-            className="min-w-0 flex-1 truncate font-mono text-xs text-muted"
+            className="min-w-0 flex-1 truncate type-mono-code-path text-text-secondary"
             title={tw.configDir ? `${tw.configDir}/Engine.ini` : t("tweaks.configDirUnknown")}
           >
             {tw.configDir ? `${tw.configDir}/Engine.ini` : t("tweaks.configDirUnknown")}
@@ -307,15 +307,15 @@ export function TweaksPage() {
         {CATALOG.map((cat) => (
           <section key={cat.title} className="mt-8">
             <SectionTitle>{t(cat.title)}</SectionTitle>
-            <Panel className="divide-y divide-line p-0!">
+            <Panel className="divide-y divide-border-subtle p-0!">
               {cat.items.map((d) => {
                 const value = get(d.key);
                 return (
                   <div key={d.key} className="flex items-center gap-4 px-4 py-3.5">
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium">{t(d.label)}</div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-muted">{t(d.desc)}</div>
-                      <div className="mt-1 font-mono text-xs text-dim">{d.key}</div>
+                      <div className="type-ui-label-strong">{t(d.label)}</div>
+                      <div className="mt-0.5 type-ui-caption text-text-secondary">{t(d.desc)}</div>
+                      <div className="mt-1 type-mono-code-path text-text-tertiary">{d.key}</div>
                     </div>
                     {d.kind === "toggle" ? (
                       <Toggle label={t(d.label)} checked={value === d.on} onChange={(on) => set(d.key, on ? d.on : null)} />
@@ -344,7 +344,7 @@ export function TweaksPage() {
                               aria-label={t(d.label)}
                               className="max-w-20 text-right font-mono"
                             />
-                            {d.unit && <span className="text-xs text-dim">{d.unit}</span>}
+                            {d.unit && <span className="type-ui-caption text-text-tertiary">{d.unit}</span>}
                             <IconButton label={t("tweaks.resetDefault")} onClick={() => set(d.key, null)}>
                               <RotateCcw size={14} />
                             </IconButton>
@@ -370,7 +370,7 @@ export function TweaksPage() {
             {t("tweaks.custom.title")}
           </SectionTitle>
           {custom.length === 0 ? (
-            <p className="text-xs text-dim">{t("tweaks.custom.empty")}</p>
+            <p className="type-ui-caption text-text-tertiary">{t("tweaks.custom.empty")}</p>
           ) : (
             <div className="space-y-1.5">
               {custom.map((c, i) => (
@@ -383,7 +383,7 @@ export function TweaksPage() {
                     onChange={(e) => setCustom((l) => l.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)))}
                     className="min-w-0 flex-1 font-mono"
                   />
-                  <span className="text-dim">=</span>
+                  <span className="text-text-tertiary">=</span>
                   <Input
                     size="sm"
                     value={c.value}
@@ -412,7 +412,7 @@ export function TweaksPage() {
               </Button>
             }
           >
-            <p className="text-sm leading-relaxed text-muted">{t("tweaks.import.description")}</p>
+            <p className="type-ui-body text-text-secondary">{t("tweaks.import.description")}</p>
             <div className="mt-4 grid gap-2">
               {[
                 {
@@ -444,16 +444,16 @@ export function TweaksPage() {
                   surface="raised"
                   className="hover:border-accent/60"
                 >
-                  <div className="text-sm font-medium">{t(m.title)}</div>
-                  <div className="mt-0.5 text-xs text-muted">{t(m.desc)}</div>
+                  <div className="type-ui-label-strong">{t(m.title)}</div>
+                  <div className="mt-0.5 type-ui-caption text-text-secondary">{t(m.desc)}</div>
                 </CardButton>
               ))}
             </div>
           </Modal>
         )}
 
-        <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-line bg-bg/95 py-4 backdrop-blur">
-          <span className="text-xs text-muted">
+        <div className="sticky bottom-0 mt-8 flex items-center gap-3 border-t border-border-subtle bg-canvas/95 py-4 backdrop-blur">
+          <span className="type-ui-caption text-text-secondary">
             {dirty ? tp("common.state.unsavedChanges", Object.keys(changes).length) : t("common.state.allSaved")}
           </span>
           <Button variant="ghost" className="ml-auto" disabled={!dirty} onClick={() => tw && load(tw)}>

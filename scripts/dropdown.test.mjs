@@ -13,6 +13,7 @@ import {
   shouldRestoreFocus,
   typeaheadIndex,
 } from "../src/components/dropdown-logic.mjs";
+import { LEGACY_USAGE_PATTERN } from "./legacy-ui-guard.mjs";
 
 const viewport = { width: 1000, height: 800 };
 
@@ -407,19 +408,23 @@ test("Dropdown source owns portal surface, ARIA wiring and focus policy", () => 
     "bg-overlay",
     "border border-border-overlay",
     "rounded-lg",
-    "shadow-[0_8px_24px_var(--color-shadow),0_2px_4px_var(--color-shadow-soft)]",
-    "max-w-[min(352px,calc(100vw-16px))]",
-    "h-9 px-2.5 text-sm",
-    "h-7 px-2 text-xs",
+    "shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]",
+    "max-w-[min(calc(var(--space-48)_*_7_+_var(--space-16)),calc(100vw_-_var(--space-16)))]",
+    "max-h-[calc(100vh_-_var(--space-16))]",
+    "h-[var(--height-control-md)] px-2.5 type-ui-control-md",
+    "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
+    "type-ui-caption text-text-secondary",
     "bg-accent-soft",
     "bg-overlay-hover",
     "text-text-primary",
     "text-text-disabled",
-    "shadow-[inset_0_0_0_2px_var(--color-focus-ring)]",
+    "shadow-[inset_0_0_0_var(--focus-ring-width)_var(--color-focus-ring)]",
   ]) {
     assert.ok(source.includes(token), `Dropdown.tsx must include ${JSON.stringify(token)}`);
   }
   assert.doesNotMatch(source, /inset_0_0_0_2px_var\(--color-border-accent\)/);
+  assert.doesNotMatch(source, /max-h-\[calc\(100vh-16px\)\]/, "dropdown max height must use the space token");
+  assert.doesNotMatch(source, /font-display|label-caps|uppercase/);
   assert.doesNotMatch(source, /focus:border-accent|focus:outline-none/);
 });
 
@@ -463,8 +468,8 @@ test("Select is a listbox wrapper over Dropdown without legacy Menu", () => {
   assert.match(source, /\{\.\.\.triggerProps\}/);
   assert.match(source, /dropdown-trigger/);
   assert.match(source, /useMemo/);
-  assert.match(source, /sm:\s*"h-7 pl-2 pr-1\.5 text-xs"/);
-  assert.match(source, /md:\s*"h-9 pl-2\.5 pr-2 text-sm"/);
+  assert.match(source, /sm:\s*"h-\[var\(--height-control-sm\)\] pl-2 pr-1\.5 type-ui-control-sm"/);
+  assert.match(source, /md:\s*"h-\[var\(--height-control-md\)\] pl-2\.5 pr-2 type-ui-control-md"/);
   assert.match(source, /rounded-md border bg-control/);
   assert.equal((source.match(/rounded-md/g) ?? []).length, 1, "Select radius must be defined once");
   assert.match(source, /max-w-full/);
@@ -648,6 +653,22 @@ test("styles.css defines dropdown semantic tokens and keyboard-only trigger ring
     assert.ok(css.includes(token), `styles.css must define ${token}`);
   }
   assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*outline:\s*none/);
-  assert.match(css, /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--color-focus-ring\)/);
+  assert.match(
+    css,
+    /\.dropdown-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 var\(--focus-ring-width\) var\(--color-focus-ring\)/,
+  );
   assert.doesNotMatch(css, /\.select-trigger\b/, "dead select-trigger elevation rules must stay removed");
+  const legacy = [...css.matchAll(LEGACY_USAGE_PATTERN)].map((match) => match[0]);
+  assert.deepEqual(legacy, [], "styles.css must not keep legacy palette, typography or font tokens");
+});
+
+test("Dropdown and Select use semantic tokens without legacy palette or font names", () => {
+  for (const [name, source] of [
+    ["Dropdown.tsx", readFileSync("src/components/Dropdown.tsx", "utf8")],
+    ["Select.tsx", readFileSync("src/components/Select.tsx", "utf8")],
+  ]) {
+    const legacy = [...source.matchAll(LEGACY_USAGE_PATTERN)].map((match) => match[0]);
+    assert.deepEqual(legacy, [], `${name} must not use legacy palette, typography or font names`);
+    assert.match(source, /\btype-(?:ui|mono)-[a-z-]+/, `${name} must use design typography roles`);
+  }
 });

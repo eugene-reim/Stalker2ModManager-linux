@@ -89,17 +89,17 @@ export function SetupScreen() {
   const needsLanguage = state.settings.language === "auto";
   const selectedManual = selected !== null && !state.detected.some((d) => d.path === selected.path);
   const errorAlert = error && (
-    <p role="alert" className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">
+    <p role="alert" className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 type-ui-body text-danger">
       {error}
     </p>
   );
 
   return (
-    <div className="pda-texture flex h-full items-center justify-center p-8">
+    <div className="pda-texture flex h-full items-center justify-center bg-canvas p-8 text-text-primary">
       <div className="w-full max-w-xl">
         <div className="mb-8 flex items-center gap-3 text-accent">
           <Logo />
-          <span className="font-display text-3xl font-bold tracking-wider text-text">S2MM</span>
+          <span className="type-ui-page-title text-text-primary">S2MM</span>
         </div>
         {needsLanguage ? (
           <>
@@ -107,8 +107,12 @@ export function SetupScreen() {
             {errorAlert}
             <div className="mt-8 grid gap-2">
               {LANGUAGES.map((l) => (
-                <CardButton key={l.id} onClick={() => chooseLanguage(l.id)} className="flex w-full items-center hover:border-accent/60">
-                  <span className="font-medium">{l.label}</span>
+                <CardButton
+                  key={l.id}
+                  onClick={() => chooseLanguage(l.id)}
+                  className="flex w-full items-center hover:border-border-control"
+                >
+                  <span className="type-ui-label-strong">{l.label}</span>
                 </CardButton>
               ))}
             </div>
@@ -117,7 +121,7 @@ export function SetupScreen() {
           <>
             <PageHeader title={t("setup.found.title")} />
             {state.game && !state.game.valid && (
-              <p className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">
+              <p className="mt-4 rounded-md border border-danger/40 bg-danger-soft px-3 py-2 type-ui-body text-danger">
                 {t("setup.pathInvalid")}
               </p>
             )}
@@ -132,19 +136,19 @@ export function SetupScreen() {
                     onClick={() => select(d)}
                     surface={active ? "raised" : "panel"}
                     selected={active}
-                    className={`flex w-full items-center gap-4 ${active ? "" : "hover:border-accent/60"}`}
+                    className={`flex w-full items-center gap-4 ${active ? "" : "hover:border-border-control"}`}
                   >
                     <HardDrive size={20} className="text-accent" />
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium">{t("setup.gameName")}</div>
-                      <div className="mt-0.5 text-sm text-muted">{t(platformLabel[d.platform])}</div>
+                      <div className="type-ui-label-strong">{t("setup.gameName")}</div>
+                      <div className="mt-0.5 type-ui-body text-text-secondary">{t(platformLabel[d.platform])}</div>
                     </div>
                   </CardButton>
                 );
               })}
               {state.detected.length === 0 && (
                 <Panel className="px-4! py-3.5!">
-                  <p className="text-sm text-muted">{t("setup.noneFound")}</p>
+                  <p className="type-ui-body text-text-secondary">{t("setup.noneFound")}</p>
                 </Panel>
               )}
               {selectedManual && selected && (
@@ -156,8 +160,8 @@ export function SetupScreen() {
                 >
                   <HardDrive size={20} className="text-accent" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{folderName(selected.path)}</div>
-                    <div className="mt-0.5 text-sm text-muted">{t("setup.manualFolder")}</div>
+                    <div className="truncate type-ui-label-strong">{folderName(selected.path)}</div>
+                    <div className="mt-0.5 type-ui-body text-text-secondary">{t("setup.manualFolder")}</div>
                   </div>
                 </Panel>
               )}

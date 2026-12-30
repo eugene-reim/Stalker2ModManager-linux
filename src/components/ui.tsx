@@ -1,5 +1,7 @@
 import {
+  createContext,
   forwardRef,
+  useContext,
   useEffect,
   useId,
   useState,
@@ -24,22 +26,61 @@ import {
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
-const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-ink hover:brightness-110 font-semibold",
-  secondary: "bg-raised text-text border border-line-strong hover:bg-hover",
-  ghost: "text-muted hover:text-text hover:bg-hover",
-  danger: "bg-danger-soft text-danger border border-danger/40 hover:bg-danger/25",
-};
+// Bordered controls derive their rest border from the surrounding surface:
+// border-strong on control/surface, border-control on elevated/overlay. Modal
+// bodies and footers provide the overlay context. Hover utilities are guarded
+// with enabled:; disabled controls apply the disabled text token where they
+// render text or glyphs and otherwise rely on reduced opacity.
+export type SurfaceOn = "surface" | "elevated" | "overlay";
+
+const SurfaceContext = createContext<SurfaceOn>("surface");
+
+export function useSurfaceOn(on?: SurfaceOn): SurfaceOn {
+  const contextOn = useContext(SurfaceContext);
+  return on ?? contextOn;
+}
+
+export function controlBorderClass(on: SurfaceOn): string {
+  return on === "surface" ? "border-border-strong" : "border-border-control";
+}
+
+function fieldHoverClass(on: SurfaceOn): string {
+  return on === "surface" ? "enabled:hover:border-border-control" : "enabled:hover:bg-elevated";
+}
+
+function variantClasses(variant: Variant, on: SurfaceOn): string {
+  switch (variant) {
+    case "primary":
+      return "border-transparent bg-accent text-accent-ink enabled:hover:bg-accent-hover";
+    case "secondary":
+      return `${controlBorderClass(on)} bg-control text-text-primary enabled:hover:border-border-control enabled:hover:bg-elevated`;
+    case "ghost":
+      return "border-transparent text-text-secondary enabled:hover:bg-overlay-hover enabled:hover:text-text-primary";
+    case "danger":
+      return "border-transparent bg-danger text-canvas enabled:hover:brightness-110";
+  }
+}
+
+// Keyboard-only focus rings from docs/design-system.md. The global :focus-visible
+// outline lives in @layer base, so these utilities override it without using bare :focus.
+const focusRingOffset =
+  "focus-visible:border-border-accent focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-focus-ring)] focus-visible:[outline-offset:var(--space-2)]";
+const focusRingFlush =
+  "focus-visible:border-border-accent focus-visible:[outline:none] focus-visible:shadow-[0_0_0_var(--focus-ring-width)_var(--color-focus-ring)]";
 
 export const Button = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; icon?: ReactNode }
->(function Button({ variant = "secondary", size = "md", icon, children, className = "", ...rest }, ref) {
-  const sz = size === "sm" ? "h-7 px-2.5 text-xs gap-1.5" : "h-9 px-3.5 text-sm gap-2";
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; icon?: ReactNode; on?: SurfaceOn }
+>(function Button({ variant = "secondary", size = "md", icon, on, children, className = "", ...rest }, ref) {
+  const surfaceOn = useSurfaceOn(on);
+  const sz =
+    size === "sm"
+      ? "h-[var(--height-control-sm)] px-2.5 gap-1.5 type-ui-control-sm"
+      : "h-[var(--height-control-md)] px-3.5 gap-2 type-ui-control-md";
   return (
     <button
       ref={ref}
-      className={`inline-flex shrink-0 items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-40 ${sz} ${variants[variant]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-md border transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${sz} ${variantClasses(variant, surfaceOn)} ${focusRingOffset} ${className}`}
       {...rest}
     >
       {icon}
@@ -56,17 +97,20 @@ export const IconButton = forwardRef<
     tone?: "muted" | "dim" | "current";
   }
 >(function IconButton({ label, size = "sm", tone = "muted", children, className = "", ...rest }, ref) {
-  const sz = size === "md" ? "h-9 w-9" : "h-7 w-7";
+  const sz =
+    size === "md"
+      ? "h-[var(--height-control-md)] w-[var(--height-control-md)]"
+      : "h-[var(--height-control-sm)] w-[var(--height-control-sm)]";
   const toneClass =
     tone === "current"
-      ? "text-current hover:bg-black/15 hover:text-current"
-      : `${tone === "dim" ? "text-dim" : "text-muted"} hover:bg-hover hover:text-text`;
+      ? "border-transparent text-current enabled:hover:bg-canvas/15 enabled:hover:text-current"
+      : `${tone === "dim" ? "border-transparent text-text-tertiary" : "border-transparent text-text-secondary"} enabled:hover:bg-overlay-hover enabled:hover:text-text-primary`;
   return (
     <button
       ref={ref}
       aria-label={label}
       title={label}
-      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md ${toneClass} transition-colors disabled:opacity-40 ${className}`}
+      className={`inline-flex ${sz} shrink-0 items-center justify-center rounded-md border ${toneClass} transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingOffset} ${className}`}
       {...rest}
     >
       {children}
@@ -79,12 +123,19 @@ export function Toggle({
   onChange,
   label,
   disabled,
+  on,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
   disabled?: boolean;
+  on?: SurfaceOn;
 }) {
+  const surfaceOn = useSurfaceOn(on);
+  const uncheckedClass =
+    surfaceOn === "surface"
+      ? "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-strong)]"
+      : "bg-control shadow-[inset_0_0_0_var(--border-width)_var(--color-border-control)]";
   return (
     <button
       role="switch"
@@ -96,10 +147,13 @@ export function Toggle({
         e.stopPropagation();
         onChange(!checked);
       }}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40 ${checked ? "bg-accent" : "bg-line-strong"}`}
+      className={`relative h-5 w-9 shrink-0 rounded-full border border-transparent transition-colors disabled:opacity-40 ${focusRingOffset} ${checked ? "bg-accent" : uncheckedClass}`}
     >
+      {/* 36x20 outer box with 1px border leaves a 34x18 padding box; the 16px
+          thumb sits 1px from the padding edge (2px visual) unchecked and at
+          17px checked so it keeps a 2px gap on the right edge. */}
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full transition-all ${checked ? "left-[18px] bg-accent-ink" : "left-0.5 bg-muted"}`}
+        className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full transition-all ${checked ? "left-[17px] bg-accent-ink" : "left-[1px] bg-text-secondary"}`}
       />
     </button>
   );
@@ -112,6 +166,7 @@ export function Checkbox({
   label,
   disabled,
   contrastColor,
+  on,
   "aria-describedby": describedBy,
 }: {
   checked: boolean;
@@ -120,8 +175,10 @@ export function Checkbox({
   label: string;
   disabled?: boolean;
   contrastColor?: string;
+  on?: SurfaceOn;
   "aria-describedby"?: string;
 }) {
+  const surfaceOn = useSurfaceOn(on);
   const active = checked || indeterminate;
   const contrastStyle: CSSProperties | undefined = contrastColor
     ? active
@@ -146,14 +203,14 @@ export function Checkbox({
         e.stopPropagation();
         onChange(!checked);
       }}
-      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border transition-colors disabled:opacity-40 ${
+      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border transition-colors disabled:opacity-40 ${focusRingOffset} ${
         contrastColor
           ? active
             ? "bg-transparent"
-            : "bg-transparent text-transparent hover:opacity-80"
+            : "bg-transparent text-transparent enabled:hover:opacity-80"
           : active
-            ? "border-accent/70 bg-accent-soft text-accent"
-            : "border-line-strong bg-transparent text-transparent hover:border-accent/60 hover:bg-accent-soft/40"
+            ? "border-border-accent bg-accent-soft text-text-primary disabled:text-text-disabled"
+            : `${controlBorderClass(surfaceOn)} bg-transparent text-transparent enabled:hover:border-border-control enabled:hover:bg-overlay-hover`
       }`}
     >
       {indeterminate ? <Minus size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />}
@@ -163,18 +220,18 @@ export function Checkbox({
 
 type Tone = "neutral" | "accent" | "ok" | "danger" | "info";
 const tones: Record<Tone, string> = {
-  neutral: "bg-raised text-muted border-line-strong",
-  accent: "bg-accent-soft text-accent border-accent/30",
-  ok: "bg-ok-soft text-ok border-ok/30",
-  danger: "bg-danger-soft text-danger border-danger/30",
-  info: "bg-info-soft text-info border-info/30",
+  neutral: "border-border-strong bg-elevated text-text-secondary",
+  accent: "border-accent/30 bg-accent-soft text-accent",
+  ok: "border-ok/30 bg-ok-soft text-ok",
+  danger: "border-danger/30 bg-danger-soft text-danger",
+  info: "border-info/30 bg-info-soft text-info",
 };
 const solidTones: Record<Tone, string> = {
-  neutral: "bg-bg text-muted border-line-strong",
-  accent: "bg-bg text-accent border-accent/60",
-  ok: "bg-bg text-ok border-ok/60",
-  danger: "bg-bg text-danger border-danger/60",
-  info: "bg-bg text-info border-info/60",
+  neutral: "border-border-strong bg-canvas text-text-secondary",
+  accent: "border-accent/60 bg-canvas text-accent",
+  ok: "border-ok/60 bg-canvas text-ok",
+  danger: "border-danger/60 bg-canvas text-danger",
+  info: "border-info/60 bg-canvas text-info",
 };
 
 export function Badge({
@@ -191,7 +248,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className={`inline-flex h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] uppercase tracking-wide ${
+      className={`inline-flex h-5 items-center gap-1 rounded-sm border px-1.5 type-mono-keycap-metadata uppercase ${
         contrast ? solidTones[tone] : tones[tone]
       }`}
     >
@@ -204,21 +261,31 @@ export function Input({
   size = "md",
   leadingIcon,
   className = "",
+  on,
   ...rest
-}: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: "sm" | "md"; leadingIcon?: ReactNode }) {
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: "sm" | "md"; leadingIcon?: ReactNode; on?: SurfaceOn }) {
+  const surfaceOn = useSurfaceOn(on);
   const sizes = {
-    sm: { base: "h-7 px-2 text-xs", withIcon: "h-7 pl-7 pr-2 text-xs", icon: "left-2" },
-    md: { base: "h-9 px-3 text-sm", withIcon: "h-9 pl-9 pr-3 text-sm", icon: "left-3" },
+    sm: {
+      base: "h-[var(--height-control-sm)] px-2 type-ui-control-sm",
+      withIcon: "h-[var(--height-control-sm)] pl-7 pr-2 type-ui-control-sm",
+      icon: "left-2",
+    },
+    md: {
+      base: "h-[var(--height-control-md)] px-3 type-ui-control-md",
+      withIcon: "h-[var(--height-control-md)] pl-9 pr-3 type-ui-control-md",
+      icon: "left-3",
+    },
   } as const;
   const current = sizes[size];
-  const baseClass = "w-full rounded-md border border-line-strong bg-bg text-text placeholder:text-dim focus:border-accent focus:outline-none";
+  const baseClass = `w-full rounded-md border ${controlBorderClass(surfaceOn)} bg-control text-text-primary placeholder:text-text-tertiary transition-colors ${fieldHoverClass(surfaceOn)} disabled:cursor-not-allowed disabled:text-text-disabled disabled:opacity-50 ${focusRingFlush}`;
   if (!leadingIcon) {
     return <input className={`${current.base} ${baseClass} ${className}`} {...rest} />;
   }
   return (
     <div className={`relative ${className}`}>
       <span
-        className={`pointer-events-none absolute ${current.icon} top-1/2 -translate-y-1/2 text-dim [&_svg]:h-3.5 [&_svg]:w-3.5`}
+        className={`pointer-events-none absolute ${current.icon} top-1/2 -translate-y-1/2 text-text-tertiary [&_svg]:h-3.5 [&_svg]:w-3.5`}
       >
         {leadingIcon}
       </span>
@@ -230,15 +297,17 @@ export function Input({
 export function Textarea({
   size = "md",
   className = "",
+  on,
   ...rest
-}: TextareaHTMLAttributes<HTMLTextAreaElement> & { size?: "sm" | "md" }) {
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { size?: "sm" | "md"; on?: SurfaceOn }) {
+  const surfaceOn = useSurfaceOn(on);
   const sz =
     size === "sm"
-      ? "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs"
-      : "rounded-md border border-line-strong bg-bg px-3 py-2 text-sm";
+      ? `rounded-md border ${controlBorderClass(surfaceOn)} bg-control px-2 py-1.5 type-ui-control-sm`
+      : `rounded-md border ${controlBorderClass(surfaceOn)} bg-control px-3 py-2 type-ui-control-md`;
   return (
     <textarea
-      className={`w-full ${sz} text-text placeholder:text-dim focus:border-accent focus:outline-none ${className}`}
+      className={`w-full ${sz} text-text-primary placeholder:text-text-tertiary transition-colors ${fieldHoverClass(surfaceOn)} disabled:cursor-not-allowed disabled:text-text-disabled disabled:opacity-50 ${focusRingFlush} ${className}`}
       {...rest}
     />
   );
@@ -247,9 +316,9 @@ export function Textarea({
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-sm font-medium text-text">{label}</span>
+      <span className="mb-1.5 block type-ui-label-strong text-text-primary">{label}</span>
       {children}
-      {hint && <span className="mt-1.5 block text-xs leading-relaxed text-muted">{hint}</span>}
+      {hint && <span className="mt-1.5 block type-ui-caption text-text-secondary">{hint}</span>}
     </label>
   );
 }
@@ -271,10 +340,10 @@ export function SectionTitle({
 }) {
   return (
     <div className={`mb-3 flex items-center justify-between gap-3 ${className}`}>
-      <Heading className={`label-caps text-[15px] text-muted ${truncate ? "min-w-0 truncate" : ""}`}>
+      <Heading className={`type-ui-section-title text-text-primary ${truncate ? "min-w-0 truncate" : ""}`}>
         {children}
         {secondary && (
-          <span className="ml-2 font-sans text-xs font-normal normal-case tracking-normal text-dim">{secondary}</span>
+          <span className="ml-2 type-ui-caption text-text-secondary">{secondary}</span>
         )}
       </Heading>
       {right}
@@ -293,7 +362,7 @@ export function SubsectionTitle({
 }) {
   return (
     <div className={`mb-2 flex items-center justify-between gap-3 ${className}`}>
-      <h3 className="label-caps text-xs text-dim">{children}</h3>
+      <h3 className="type-ui-label-strong text-text-primary">{children}</h3>
       {right}
     </div>
   );
@@ -314,8 +383,8 @@ export function PageHeader({
     <header className="mb-5 flex items-start justify-between gap-4">
       {leading}
       <div className="min-w-0 flex-1">
-        <h1 className="font-display text-3xl font-semibold tracking-wide text-text">{title}</h1>
-        {description && <p className="mt-1 text-sm text-muted">{description}</p>}
+        <h1 className="type-ui-page-title text-text-primary">{title}</h1>
+        {description && <p className="mt-1 type-ui-body text-text-secondary">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </header>
@@ -337,14 +406,23 @@ export function Panel({
   selected?: boolean;
 }) {
   const surfaceClass =
-    surface === "inset" ? "bg-bg/40" : surface === "canvas" ? "bg-bg" : surface === "raised" ? "bg-raised" : "bg-panel";
+    surface === "inset"
+      ? "bg-canvas/40"
+      : surface === "canvas"
+        ? "bg-canvas"
+        : surface === "raised"
+          ? "bg-elevated"
+          : "bg-surface";
+  const surfaceOn: SurfaceOn = surface === "raised" ? "elevated" : "surface";
   return (
-    <Tag
-      className={`rounded-lg border ${selected ? "border-accent" : "border-line"} ${surfaceClass} p-4 ${className}`}
-      {...rest}
-    >
-      {children}
-    </Tag>
+    <SurfaceContext.Provider value={surfaceOn}>
+      <Tag
+        className={`rounded-lg border ${selected ? "border-border-accent" : "border-border-subtle"} ${surfaceClass} p-4 text-text-primary ${className}`}
+        {...rest}
+      >
+        {children}
+      </Tag>
+    </SurfaceContext.Provider>
   );
 }
 
@@ -352,20 +430,24 @@ export function CardButton({
   surface = "panel",
   selected = false,
   className = "",
+  on,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { surface?: "panel" | "raised"; selected?: boolean }) {
-  const surfaceClass = surface === "raised" ? "bg-raised" : "bg-panel";
+}: ButtonHTMLAttributes<HTMLButtonElement> & { surface?: "panel" | "raised"; selected?: boolean; on?: SurfaceOn }) {
+  const ownSurface: SurfaceOn = surface === "raised" ? "elevated" : "surface";
+  const borderSurface = on ?? ownSurface;
+  const surfaceClass = surface === "raised" ? "bg-elevated enabled:hover:bg-overlay" : "bg-surface enabled:hover:bg-elevated";
+  const borderClass = selected ? "border-border-accent" : controlBorderClass(borderSurface);
   return (
-    <button
-      type="button"
-      className={`rounded-lg border ${
-        selected ? "border-accent" : "border-line-strong"
-      } ${surfaceClass} px-4 py-3.5 text-left transition-colors hover:bg-raised disabled:opacity-40 ${className}`}
-      {...rest}
-    >
-      {children}
-    </button>
+    <SurfaceContext.Provider value={ownSurface}>
+      <button
+        type="button"
+        className={`rounded-lg border ${borderClass} ${surfaceClass} px-4 py-3 text-left text-text-primary transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${className}`}
+        {...rest}
+      >
+        {children}
+      </button>
+    </SurfaceContext.Provider>
   );
 }
 
@@ -387,16 +469,16 @@ export function TextButton({
       : tone === "ok"
         ? "text-ok"
         : tone === "muted"
-          ? "text-muted hover:text-text"
+          ? "text-text-secondary enabled:hover:text-text-primary"
           : tone === "dim"
-            ? "text-dim hover:text-muted"
-            : "text-accent";
+            ? "text-text-tertiary enabled:hover:text-text-secondary"
+            : "text-accent enabled:hover:text-accent-hover";
   return (
     <button
       type="button"
-      className={`${toneClass} ${underline ? "hover:underline" : ""} disabled:opacity-40 disabled:no-underline ${
-        size === "sm" ? "text-xs" : "text-sm"
-      } ${className}`}
+      className={`rounded-sm border border-transparent ${toneClass} ${underline ? "enabled:hover:underline" : ""} disabled:text-text-disabled disabled:opacity-40 disabled:no-underline ${
+        size === "sm" ? "type-ui-control-sm" : "type-ui-control-md"
+      } ${focusRingFlush} ${className}`}
       {...rest}
     >
       {children}
@@ -416,7 +498,7 @@ export function Tabs({
   ariaLabel?: string;
 }) {
   return (
-    <div role="tablist" aria-label={ariaLabel} className="flex items-center gap-1 border-b border-line">
+    <div role="tablist" aria-label={ariaLabel} className="flex items-center gap-1 border-b border-border-subtle">
       {tabs.map((tab) => (
         <button
           key={tab.key}
@@ -424,8 +506,8 @@ export function Tabs({
           role="tab"
           aria-selected={value === tab.key}
           onClick={() => onChange(tab.key)}
-          className={`border-b-2 px-2.5 pb-2.5 pt-1 text-sm transition-colors ${
-            value === tab.key ? "border-accent text-text" : "border-transparent text-muted hover:text-text"
+          className={`border-b-2 px-2.5 pb-2.5 pt-1 type-ui-body transition-colors ${focusRingFlush} ${
+            value === tab.key ? "border-accent text-text-primary" : "border-transparent text-text-secondary hover:text-text-primary"
           }`}
         >
           {tab.label}
@@ -444,8 +526,10 @@ export function PillFilter({
   return (
     <button
       type="button"
-      className={`inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors ${
-        active ? "bg-accent text-accent-ink font-semibold" : "text-muted hover:bg-hover hover:text-text"
+      className={`inline-flex h-[var(--height-control-sm)] items-center rounded-full border border-transparent px-[calc(var(--space-12)_-_var(--border-width))] type-ui-control-sm transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${
+        active
+          ? "bg-accent text-accent-ink enabled:hover:bg-accent-hover"
+          : "text-text-secondary enabled:hover:bg-control enabled:hover:text-text-primary"
       } ${className}`}
       {...rest}
     >
@@ -466,8 +550,10 @@ export function NavItem({
     <button
       type="button"
       aria-current={active ? "page" : undefined}
-      className={`relative flex h-10 w-full items-center gap-2.5 px-3 text-sm rounded-md text-left transition-colors ${
-        active ? "bg-raised text-text" : "text-muted hover:bg-hover/60 hover:text-text"
+      className={`relative flex h-10 w-full items-center gap-2.5 rounded-md border border-transparent px-3 text-left type-ui-body transition-colors disabled:pointer-events-none disabled:opacity-40 disabled:text-text-disabled ${focusRingFlush} ${
+        active
+          ? "bg-elevated text-text-primary"
+          : "text-text-secondary enabled:hover:bg-overlay-hover enabled:hover:text-text-primary"
       } ${className}`}
       {...rest}
     >
@@ -487,6 +573,7 @@ export function Radio({
   label,
   name,
   value,
+  on,
   "aria-describedby": describedBy,
 }: {
   checked: boolean;
@@ -497,8 +584,10 @@ export function Radio({
   label?: string;
   name?: string;
   value?: string;
+  on?: SurfaceOn;
   "aria-describedby"?: string;
 }) {
+  const surfaceOn = useSurfaceOn(on);
   return (
     <input
       type="radio"
@@ -510,10 +599,10 @@ export function Radio({
       onClick={onClick}
       aria-label={label}
       aria-describedby={describedBy}
-      className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-full border transition-colors disabled:cursor-default disabled:opacity-40 ${
+      className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-full border transition-colors disabled:cursor-default disabled:opacity-40 ${focusRingOffset} ${
         checked
-          ? "border-accent/70 bg-accent-soft text-accent bg-[radial-gradient(circle,var(--color-accent)_0,var(--color-accent)_35%,transparent_36%)]"
-          : "border-line-strong bg-transparent hover:border-accent/60 hover:bg-accent-soft/40"
+          ? "border-border-accent bg-accent-soft bg-[radial-gradient(circle,var(--color-accent)_0,var(--color-accent)_35%,transparent_36%)]"
+          : `${controlBorderClass(surfaceOn)} bg-transparent enabled:hover:border-border-control enabled:hover:bg-overlay-hover`
       }`}
     />
   );
@@ -527,7 +616,7 @@ export function Overlay({
 }: HTMLAttributes<HTMLDivElement> & { z?: 40 | 50 }) {
   const zClass = z === 40 ? "z-40" : "z-50";
   return (
-    <div className={`fixed inset-0 flex items-center justify-center bg-black/60 ${zClass} ${className}`} {...rest}>
+    <div className={`fixed inset-0 flex items-center justify-center bg-scrim ${zClass} ${className}`} {...rest}>
       {children}
     </div>
   );
@@ -558,23 +647,25 @@ export function Modal({
   }, [onClose]);
   return (
     <Overlay z={40} className="p-6" onMouseDown={onClose}>
-      <div
-        role={role}
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={describedBy}
-        className={`flex max-h-full w-full ${width} flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-2xl`}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <h2 id={titleId} className="font-display text-xl font-semibold tracking-wide">{title}</h2>
-          <IconButton label={t("common.action.close")} onClick={onClose}>
-            <X size={18} />
-          </IconButton>
+      <SurfaceContext.Provider value="overlay">
+        <div
+          role={role}
+          aria-modal="true"
+          aria-labelledby={titleId}
+          aria-describedby={describedBy}
+          className={`flex max-h-full w-full ${width} flex-col overflow-hidden rounded-xl border border-border-overlay bg-overlay text-text-primary shadow-[0_var(--space-16)_var(--space-40)_var(--color-shadow),0_var(--space-2)_var(--space-8)_var(--color-shadow-soft)]`}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between border-b border-border-subtle px-5 py-3">
+            <h2 id={titleId} className="type-ui-modal-title text-text-primary">{title}</h2>
+            <IconButton label={t("common.action.close")} onClick={onClose}>
+              <X size={18} />
+            </IconButton>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          {footer && <div className="flex justify-end gap-2 border-t border-border-subtle px-5 py-3">{footer}</div>}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
-      </div>
+      </SurfaceContext.Provider>
     </Overlay>
   );
 }
@@ -591,28 +682,28 @@ export function readableTextOn(color: string | null | undefined): string {
   return readableTextOnTint(color);
 }
 
-/** Soft separator surface: chosen color mixed over the panel at 42%. */
+/** Soft separator surface: chosen color mixed over the surface at 42%. */
 export function separatorRowBackground(
   color: string | null | undefined,
-  panel = THEME_COLORS.panel,
+  surface = THEME_COLORS.surface,
   opacity = SEPARATOR_TINT_OPACITY,
 ): string | null {
-  return separatorRowBackgroundTint(color, panel, opacity);
+  return separatorRowBackgroundTint(color, surface, opacity);
 }
 
 /** Readable foreground for a soft-tinted separator surface. */
 export function separatorRowForeground(
   color: string | null | undefined,
-  panel = THEME_COLORS.panel,
+  surface = THEME_COLORS.surface,
   opacity = SEPARATOR_TINT_OPACITY,
 ): string {
-  return separatorRowForegroundTint(color, panel, opacity);
+  return separatorRowForegroundTint(color, surface, opacity);
 }
 
 /** Keeps the real marker fill while adding a readable ring for dark fills. */
 export function markerContrastOutline(
   color: string | null | undefined,
-  track = THEME_COLORS.bg,
+  track = THEME_COLORS.canvas,
   minContrast = 3,
 ): string | null {
   return markerContrastOutlineTint(color, track, minContrast);
@@ -637,7 +728,7 @@ export function ColorModal({
   const selected = normalized ?? initial;
   const pickerValue = (normalized ?? initial ?? "#e0a526").slice(0, 7);
   const invalid = text.trim().length > 0 && normalized === null;
-  const previewBackground = selected ? (separatorRowBackground(selected) ?? "var(--color-raised)") : "var(--color-raised)";
+  const previewBackground = selected ? (separatorRowBackground(selected) ?? "var(--color-elevated)") : "var(--color-elevated)";
   const previewForeground = selected ? separatorRowForeground(selected) : readableTextOn(null);
   return (
     <Modal
@@ -666,7 +757,7 @@ export function ColorModal({
     >
       <div className="space-y-4">
         <div>
-          <div className="mb-1.5 text-xs font-medium text-muted">{t("color.presets")}</div>
+          <div className="mb-1.5 type-ui-label-strong text-text-primary">{t("color.presets")}</div>
           <div role="group" aria-label={t("color.presets")} className="flex flex-wrap gap-2">
             {COLOR_PRESETS.map((color) => (
               <button
@@ -676,8 +767,8 @@ export function ColorModal({
                 title={color}
                 aria-pressed={selected?.toLowerCase() === color}
                 onClick={() => setText(color)}
-                className={`h-7 w-7 rounded-md border transition-transform hover:scale-105 ${
-                  selected?.toLowerCase() === color ? "border-text ring-2 ring-accent" : "border-line-strong"
+                className={`h-[var(--height-control-sm)] w-[var(--height-control-sm)] rounded-md border transition-transform hover:scale-105 ${focusRingFlush} ${
+                  selected?.toLowerCase() === color ? "border-border-accent ring-2 ring-accent" : "border-border-control"
                 }`}
                 style={{ backgroundColor: color }}
               />
@@ -686,13 +777,13 @@ export function ColorModal({
         </div>
         <div className="flex flex-wrap items-start gap-3">
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-muted">{t("color.custom")}</span>
+            <span className="mb-1.5 block type-ui-label-strong text-text-primary">{t("color.custom")}</span>
             <input
               type="color"
               aria-label={t("color.custom")}
               value={pickerValue}
               onChange={(e) => setText(e.target.value)}
-              className="h-9 w-14 cursor-pointer rounded-md border border-line-strong bg-bg p-1"
+              className={`h-[var(--height-control-md)] w-14 cursor-pointer rounded-md border border-border-control bg-control p-1 transition-colors ${focusRingFlush}`}
             />
           </label>
           <div className="min-w-0 flex-1">
@@ -709,13 +800,13 @@ export function ColorModal({
           </div>
         </div>
         <div>
-          <div className="mb-1.5 text-xs font-medium text-muted">{t("color.preview")}</div>
+          <div className="mb-1.5 type-ui-label-strong text-text-primary">{t("color.preview")}</div>
           <div
-            className="flex h-10 items-center gap-2 rounded-md border border-line-strong px-3 text-sm"
+            className="flex h-10 items-center gap-2 rounded-md border border-border-subtle px-3 type-ui-body"
             style={{ backgroundColor: previewBackground, color: previewForeground }}
           >
-            <span className="font-medium">{t("color.preview")}</span>
-            <span className="ml-auto font-mono text-xs">{selected ?? "-"}</span>
+            <span className="type-ui-label-strong">{t("color.preview")}</span>
+            <span className="ml-auto type-mono-code-path">{selected ?? "-"}</span>
           </div>
         </div>
       </div>
@@ -727,7 +818,7 @@ export function Progress({ value }: { value: number | null }) {
   const percent = value === null ? null : Math.max(2, Math.min(100, value * 100));
   return (
     <div
-      className="h-1.5 w-full overflow-hidden rounded-full bg-line"
+      className="h-1.5 w-full overflow-hidden rounded-full bg-control"
       role="progressbar"
       aria-valuemin={0}
       aria-valuemax={100}
@@ -744,9 +835,9 @@ export function Progress({ value }: { value: number | null }) {
 export function Empty({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-      <div className="mb-4 text-dim">{icon}</div>
-      <h3 className="font-display text-xl font-semibold tracking-wide text-text">{title}</h3>
-      {children && <div className="mt-2 max-w-md text-sm leading-relaxed text-muted">{children}</div>}
+      <div className="mb-4 text-text-tertiary">{icon}</div>
+      <h3 className="type-ui-section-title text-text-primary">{title}</h3>
+      {children && <div className="mt-2 max-w-md type-ui-body text-text-secondary">{children}</div>}
     </div>
   );
 }

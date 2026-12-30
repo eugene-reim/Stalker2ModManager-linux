@@ -9,7 +9,7 @@ export function KeyChip({ k, modifiers = [] }: { k: string; modifiers?: string[]
       {[...modifiers.map((m) => keyLabel(m)), keyLabel(k)].map((part, i) => (
         <kbd
           key={i}
-          className="min-w-7 rounded border border-b-2 border-line-strong bg-raised px-1.5 py-0.5 text-center font-mono text-xs text-text"
+          className="min-w-7 rounded border border-b-2 border-border-subtle bg-elevated px-1.5 py-0.5 text-center type-mono-keycap-metadata text-text-primary"
         >
           {part}
         </kbd>
@@ -68,11 +68,11 @@ export function KeyCapture({
         </>
       }
     >
-      <div className="flex min-h-32 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-line-strong bg-bg py-6">
-        {picked ? <KeyChip k={picked.key} modifiers={picked.mods} /> : <span className="pulse-dot text-sm text-muted">{t("keys.capture.press")}</span>}
-        {allowModifiers && <span className="text-xs text-dim">{t("keys.capture.modifiersHint")}</span>}
+      <div className="flex min-h-32 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-subtle bg-canvas py-6">
+        {picked ? <KeyChip k={picked.key} modifiers={picked.mods} /> : <span className="pulse-dot type-ui-body text-text-secondary">{t("keys.capture.press")}</span>}
+        {allowModifiers && <span className="type-ui-caption text-text-tertiary">{t("keys.capture.modifiersHint")}</span>}
       </div>
-      {hint && <p className="mt-3 text-xs text-accent">{hint}</p>}
+      {hint && <p className="mt-3 type-ui-caption text-accent">{hint}</p>}
     </Modal>
   );
 }

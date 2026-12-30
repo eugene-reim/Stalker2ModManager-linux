@@ -85,17 +85,17 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
     { items: [{ id: "settings", label: t("shell.nav.settings"), icon: Settings }] },
   ];
   return (
-    <nav className="pda-texture flex w-56 shrink-0 flex-col border-r border-line bg-panel">
+    <nav className="pda-texture flex w-56 shrink-0 flex-col border-r border-border-subtle bg-surface">
       <div className="flex items-center gap-2.5 px-5 pb-6 pt-5 text-accent">
         <Logo />
         <div className="leading-none">
-          <div className="font-display text-2xl font-bold tracking-wider text-text">S2MM</div>
-          <div className="label-caps mt-1 text-[10.5px] text-dim">{t("shell.app.name")}</div>
+          <div className="type-ui-page-title text-text-primary">S2MM</div>
+          <div className="mt-1 type-ui-caption text-text-tertiary">{t("shell.app.name")}</div>
         </div>
       </div>
       {groups.map((g, gi) => (
         <ul key={gi} className="mb-3 flex flex-col gap-0.5 px-3">
-          {g.title && <li className="label-caps px-3 pb-1 pt-1 text-xs text-dim">{g.title}</li>}
+          {g.title && <li className="px-3 pb-1 pt-1 type-ui-caption text-text-tertiary">{g.title}</li>}
           {g.items.map((it) => {
             const active = page === it.id;
             const Icon = it.icon;
@@ -107,7 +107,7 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
                   icon={<Icon size={17} />}
                   trailing={
                     it.count !== undefined ? (
-                      <span className={`font-mono text-xs ${it.tone ?? "text-dim"}`}>{it.count}</span>
+                      <span className={`type-mono-keycap-metadata ${it.tone ?? "text-text-secondary"}`}>{it.count}</span>
                     ) : undefined
                   }
                 >
@@ -118,11 +118,11 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
           })}
         </ul>
       ))}
-      <div className="mt-auto border-t border-line px-5 py-4 text-xs text-dim">
+      <div className="mt-auto border-t border-border-subtle px-5 py-4 type-ui-caption text-text-tertiary">
         {!state?.nexusEnabled ? null : state?.nexusUser ? (
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-ok" />
-            <span className="truncate text-muted">
+            <span className="truncate text-text-secondary">
               Nexus: {state.nexusUser.name}
               {state.nexusUser.isPremium && <span className="ml-1 text-accent">Premium</span>}
             </span>
@@ -135,11 +135,11 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
             className="flex items-center gap-2"
             onClick={() => setPage("settings")}
           >
-            <span className="h-2 w-2 rounded-full bg-dim" />
+            <span className="h-2 w-2 rounded-full bg-text-tertiary" />
             {t("shell.nexus.notConnected")}
           </TextButton>
         )}
-        <div className="mt-2 font-mono text-xs">v{state?.appVersion}</div>
+        <div className="mt-2 type-mono-keycap-metadata">v{state?.appVersion}</div>
       </div>
     </nav>
   );
@@ -219,9 +219,9 @@ function ProfileMenu() {
         items={items}
         trigger={(triggerProps) => (
           <Button variant="secondary" {...triggerProps} data-shell-menu="profile">
-            <span className="label-caps text-xs text-dim">{t("shell.profile.title")}</span>
+            <span className="type-ui-caption text-text-secondary">{t("shell.profile.title")}</span>
             <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
-            <ChevronDown size={15} className="text-dim" />
+            <ChevronDown size={15} className="text-text-tertiary" />
           </Button>
         )}
       />
@@ -250,7 +250,7 @@ function ProfileMenu() {
           />
           {dialog === "new" && (
             <span
-              className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-muted"
+              className="mt-3 flex cursor-pointer items-center gap-2 type-ui-body text-text-secondary"
               onClick={() => setCopy((value) => !value)}
             >
               <Checkbox checked={copy} onChange={setCopy} label={copyModsLabel} />
@@ -320,20 +320,22 @@ export function TopBar() {
   ];
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-panel/60 px-5">
+    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface/60 px-5">
       <ProfileMenu />
       {game && (
         // Game path overrides Button's centered, shrink-0 and sm gap defaults explicitly.
         <Button
           variant="ghost"
           size="sm"
-          icon={<FolderOpen size={15} className="shrink-0 text-dim" />}
+          icon={<FolderOpen size={15} className="shrink-0 text-text-tertiary" />}
           onClick={() => run(() => api.openLocation("game"))}
           className="min-w-0 shrink! justify-start! gap-2!"
           title={t("shell.topbar.openGameFolder")}
         >
-          <span className="min-w-0 truncate font-mono">{game.path}</span>
-          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-xs text-dim">{t(platformLabel[game.platform])}</span>
+          <span className="min-w-0 truncate type-mono-code-path">{game.path}</span>
+          <span className="shrink-0 rounded-sm bg-elevated px-1.5 py-0.5 type-mono-keycap-metadata text-text-secondary">
+            {t(platformLabel[game.platform])}
+          </span>
         </Button>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -387,12 +389,12 @@ export function TopBar() {
               requestAnimationFrame(() => document.getElementById("launch-settings")?.scrollIntoView());
             }}
           >
-            <span className="block truncate text-muted">{launchIssue}</span>
+            <span className="block truncate text-text-secondary">{launchIssue}</span>
             <span>{t("settings.section.launch")}</span>
           </TextButton>
         )}
         {external && (
-          <span className="max-w-56 text-right text-xs leading-tight text-dim" title={t("shell.topbar.externalGame")}>
+          <span className="max-w-56 text-right type-ui-caption text-text-tertiary" title={t("shell.topbar.externalGame")}>
             {t("shell.topbar.externalShort")}
           </span>
         )}
@@ -413,10 +415,10 @@ export function Toasts() {
       {toasts.map((item) => (
         <div
           key={item.id}
-          className="toast-in pointer-events-auto flex items-start gap-3 rounded-lg border border-line-strong bg-raised px-4 py-3 shadow-xl"
+          className="toast-in pointer-events-auto flex items-start gap-3 rounded-lg border border-border-overlay bg-overlay px-4 py-3 text-text-primary shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)]"
         >
           <span className="mt-0.5">{icon[item.kind]}</span>
-          <p className="flex-1 whitespace-pre-line text-sm leading-snug">{item.message}</p>
+          <p className="flex-1 whitespace-pre-line type-ui-body">{item.message}</p>
           <IconButton label={t("common.action.close")} className="-mt-1" onClick={() => dismissToast(item.id)}>
             <X size={15} />
           </IconButton>
@@ -437,9 +439,9 @@ export function BusyOverlay() {
   if (!busy || !show) return null;
   return (
     <Overlay z={50}>
-      <div className="flex items-center gap-3 rounded-lg border border-line-strong bg-raised px-5 py-4 shadow-2xl">
+      <div className="flex items-center gap-3 rounded-xl border border-border-overlay bg-overlay px-5 py-4 text-text-primary shadow-[0_var(--space-16)_var(--space-40)_var(--color-shadow),0_var(--space-2)_var(--space-8)_var(--color-shadow-soft)]">
         <Loader2 size={20} className="animate-spin text-accent" />
-        <span className="text-sm">{busy}</span>
+        <span className="type-ui-body">{busy}</span>
       </div>
     </Overlay>
   );
@@ -449,10 +451,10 @@ export function DropOverlay({ active }: { active: boolean }) {
   if (!active) return null;
   return (
     <Overlay z={50} className="pointer-events-none p-10">
-      <div className="flex h-full w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent-soft">
+      <div className="flex h-full w-full flex-col items-center justify-center rounded-xl border-[length:var(--space-2)] border-dashed border-border-accent/70 bg-accent-soft">
         <Upload size={44} className="text-accent" />
-        <p className="mt-4 font-display text-xl font-semibold tracking-wide">{t("shell.drop.title")}</p>
-        <p className="mt-2 text-sm text-muted">{t("shell.drop.formats")}</p>
+        <p className="mt-4 type-ui-modal-title text-text-primary">{t("shell.drop.title")}</p>
+        <p className="mt-2 type-ui-body text-text-secondary">{t("shell.drop.formats")}</p>
       </div>
     </Overlay>
   );

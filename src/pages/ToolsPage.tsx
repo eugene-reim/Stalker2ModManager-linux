@@ -79,8 +79,8 @@ export function ToolsPage() {
         />
 
         <Panel className="-mt-1 flex items-start gap-2 px-4! py-3!">
-          <Info size={15} className="mt-0.5 shrink-0 text-dim" />
-          <span className="text-xs leading-relaxed text-muted">{t("tools.supportHint")}</span>
+          <Info size={15} className="mt-0.5 shrink-0 text-text-tertiary" />
+          <span className="type-ui-caption text-text-secondary">{t("tools.supportHint")}</span>
         </Panel>
 
         {tools.length === 0 ? (
@@ -88,16 +88,16 @@ export function ToolsPage() {
             {t("tools.empty.body")}
           </Empty>
         ) : (
-          <Panel className="mt-6 divide-y divide-line p-0!">
+          <Panel className="mt-6 divide-y divide-border-subtle p-0!">
             {tools.map((tool) => (
               <div key={tool.id} className="flex items-center gap-3 px-4 py-3">
-                <Wrench size={18} className="shrink-0 text-dim" />
+                <Wrench size={18} className="shrink-0 text-text-tertiary" />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{tool.name}</div>
-                  <div className="truncate font-mono text-xs text-dim" title={tool.path}>
+                  <div className="truncate type-ui-label-strong">{tool.name}</div>
+                  <div className="truncate type-mono-code-path text-text-tertiary" title={tool.path}>
                     {tool.path}
                   </div>
-                  {tool.args && <div className="mt-0.5 truncate font-mono text-xs text-muted">{tool.args}</div>}
+                  {tool.args && <div className="mt-0.5 truncate type-mono-code-path text-text-secondary">{tool.args}</div>}
                 </div>
                 <Button
                   size="sm"

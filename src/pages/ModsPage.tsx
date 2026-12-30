@@ -180,7 +180,7 @@ function PriorityDialog({
         </>
       }
     >
-      <p className="mb-3 text-sm text-muted">{t("mods.separator.priorityHint", { name: separator.name })}</p>
+      <p className="mb-3 type-ui-body text-text-secondary">{t("mods.separator.priorityHint", { name: separator.name })}</p>
       <Field label={t("mods.separator.priorityLabel")} hint={t("mods.separator.priorityRange", { max })}>
         <Input
           autoFocus
@@ -219,7 +219,7 @@ function SeparatorInfoDialog({
       value: (
         <>
           <span
-            className="inline-block h-4 w-4 rounded-sm border border-line-strong"
+            className="inline-block h-4 w-4 rounded-sm border border-border-control"
             style={{ backgroundColor: separator.color ?? "transparent" }}
           />
           {separator.color ?? t("mods.separator.infoNoColor")}
@@ -246,10 +246,12 @@ function SeparatorInfoDialog({
         {rows.map((row) => (
           <div
             key={row.label}
-            className="flex items-center justify-between gap-4 border-b border-line py-2 text-sm last:border-b-0"
+            className="flex items-center justify-between gap-4 border-b border-border-subtle py-2 type-ui-body last:border-b-0"
           >
-            <span className="text-muted">{row.label}</span>
-            <span className={`inline-flex items-center gap-2 font-medium text-text ${row.mono ? "font-mono text-xs" : ""}`}>
+            <span className="text-text-secondary">{row.label}</span>
+            <span
+              className={`inline-flex items-center gap-2 text-text-primary ${row.mono ? "type-mono-code-path" : "type-ui-label-strong"}`}
+            >
               {row.value}
             </span>
           </div>
@@ -401,10 +403,10 @@ function ModListScrollbar({
   if (!overlay.visible) return null;
   return (
     <div className="mod-list-scrollbar pointer-events-none absolute inset-y-0 right-2 z-[5] w-3">
-      <div className="absolute inset-x-0 bottom-2 top-2 rounded-lg bg-bg/45">
+      <div className="absolute inset-x-0 bottom-2 top-2 rounded-lg bg-canvas/45">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-0 w-full rounded-lg bg-line-strong"
+          className="pointer-events-none absolute left-0 w-full rounded-lg bg-border-subtle"
           style={{ top: overlay.thumbTop, height: overlay.thumbHeight }}
         />
         {overlay.markers.map((mark) => (
@@ -412,7 +414,7 @@ function ModListScrollbar({
             key={mark.id}
             label={mark.label}
             onClick={() => scrollToRow(mark.id)}
-            className="pointer-events-auto absolute! left-[2px]! h-1! w-[calc(100%-4px)]! rounded-sm! p-0! transition-[filter] hover:brightness-125"
+            className="pointer-events-auto absolute! left-[var(--space-2)]! h-1! w-[calc(100%-var(--space-4))]! rounded-sm! p-0! transition-[filter] hover:brightness-125"
             style={{
               top: mark.top,
               transform: "translateY(-50%)",
@@ -1379,12 +1381,12 @@ export function ModsPage() {
             .map((f) => (
               <PillFilter key={f.id} active={filter === f.id} onClick={() => setFilter(f.id)}>
                 {t(f.label)}
-                {f.id === "updates" && updates > 0 && <span className="ml-1 font-mono">{updates}</span>}
+                {f.id === "updates" && updates > 0 && <span className="ml-1 type-mono-keycap-metadata">{updates}</span>}
               </PillFilter>
             ))}
           {filtering && (
             <>
-              <span className="ml-3 text-xs text-dim">{t("mods.separator.modeLabel")}</span>
+              <span className="ml-3 type-ui-caption text-text-tertiary">{t("mods.separator.modeLabel")}</span>
               {separatorModes.map((mode) => (
                 <PillFilter key={mode.id} active={sepMode === mode.id} onClick={() => setSepMode(mode.id)}>
                   {t(mode.label)}
@@ -1392,7 +1394,7 @@ export function ModsPage() {
               ))}
             </>
           )}
-          <span className="ml-auto text-xs text-dim">
+          <span className="ml-auto type-ui-caption text-text-tertiary">
             {t("mods.summary.active", { n: active, total: mods.length })}
             {!draggable && mods.length > 0 && !selecting && " · " + t("mods.sort.filterHint")}
           </span>
@@ -1400,7 +1402,7 @@ export function ModsPage() {
 
         {selecting && (
           <Panel className="mx-5 mb-3 flex flex-wrap items-center gap-2 px-3! py-2!">
-            <span className="text-xs font-medium">{t("mods.selection.count", { n: checked.size })}</span>
+            <span className="type-ui-control-sm">{t("mods.selection.count", { n: checked.size })}</span>
             <Button size="sm" variant="ghost" onClick={selectAllVisible}>
               {t("mods.selection.selectAll")}
             </Button>
@@ -1522,7 +1524,7 @@ export function ModsPage() {
           <Banner
             tone="danger"
             action={
-              <Button size="sm" variant="danger" onClick={() => setPage("conflicts")}>
+              <Button size="sm" onClick={() => setPage("conflicts")}>
                 {t("mods.action.checkConflicts")}
               </Button>
             }
@@ -1542,7 +1544,7 @@ export function ModsPage() {
               e.preventDefault();
               openBackgroundMenu(e.clientX, e.clientY, e.currentTarget, null);
             }}
-            className="mod-list-scroll h-full overflow-y-auto border-t border-line"
+            className="mod-list-scroll h-full overflow-y-auto border-t border-border-subtle"
           >
             {entries.length === 0 ? (
               <Empty icon={<Package size={44} />} title={t("mods.empty.title")}>
@@ -1606,7 +1608,7 @@ export function ModsPage() {
                 </SortableContext>
               </DndContext>
             )}
-            {entries.length > 1 && <p className="px-5 py-4 text-xs leading-relaxed text-dim">{t("mods.sort.hint")}</p>}
+            {entries.length > 1 && <p className="px-5 py-4 type-ui-caption text-text-tertiary">{t("mods.sort.hint")}</p>}
           </div>
           <ModListScrollbar containerRef={scrollRef} rows={rows} marks={markDescriptors} />
         </div>
@@ -1673,7 +1675,7 @@ export function ModsPage() {
             </Button>
           }
         >
-          <p className="mb-3 text-sm text-muted">
+          <p className="mb-3 type-ui-body text-text-secondary">
             {sendDialog.excludeSeparatorId
               ? t("mods.separator.sendSeparatorHint", { name: sendDialog.separatorName ?? "" })
               : t("mods.separator.sendHint")}
@@ -1689,11 +1691,11 @@ export function ModsPage() {
                   onClick={() => void sendToSeparator(separator.id)}
                 >
                   <span
-                    className="h-3 w-3 shrink-0 rounded-sm border border-line-strong"
+                    className="h-3 w-3 shrink-0 rounded-sm border border-border-control"
                     style={{ backgroundColor: separator.color ?? "transparent" }}
                   />
                   <span className="truncate">{separator.name}</span>
-                  <span className="ml-auto shrink-0 font-mono text-xs text-dim">
+                  <span className="ml-auto shrink-0 type-mono-keycap-metadata text-text-secondary">
                     {childrenBySeparator.get(separator.id)?.length ?? 0}
                   </span>
                 </Button>
@@ -1740,7 +1742,7 @@ export function Banner({
     danger: "border-danger/30 bg-danger-soft",
   }[tone];
   return (
-    <div className={`mx-5 mb-3 flex items-center gap-3 rounded-md border px-3.5 py-2.5 text-sm leading-snug ${cls}`}>
+    <div className={`mx-5 mb-3 flex items-center gap-3 rounded-md border px-3.5 py-2.5 type-ui-body text-text-primary ${cls}`}>
       <AlertTriangle size={16} className={tone === "info" ? "text-info" : tone === "danger" ? "text-danger" : "text-accent"} />
       <p className="flex-1">{children}</p>
       {action}
