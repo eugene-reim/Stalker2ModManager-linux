@@ -842,17 +842,16 @@ fn save_launch_profile_impl(
     runner: String,
 ) -> Result<()> {
     let game = c.require_game()?;
-    let mut profile = c
-        .db
-        .settings
-        .game_profile
+    let existing = c.db.settings.game_profile.clone();
+    let mut profile = existing
         .clone()
-        .filter(|profile| profile.root == game.path)
+        .filter(|profile| profile.root == game.path && profile.prefix == prefix)
         .unwrap_or_default();
     profile.root = game.path.clone();
     profile.exe = exe;
     profile.prefix = prefix;
     profile.runner = runner;
+    preserve_launch_target_fields(&mut profile, existing.as_ref());
     launcher::validate_profile(&profile, &game)?;
     if !Path::new(&profile.runner).is_absolute()
         || !lutris::proton_script_ready(Path::new(&profile.runner))
@@ -6866,6 +6865,11 @@ exit 0
         profile.title = Some("Custom game".into());
         profile.work_dir = Some(f.work_dir.to_string_lossy().into_owned());
         profile.hidden = true;
+        profile.wine = "/old/runner/wine".into();
+        profile.env = BTreeMap::from([("OLD".into(), "1".into())]);
+        profile.overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
+        profile.lutris_id = Some(42);
+        profile.imported_at = 123;
         f.core.db.settings.game_profile = Some(profile);
         let new_prefix = f.root.join("second-prefix");
         std::fs::create_dir_all(new_prefix.join("drive_c")).unwrap();
@@ -6894,6 +6898,14 @@ exit 0
             Some(f.work_dir.to_string_lossy().as_ref())
         );
         assert!(saved.hidden);
+        assert_eq!(saved.wine, "", "prefix change must reset prefix-specific wine");
+        assert!(saved.env.is_empty(), "prefix change must reset prefix-specific env");
+        assert!(
+            saved.overrides.is_empty(),
+            "prefix change must reset prefix-specific overrides"
+        );
+        assert_eq!(saved.lutris_id, None, "prefix change must reset Lutris metadata");
+        assert_eq!(saved.imported_at, 0, "prefix change must reset importedAt");
 
         let mut imported = GameProfile {
             root: f.game_root.to_string_lossy().into_owned(),
@@ -6920,6 +6932,48 @@ exit 0
         assert_eq!(other_root.title, None);
         assert_eq!(other_root.work_dir, None);
         assert!(!other_root.hidden);
+        std::fs::remove_dir_all(&f.root).unwrap();
+    }
+
+
+    #[test]
+    fn save_launch_profile_keeps_prefix_profile_fields_when_prefix_unchanged() {
+        let mut f = launch_target_fixture("keep-save");
+        let mut profile = f.core.db.settings.game_profile.clone().unwrap();
+        profile.title = Some("Custom game".into());
+        profile.work_dir = Some(f.work_dir.to_string_lossy().into_owned());
+        profile.hidden = true;
+        profile.wine = "/old/runner/wine".into();
+        profile.env = BTreeMap::from([("KEEP".into(), "1".into())]);
+        profile.overrides = BTreeMap::from([("dwmapi".into(), "n,b".into())]);
+        profile.lutris_id = Some(9);
+        profile.imported_at = 77;
+        f.core.db.settings.game_profile = Some(profile);
+
+        save_launch_profile_impl(
+            &mut f.core,
+            f.alt_exe.to_string_lossy().into_owned(),
+            f.prefix.to_string_lossy().into_owned(),
+            f.runner.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+
+        let saved = f.core.db.settings.game_profile.clone().unwrap();
+        assert_eq!(saved.exe, f.alt_exe.to_string_lossy());
+        assert_eq!(saved.wine, "/old/runner/wine");
+        assert_eq!(saved.env, BTreeMap::from([("KEEP".into(), "1".into())]));
+        assert_eq!(
+            saved.overrides,
+            BTreeMap::from([("dwmapi".into(), "n,b".into())])
+        );
+        assert_eq!(saved.lutris_id, Some(9));
+        assert_eq!(saved.imported_at, 77);
+        assert_eq!(saved.title.as_deref(), Some("Custom game"));
+        assert_eq!(
+            saved.work_dir.as_deref(),
+            Some(f.work_dir.to_string_lossy().as_ref())
+        );
+        assert!(saved.hidden);
         std::fs::remove_dir_all(&f.root).unwrap();
     }
 
