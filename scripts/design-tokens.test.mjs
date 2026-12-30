@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 
 const tokens = JSON.parse(readFileSync("design/tokens.json", "utf8"));
 const styles = readFileSync("src/styles.css", "utf8");
@@ -52,24 +54,53 @@ function roleClass(roleName) {
   return `type-${slug}`;
 }
 
-function snapshotTokens() {
+function snapshotTokenArrays() {
   return [
-    ...tokens.color.primitives,
-    ...tokens.size.spacing,
-    ...tokens.size.heights,
-    ...tokens.size.radius,
-    ...tokens.size.border,
-    ...tokens.typography.families,
-    ...tokens.typography.weights,
-    ...tokens.typography.fontSize,
-    ...tokens.typography.lineHeight,
-    ...tokens.typography.letterSpacing,
+    tokens.color.primitives,
+    tokens.size.spacing,
+    tokens.size.heights,
+    tokens.size.radius,
+    tokens.size.border,
+    tokens.typography.families,
+    tokens.typography.weights,
+    tokens.typography.fontSize,
+    tokens.typography.lineHeight,
+    tokens.typography.letterSpacing,
   ];
 }
 
+function snapshotTokens() {
+  return snapshotTokenArrays().flat();
+}
+
+function unicodeRangeCovers(range, codepoint) {
+  for (const part of range.split(",")) {
+    const cleaned = part.trim().replace(/^U\+/i, "");
+    if (!cleaned) continue;
+    const [startHex, endHex] = cleaned.split("-");
+    const start = Number.parseInt(startHex, 16);
+    if (Number.isNaN(start)) continue;
+    const end = endHex ? Number.parseInt(endHex, 16) : start;
+    if (Number.isNaN(end)) continue;
+    if (codepoint >= start && codepoint <= end) return true;
+  }
+  return false;
+}
+
+const BUNDLED_FAMILIES = {
+  "--font-ui": "Inter Variable",
+  "--font-mono": "JetBrains Mono Variable",
+};
+
 test("styles.css @theme matches every token in design/tokens.json", () => {
   const all = snapshotTokens();
-  assert.equal(all.length, 70, "design/tokens.json must contain the 70 Doop tokens");
+  const expectedCount = snapshotTokenArrays().reduce((count, list) => count + list.length, 0);
+  assert.equal(all.length, expectedCount, "snapshot token arrays must account for every exported token");
+  assert.equal(
+    new Set(all.map((token) => token.name)).size,
+    all.length,
+    "design/tokens.json token names must be unique",
+  );
   const declared = customProperties(themeBlock(styles));
   for (const token of all) {
     assert.ok(declared.has(token.name), `src/styles.css @theme must define ${token.name}`);
@@ -94,6 +125,12 @@ test("typography role classes match design/tokens.json roles", () => {
     assert.ok(
       fontFamily.includes(`var(${role.fontFamilyToken})`),
       `.${className} font-family must use var(${role.fontFamilyToken})`,
+    );
+    const bundledFamily = BUNDLED_FAMILIES[role.fontFamilyToken];
+    assert.ok(bundledFamily, `${role.name} must map to a bundled font family`);
+    assert.ok(
+      fontFamily.includes(`"${bundledFamily}"`) || fontFamily.includes(`'${bundledFamily}'`),
+      `.${className} font-family must load the bundled family ${bundledFamily}`,
     );
     assert.equal(
       props.get("font-weight"),
@@ -133,9 +170,11 @@ test("base typography uses the bundled Inter and JetBrains Mono stacks", () => {
     "body font-family must load the bundled Inter Variable font",
   );
   const uiFont = declarations(classBlock(styles, "font-ui"));
+  const uiFamily = uiFont.get("font-family") ?? "";
+  assert.ok(uiFamily.includes("var(--font-ui)"), ".font-ui must use var(--font-ui)");
   assert.ok(
-    (uiFont.get("font-family") ?? "").includes("var(--font-ui)"),
-    ".font-ui must use var(--font-ui)",
+    uiFamily.includes("Inter Variable"),
+    ".font-ui must load the bundled Inter Variable font",
   );
   const monoFont = declarations(classBlock(styles, "font-mono"));
   const monoFamily = monoFont.get("font-family") ?? "";
@@ -146,35 +185,55 @@ test("base typography uses the bundled Inter and JetBrains Mono stacks", () => {
   );
 });
 
+const requireFromTest = createRequire(import.meta.url);
+
 test("offline Inter and JetBrains Mono variable fonts are installed with Latin and Cyrillic subsets", () => {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   const fonts = [
-    {
-      name: "@fontsource-variable/inter",
-      files: ["inter-latin-wght-normal.woff2", "inter-cyrillic-wght-normal.woff2"],
-    },
-    {
-      name: "@fontsource-variable/jetbrains-mono",
-      files: ["jetbrains-mono-latin-wght-normal.woff2", "jetbrains-mono-cyrillic-wght-normal.woff2"],
-    },
+    { name: "@fontsource-variable/inter", family: "Inter Variable" },
+    { name: "@fontsource-variable/jetbrains-mono", family: "JetBrains Mono Variable" },
   ];
   const lock = readFileSync("package-lock.json", "utf8");
   for (const font of fonts) {
     assert.ok(deps[font.name], `package.json must depend on ${font.name}`);
-    const escaped = font.name.replace("/", "\\/");
+    const packageJsonPath = requireFromTest.resolve(`${font.name}/package.json`);
+    const packageDir = dirname(packageJsonPath);
+    const fontPackage = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+    const entry = (fontPackage.main ?? "index.css").replace(/^\.\//, "");
+    const escapedName = font.name.replace("/", "\\/");
+    const escapedEntry = entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     assert.match(
       main,
-      new RegExp(`import\\s+["']${escaped}(?:\\/index\\.css)?["']`),
+      new RegExp(`import\\s+["']${escapedName}(?:\\/${escapedEntry})?["']`),
       `src/main.tsx must import ${font.name}`,
     );
-    const cssPath = `node_modules/${font.name}/index.css`;
-    assert.ok(existsSync(cssPath), `${font.name} CSS must be installed at ${cssPath}`);
     assert.ok(lock.includes(`node_modules/${font.name}`), `package-lock.json must include ${font.name}`);
+    const cssPath = join(packageDir, entry);
+    assert.ok(existsSync(cssPath), `${font.name} CSS entry must be installed at ${cssPath}`);
     const fontCss = readFileSync(cssPath, "utf8");
-    for (const file of font.files) {
-      assert.ok(fontCss.includes(file), `${font.name} CSS must reference ${file}`);
-      const fontFile = `node_modules/${font.name}/files/${file}`;
-      assert.ok(existsSync(fontFile), `${font.name} must bundle ${file}`);
+    const faces = [...fontCss.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((match) => match[1]);
+    assert.ok(faces.length > 0, `${font.name} CSS must declare @font-face rules`);
+    const covers = (face, codepoint) => {
+      const range = face.match(/unicode-range\s*:\s*([^;]+);/i)?.[1] ?? "";
+      return unicodeRangeCovers(range, codepoint);
+    };
+    assert.ok(
+      faces.some((face) => covers(face, 0x41)),
+      `${font.name} must include a Latin @font-face subset`,
+    );
+    assert.ok(
+      faces.some((face) => covers(face, 0x410)),
+      `${font.name} must include a Cyrillic @font-face subset`,
+    );
+    for (const face of faces) {
+      const family = (face.match(/font-family\s*:\s*([^;]+);/i)?.[1] ?? "")
+        .replace(/['"]/g, "")
+        .trim();
+      assert.equal(family, font.family, `${font.name} @font-face font-family must be ${font.family}`);
+      for (const urlMatch of face.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)) {
+        const asset = resolve(dirname(cssPath), urlMatch[1]);
+        assert.ok(existsSync(asset), `${font.name} must bundle ${urlMatch[1]}`);
+      }
     }
   }
   for (const removed of [

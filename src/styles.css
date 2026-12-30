@@ -155,93 +155,97 @@ textarea {
 }
 
 /* Bundled variable fonts take precedence over the canonical token stacks. */
-.font-ui {
-  font-family: "Inter Variable", var(--font-ui);
-}
+@layer utilities {
+  .font-ui {
+    font-family: "Inter Variable", var(--font-ui);
+  }
 
-.font-mono {
-  font-family: "JetBrains Mono Variable", var(--font-mono);
+  .font-mono {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+  }
 }
 
 /* Typography roles from design/tokens.json (typography.roles). */
-.type-ui-caption {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-regular);
-  font-size: var(--text-caption-size);
-  line-height: var(--text-caption-line);
-  letter-spacing: 0;
-}
+@layer components {
+  .type-ui-caption {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-caption-size);
+    line-height: var(--text-caption-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-body {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-regular);
-  font-size: var(--text-body-size);
-  line-height: var(--text-body-line);
-  letter-spacing: 0;
-}
+  .type-ui-body {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-label-strong {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--text-body-size);
-  line-height: var(--text-body-line);
-  letter-spacing: 0;
-}
+  .type-ui-label-strong {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-control-sm {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--text-caption-size);
-  line-height: var(--text-caption-line);
-  letter-spacing: 0;
-}
+  .type-ui-control-sm {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-caption-size);
+    line-height: var(--text-caption-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-control-md {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--text-body-size);
-  line-height: var(--text-body-line);
-  letter-spacing: 0;
-}
+  .type-ui-control-md {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-section-title {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-semibold);
-  font-size: var(--text-section-title-size);
-  line-height: var(--text-section-title-line);
-  letter-spacing: 0;
-}
+  .type-ui-section-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-section-title-size);
+    line-height: var(--text-section-title-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-modal-title {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-semibold);
-  font-size: var(--text-modal-title-size);
-  line-height: var(--text-modal-title-line);
-  letter-spacing: 0;
-}
+  .type-ui-modal-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-modal-title-size);
+    line-height: var(--text-modal-title-line);
+    letter-spacing: 0;
+  }
 
-.type-ui-page-title {
-  font-family: "Inter Variable", var(--font-ui);
-  font-weight: var(--font-weight-semibold);
-  font-size: var(--text-page-title-size);
-  line-height: var(--text-page-title-line);
-  letter-spacing: var(--text-page-title-tracking);
-}
+  .type-ui-page-title {
+    font-family: "Inter Variable", var(--font-ui);
+    font-weight: var(--font-weight-semibold);
+    font-size: var(--text-page-title-size);
+    line-height: var(--text-page-title-line);
+    letter-spacing: var(--text-page-title-tracking);
+  }
 
-.type-mono-code-path {
-  font-family: "JetBrains Mono Variable", var(--font-mono);
-  font-weight: var(--font-weight-regular);
-  font-size: var(--text-mono-code-size);
-  line-height: var(--text-mono-code-line);
-  letter-spacing: 0;
-}
+  .type-mono-code-path {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+    font-weight: var(--font-weight-regular);
+    font-size: var(--text-mono-code-size);
+    line-height: var(--text-mono-code-line);
+    letter-spacing: 0;
+  }
 
-.type-mono-keycap-metadata {
-  font-family: "JetBrains Mono Variable", var(--font-mono);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--text-mono-keycap-size);
-  line-height: var(--text-mono-keycap-line);
-  letter-spacing: var(--text-mono-keycap-tracking);
+  .type-mono-keycap-metadata {
+    font-family: "JetBrains Mono Variable", var(--font-mono);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--text-mono-keycap-size);
+    line-height: var(--text-mono-keycap-line);
+    letter-spacing: var(--text-mono-keycap-tracking);
+  }
 }
 
 /* Faint scanline texture for the sidebar, a nod to the PDA. */
