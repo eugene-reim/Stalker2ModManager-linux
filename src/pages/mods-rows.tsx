@@ -123,7 +123,7 @@ export function ModRow({
         contextReturnFocus.current = null;
         onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
-      className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-border-subtle px-3 text-text-primary transition-colors ${
+      className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-border-subtle px-3 transition-colors ${
         selected ? "border-l-accent" : "border-l-transparent"
       } ${
         checked && selecting ? "bg-accent-soft" : selected ? "bg-elevated" : "hover:bg-control"
@@ -131,7 +131,7 @@ export function ModRow({
         isDragging
           ? "relative z-10 bg-elevated shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)] ring-1 ring-accent/50"
           : ""
-      } ${mod.enabled ? "" : "text-text-secondary"}`}
+      } ${mod.enabled ? "text-text-primary" : "text-text-secondary"}`}
     >
       {selecting ? (
         // Checkbox stops propagation and its onChange does not expose the event;
@@ -167,7 +167,7 @@ export function ModRow({
       <ModThumb mod={mod} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className={`truncate type-ui-label-strong ${mod.enabled ? "text-text-primary" : ""}`}>{mod.name}</span>
+          <span className="truncate type-ui-label-strong">{mod.name}</span>
           {mod.version && (
             <span className="shrink-0 type-mono-code-path text-text-secondary">v{mod.version.replace(/^v/i, "")}</span>
           )}
