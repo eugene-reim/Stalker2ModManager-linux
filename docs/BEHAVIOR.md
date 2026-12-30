@@ -234,8 +234,10 @@ library, profile and separator layout is recorded in `decision-23`.
   the next start retries; if that rollback fails, it reports a distinct
   rollback-failure message and leaves the v1 data and journal in place for
   review. A crash after commit finishes cleanup, and cleanup keeps the journal
-  when removing a folder fails so the next start retries. Migration moves
-  each `mods/<id>/files` content into a sanitized unique `mods/<Name>` folder,
+  when removing a skipped v1 container folder fails so the next start retries.
+  A failure to remove a migrated v1 old folder is only reported as a warning
+  and the journal is still removed. Migration moves each `mods/<id>/files`
+  content into a sanitized unique `mods/<Name>` folder,
   writes `meta.ini` (backing up an invalid root `meta.ini`), ignores legacy mod
   ids that are not safe direct library folder names, skips state mods without a
   files folder with a warning and removes their existing v1 container folders

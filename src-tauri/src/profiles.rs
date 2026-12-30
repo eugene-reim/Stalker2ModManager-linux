@@ -305,10 +305,9 @@ fn load_profile_impl(
         write_modlist_file(&dir, &entries)?;
     }
     let settings = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
-    let collapsed =
-        storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
-            .into_iter()
-            .collect();
+    let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators")
+        .into_iter()
+        .collect();
     Ok(ProfileData { entries, collapsed })
 }
 pub fn load_profile(root: &Path, name: &str, known: &BTreeSet<String>) -> Result<ProfileData> {
@@ -326,8 +325,7 @@ fn write_collapsed_settings(dir: &Path, collapsed: &BTreeSet<String>) -> Result<
     let path = dir.join("settings.ini");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let items: Vec<String> = collapsed.iter().cloned().collect();
-    let updated =
-        storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
+    let updated = storage_format::ini_set_list(&existing, "UserInterface", "collapsed_separators", &items);
     if updated != existing || !path.exists() {
         util::write_bytes(&path, updated.as_bytes())?;
     }
@@ -653,11 +651,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(name)).unwrap();
             if modlist {
-                std::fs::write(
-                    root.join(name).join("modlist.txt"),
-                    storage_format::MODLIST_HEADER,
-                )
-                .unwrap();
+                std::fs::write(root.join(name).join("modlist.txt"), storage_format::MODLIST_HEADER).unwrap();
             }
         }
         assert_eq!(
@@ -785,10 +779,7 @@ mod tests {
         let root = temp("stable");
         let dir = root.join("Default");
         std::fs::create_dir_all(&dir).unwrap();
-        let text = format!(
-            "{}\r\n+Second\r\n-First\r\n",
-            storage_format::MODLIST_HEADER
-        );
+        let text = format!("{}\r\n+Second\r\n-First\r\n", storage_format::MODLIST_HEADER);
         std::fs::write(dir.join("modlist.txt"), &text).unwrap();
         let data = load_profile(&root, "Default", &known(&["First", "Second"])).unwrap();
         assert_eq!(
@@ -858,8 +849,7 @@ mod tests {
         assert!(settings.contains("; keep comment\r\n"), "{settings}");
         assert!(settings.contains("[Other]\r\nx=1\r\n"), "{settings}");
         assert!(settings.contains("keep=yes\r\n"), "{settings}");
-        let collapsed =
-            storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+        let collapsed = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
         assert_eq!(collapsed, vec!["A, B".to_string(), "Group".to_string()]);
         // Re-read through the public loader.
         let roundtrip =
@@ -1148,8 +1138,7 @@ mod tests {
         for name in ["A", "B"] {
             let settings = std::fs::read_to_string(root.join(name).join("settings.ini")).unwrap();
             assert!(settings.contains("otherKey=keep"), "{name}: {settings}");
-            let items =
-                storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
+            let items = storage_format::ini_get_list(&settings, "UserInterface", "collapsed_separators");
             assert!(items.contains(&"Renamed".to_string()), "{name}: {items:?}");
             assert!(!items.contains(&"Group".to_string()), "{name}: {items:?}");
         }

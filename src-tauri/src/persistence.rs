@@ -1,9 +1,9 @@
 //! Durable state snapshots, v1 migration and recovery of library entries.
 
 use crate::library;
+use crate::storage_format;
 use crate::model::{Db, ModEntry, Settings, Tool};
 use crate::profiles::{self, ProfileData, ProfileEntry};
-use crate::storage_format;
 use crate::tr;
 use crate::util::{now, write_json};
 use anyhow::{bail, Context, Result};
@@ -806,7 +806,11 @@ fn migration_pending_message() -> String {
     )
 }
 
-fn migrate_v1(data: &Path, legacy: LegacyDb, warnings: &mut Vec<String>) -> Result<Db> {
+fn migrate_v1(
+    data: &Path,
+    legacy: LegacyDb,
+    warnings: &mut Vec<String>,
+) -> Result<Db> {
     let library = library_dir_for_settings(data, &legacy.settings);
     std::fs::create_dir_all(&library)?;
     write_json(&data.join("state.v1.backup.json"), &legacy)?;
@@ -1592,10 +1596,7 @@ mod tests {
         write_v1_fixture(&data, &state, &library);
         std::fs::write(library.join("aaa/files/meta.ini"), b"\0bad").unwrap();
         let (_, warnings) = load(&data, &data.join("mods")).unwrap();
-        assert!(
-            warnings.iter().any(|w| w.contains("meta.ini")),
-            "{warnings:?}"
-        );
+        assert!(warnings.iter().any(|w| w.contains("meta.ini")), "{warnings:?}");
         let backups: Vec<_> = std::fs::read_dir(data.join("meta-ini-backups"))
             .unwrap()
             .flatten()
@@ -1657,10 +1658,7 @@ mod tests {
                 enabled: false
             }]
         );
-        assert_eq!(
-            std::fs::read(data.join("state.json")).unwrap(),
-            state_before
-        );
+        assert_eq!(std::fs::read(data.join("state.json")).unwrap(), state_before);
         assert_eq!(
             std::fs::read(profiles_root.join("Default/modlist.txt")).unwrap(),
             modlist_before
@@ -1951,4 +1949,5 @@ mod tests {
         );
         std::fs::remove_dir_all(data).unwrap();
     }
+
 }
