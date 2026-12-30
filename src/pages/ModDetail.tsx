@@ -770,7 +770,7 @@ function Config({ mod }: { mod: ModView }) {
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}
             aria-label={t("mods.config.fileContent")}
-            className="mt-3 min-h-80 flex-1 resize-none type-mono-code-path"
+            className="mt-3 min-h-80 flex-1 resize-none font-mono"
           />
           <div className="mt-3 flex items-center gap-2">
             <span className="type-ui-caption text-text-tertiary">{dirty ? t("mods.config.unsaved") : t("mods.config.saved")}</span>

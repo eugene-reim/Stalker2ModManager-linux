@@ -37,14 +37,14 @@ export function ModThumb({ mod, size = 36 }: { mod: ModView; size?: number }) {
         src={mod.pictureUrl}
         alt=""
         onError={() => setFailed(true)}
-        className="shrink-0 rounded object-cover"
+        className="shrink-0 rounded-sm object-cover"
         style={{ width: size, height: size }}
       />
     );
   }
   return (
     <div
-      className="flex shrink-0 items-center justify-center rounded bg-raised font-display font-semibold text-dim"
+      className="flex shrink-0 items-center justify-center rounded-sm bg-elevated type-ui-label-strong text-text-secondary"
       style={{ width: size, height: size, fontSize: size * 0.42 }}
     >
       {mod.name.slice(0, 1).toUpperCase()}
@@ -123,11 +123,15 @@ export function ModRow({
         contextReturnFocus.current = null;
         onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
-      className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-line px-3 transition-colors ${
+      className={`group flex h-[54px] cursor-default items-center gap-3 border-b border-l-2 border-border-subtle px-3 text-text-primary transition-colors ${
         selected ? "border-l-accent" : "border-l-transparent"
       } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
-      } ${isDragging ? "relative z-10 bg-raised shadow-2xl ring-1 ring-accent/50" : ""} ${mod.enabled ? "" : "text-muted"}`}
+        checked && selecting ? "bg-accent-soft" : selected ? "bg-elevated" : "hover:bg-control"
+      } ${
+        isDragging
+          ? "relative z-10 bg-elevated shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)] ring-1 ring-accent/50"
+          : ""
+      } ${mod.enabled ? "" : "text-text-secondary"}`}
     >
       {selecting ? (
         // Checkbox stops propagation and its onChange does not expose the event;
@@ -152,7 +156,9 @@ export function ModRow({
           <GripVertical size={16} />
         </IconButton>
       )}
-      <span className="w-7 text-right font-mono text-xs text-dim">{String(mod.priority).padStart(2, "0")}</span>
+      <span className="w-7 text-right type-mono-keycap-metadata text-text-secondary">
+        {String(mod.priority).padStart(2, "0")}
+      </span>
       <Toggle
         checked={mod.enabled}
         label={mod.enabled ? t("common.action.disable") : t("common.action.enable")}
@@ -161,10 +167,12 @@ export function ModRow({
       <ModThumb mod={mod} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className={`truncate font-medium ${mod.enabled ? "text-text" : ""}`}>{mod.name}</span>
-          {mod.version && <span className="shrink-0 font-mono text-xs text-dim">v{mod.version.replace(/^v/i, "")}</span>}
+          <span className={`truncate type-ui-label-strong ${mod.enabled ? "text-text-primary" : ""}`}>{mod.name}</span>
+          {mod.version && (
+            <span className="shrink-0 type-mono-code-path text-text-secondary">v{mod.version.replace(/^v/i, "")}</span>
+          )}
         </div>
-        <div className="truncate text-xs text-dim">
+        <div className="truncate type-ui-caption text-text-secondary">
           {mod.author ? t("mods.row.byAuthor", { author: mod.author }) : (mod.archiveName ?? t("mods.row.manual"))}
           {mod.category && <span> · {mod.category}</span>}
         </div>
@@ -215,13 +223,13 @@ export function ModRow({
           </Badge>
         )}
         {mod.enabled && mod.conflicts.wins > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-xs text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
+          <span className="flex items-center gap-0.5 type-mono-keycap-metadata text-ok" title={tp("mods.row.wins", mod.conflicts.wins)}>
             <ArrowUpCircle size={13} />
             {mod.conflicts.wins}
           </span>
         )}
         {mod.enabled && mod.conflicts.loses > 0 && (
-          <span className="flex items-center gap-0.5 font-mono text-xs text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
+          <span className="flex items-center gap-0.5 type-mono-keycap-metadata text-danger" title={tp("mods.row.loses", mod.conflicts.loses)}>
             <ArrowDownCircle size={13} />
             {mod.conflicts.loses}
           </span>
@@ -333,13 +341,17 @@ export function SeparatorRow({
         contextReturnFocus.current = null;
         onContextMenu(e.clientX, e.clientY, e.currentTarget, returnFocus);
       }}
-      className={`group flex h-10 cursor-default items-center gap-3 border-b border-l-2 border-line px-3 text-sm transition-colors ${
+      className={`group flex h-10 cursor-default items-center gap-3 border-b border-l-2 border-border-subtle px-3 type-ui-body text-text-primary transition-colors ${
         selected
           ? "border-l-accent ring-1 ring-inset ring-accent/60"
           : "border-l-transparent hover:border-l-accent hover:ring-1 hover:ring-inset hover:ring-accent/40"
       } ${
-        checked && selecting ? "bg-accent-soft" : selected ? "bg-raised" : "hover:bg-hover/50"
-      } ${isDragging ? "relative z-10 shadow-2xl ring-1 ring-accent/50" : ""}`}
+        checked && selecting ? "bg-accent-soft" : selected ? "bg-elevated" : "hover:bg-control"
+      } ${
+        isDragging
+          ? "relative z-10 bg-elevated shadow-[0_var(--space-8)_var(--space-24)_var(--color-shadow),0_var(--space-2)_var(--space-4)_var(--color-shadow-soft)] ring-1 ring-accent/50"
+          : ""
+      }`}
     >
       {selecting ? (
         <span
@@ -369,7 +381,7 @@ export function SeparatorRow({
           <GripVertical size={16} />
         </IconButton>
       )}
-      <span className="w-7 text-right font-mono text-xs">{String(separator.priority).padStart(2, "0")}</span>
+      <span className="w-7 text-right type-mono-keycap-metadata">{String(separator.priority).padStart(2, "0")}</span>
       {collapsible && (
         <IconButton
           label={expanded ? t("mods.separator.collapse", { name: separator.name }) : t("mods.separator.expand", { name: separator.name })}
@@ -385,10 +397,10 @@ export function SeparatorRow({
           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </IconButton>
       )}
-      <span className="min-w-0 flex-1 truncate font-semibold" title={separator.name}>
+      <span className="min-w-0 flex-1 truncate type-ui-label-strong" title={separator.name}>
         {separator.name}
       </span>
-      <span className="shrink-0 font-mono text-xs" title={tp("mods.separator.mods", count)}>
+      <span className="shrink-0 type-mono-keycap-metadata" title={tp("mods.separator.mods", count)}>
         {tp("mods.separator.mods", count)}
       </span>
       {summary && (

@@ -107,7 +107,7 @@ export function Sidebar({ conflictCount }: { conflictCount: number }) {
                   icon={<Icon size={17} />}
                   trailing={
                     it.count !== undefined ? (
-                      <span className={`type-mono-keycap-metadata ${it.tone ?? "text-text-tertiary"}`}>{it.count}</span>
+                      <span className={`type-mono-keycap-metadata ${it.tone ?? "text-text-secondary"}`}>{it.count}</span>
                     ) : undefined
                   }
                 >
@@ -219,7 +219,7 @@ function ProfileMenu() {
         items={items}
         trigger={(triggerProps) => (
           <Button variant="secondary" {...triggerProps} data-shell-menu="profile">
-            <span className="type-ui-caption text-text-tertiary">{t("shell.profile.title")}</span>
+            <span className="type-ui-caption text-text-secondary">{t("shell.profile.title")}</span>
             <span className="max-w-40 truncate">{profileName(active?.id, active?.name)}</span>
             <ChevronDown size={15} className="text-text-tertiary" />
           </Button>
