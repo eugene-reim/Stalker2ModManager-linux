@@ -1,5 +1,5 @@
-// Browser-only Dropdown fixtures for cases not reachable through the dev
-// preview data. Loaded dynamically by scripts/ui-regression.mjs.
+// Browser-only Dropdown and MangoHudPanel fixtures for cases not reachable
+// through the dev preview data. Loaded dynamically by scripts/ui-regression.mjs.
 import { useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dropdown, type DropdownItem } from "../src/components/Dropdown";
@@ -182,6 +182,10 @@ export function unmountDropdownFixture(id: string): void {
   document.getElementById(id)?.remove();
 }
 
+// Test-local MangoHud baseline. Values intentionally differ from src/devMock.ts
+// defaults (for example fontSize 10 instead of 24 and backgroundAlpha 0.9
+// instead of 0.5) so tests can assert clear numeric changes without depending on
+// preview-data drift.
 const MANGO_HUD_FIXTURE_SETTINGS: MangoHudSettings = {
   enabled: false,
   fps: true,

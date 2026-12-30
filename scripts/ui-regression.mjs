@@ -2825,6 +2825,22 @@ try {
     );
     assert.ok(found, `MangoHud fixture button not found: ${text}`);
   };
+  const clickMangoHudButton = async (id, text) => {
+    const handle = await page.evaluateHandle(
+      (id, text) => {
+        const host = document.getElementById(id);
+        return [...(host?.querySelectorAll("button") ?? [])].find(
+          (button) => button.textContent?.trim() === text,
+        );
+      },
+      id,
+      text,
+    );
+    const element = handle.asElement();
+    assert.ok(element, `MangoHud fixture button not found: ${text}`);
+    await element.click();
+    await handle.dispose();
+  };
   const mangoHudInput = async (id, label) => {
     const handle = await page.evaluateHandle(
       (id, label) => {
@@ -2937,6 +2953,11 @@ try {
       { fontSize: 26 },
       "blur must commit the draft save before the toggle",
     );
+    // Real pointer input on a preset stays reachable after the blur-saved
+    // draft and immediate toggle are queued behind the pending save.
+    await clickMangoHudButton(fixtureId, "Minimal");
+    snapshot = await mangoHudSnapshot(fixtureId);
+    assert.equal(snapshot.calls.length, 1, "real preset action must queue behind pending saves");
     await resolveMangoHudSave(fixtureId, 0, true);
     await waitForMangoHudSave(fixtureId, 2);
     snapshot = await mangoHudSnapshot(fixtureId);
@@ -2946,20 +2967,39 @@ try {
       "toggle right after a blur-saved draft must keep its own change and not resend the draft",
     );
     await resolveMangoHudSave(fixtureId, 1, true);
+    await waitForMangoHudSave(fixtureId, 3);
+    snapshot = await mangoHudSnapshot(fixtureId);
+    const realPresetPatch = snapshot.calls[2].patch;
+    assert.equal(realPresetPatch.fps, true);
+    assert.equal(realPresetPatch.frameTiming, false);
+    assert.equal(realPresetPatch.gpuStats, false);
+    assert.equal(realPresetPatch.gpuTemp, false);
+    assert.equal(realPresetPatch.cpuStats, false);
+    assert.equal("fontSize" in realPresetPatch, false, "real preset must not resend the saved draft");
+    assert.equal("enabled" in realPresetPatch, false, "real preset must not resend the toggle");
+    await resolveMangoHudSave(fixtureId, 2, true);
     await page.waitForFunction(
       (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
       {},
       enableSelector,
     );
+    await page.waitForFunction(
+      (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "false",
+      {},
+      `#${fixtureId} [role="checkbox"][aria-label="GPU stats"]`,
+    );
     snapshot = await mangoHudSnapshot(fixtureId);
-    assert.equal(snapshot.calls.length, 2);
+    assert.equal(snapshot.calls.length, 3);
     assert.ok(snapshot.calls.every((call) => call.status === "resolved-true"));
     assert.equal(snapshot.maxConcurrent, 1);
     assert.equal(snapshot.settings.fontSize, 26);
     assert.equal(snapshot.settings.enabled, true);
+    assert.equal(snapshot.settings.gpuStats, false);
+    assert.equal(snapshot.settings.fps, true);
+    assert.equal(snapshot.settings.frameTiming, false);
     assert.equal(await mangoHudInputValue(fixtureId, "Font size"), "26");
     await unmountMangoHudFixture(fixtureId);
-    console.log("PASS MangoHud blur-saved draft and immediate toggle both reach onSave in order");
+    console.log("PASS MangoHud blur-saved draft, immediate toggle and real preset reach onSave in order");
   }
 
   await open("lang=en");
