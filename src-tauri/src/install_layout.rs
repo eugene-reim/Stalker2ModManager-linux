@@ -198,9 +198,6 @@ pub fn classify(files: &[String]) -> InstallRoute {
     if paths.iter().any(|path| is_root_binary(path)) {
         return InstallRoute::Rejected(RejectReason::RootBinary);
     }
-    if paths.iter().any(|path| is_scripts_main(path)) {
-        return InstallRoute::Rejected(RejectReason::RootScript);
-    }
     if paths.iter().any(|path| is_structural_top(path)) {
         return InstallRoute::Rejected(RejectReason::MixedRoots);
     }
@@ -358,6 +355,10 @@ mod tests {
 
     #[test]
     fn scripts_wrapper_with_pak_routes_under_mods() {
+        assert_rooted(
+            &["Scripts/a.pak"],
+            vec![("Scripts/a.pak", "~mods/Scripts/a.pak")],
+        );
         assert_rooted(
             &["Scripts/a.pak", "Scripts/a.ucas", "Scripts/readme.txt"],
             vec![

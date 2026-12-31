@@ -43,12 +43,12 @@ pub fn reason(err: &anyhow::Error) -> Option<RejectReason> {
 pub fn reject_message(reason: RejectReason) -> String {
     match reason {
         RejectReason::RootBinary => tr!(
-            "Nothing was installed: the archive has DLL, ASI or config files at its root, so no files were copied into the game folder and the archive was not modified.",
-            "Ничего не установлено: в корне архива есть DLL-, ASI- или конфигурационные файлы, поэтому файлы не скопированы в папку игры, а архив не изменён."
+            "Nothing was installed: the archive has DLL, ASI or config files at its root or in a top-level mod folder, so no files were copied into the game folder and the archive was not modified.",
+            "Ничего не установлено: в корне архива или в папке мода верхнего уровня есть DLL-, ASI- или конфигурационные файлы, поэтому файлы не скопированы в папку игры, а архив не изменён."
         ),
         RejectReason::RootScript => tr!(
-            "Nothing was installed: the archive has Scripts/main.lua at its root, so no files were copied into the game folder and the archive was not modified.",
-            "Ничего не установлено: в корне архива есть Scripts/main.lua, поэтому файлы не скопированы в папку игры, а архив не изменён."
+            "Nothing was installed: the archive has Scripts/main.lua at its root or in a top-level mod folder, so no files were copied into the game folder and the archive was not modified.",
+            "Ничего не установлено: в корне архива или в папке мода верхнего уровня есть Scripts/main.lua, поэтому файлы не скопированы в папку игры, а архив не изменён."
         ),
         RejectReason::Fomod => tr!(
             "Nothing was installed: the archive is a FOMOD installer, so no files were copied into the game folder and the archive was not modified.",
@@ -85,7 +85,12 @@ pub fn parse_nexus_filename(stem: &str) -> Option<(String, u64, Option<String>)>
     Some((name, id, version))
 }
 
-pub(crate) fn ensure_ue4ss_enabled(files: &Path) {
+#[cfg(test)]
+pub(crate) fn ensure_ue4ss_enabled_for_test(files: &Path) {
+    ensure_ue4ss_enabled(files);
+}
+
+fn ensure_ue4ss_enabled(files: &Path) {
     for e in walkdir::WalkDir::new(files).into_iter().flatten() {
         if e.file_type().is_file()
             && e.file_name()

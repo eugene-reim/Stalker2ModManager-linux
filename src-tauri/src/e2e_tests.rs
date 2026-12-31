@@ -78,7 +78,7 @@ fn install_legacy_logical(
     let dir = mods_root.join(id);
     let _ = std::fs::remove_dir_all(&dir);
     crate::archive::unpack(archive, &dir).unwrap();
-    crate::install::ensure_ue4ss_enabled(&dir);
+    crate::install::ensure_ue4ss_enabled_for_test(&dir);
     let analysis = crate::layout::analyze(&dir);
     let needs_setup = !analysis.layout.groups.is_empty();
     let entry = crate::model::ModEntry {
