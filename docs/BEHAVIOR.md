@@ -383,9 +383,13 @@ library, profile and separator layout is recorded in `decision-23`.
   rejected paths in `AddResult.rejected` as `{file, reason}` with a localized
   `tr!` reason instead of `added` or generic `errors`; download install keeps
   the row, sets `state = "failed"` and persists the localized error in
-  `downloads.json`. The UI warning modal for rejected files is planned after
-  Doop approval (locale keys `mods.install.rejectedTitle`,
-  `mods.install.rejectedNote`, `mods.install.rejectedClose`).
+  `downloads.json`. The UI shows a rejection warning modal with locale keys
+  `mods.install.rejectedTitle`, `mods.install.rejectedDescription`,
+  `mods.install.rejectedNote` and `mods.install.rejectedClose`: an `alertdialog`
+  at `max-w-md` that lists each rejected file path with its localized reason,
+  has no close icon, ignores Escape and backdrop clicks and closes only from
+  its footer button. The rejected list is replaced after every completed
+  install so stale warnings do not persist.
 - VFS write routing is MO2/USVFS-compatible: an existing Overwrite file is
   updated in place; an existing active mod-layer file is written in place to the
   winning mod source in the mod library (including mod configs), including

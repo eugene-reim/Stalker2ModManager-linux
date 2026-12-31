@@ -551,6 +551,112 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn loose_dll_is_rejected_without_mod_folder_or_temp() {
+        let root = temp_root("loose-dll");
+        let src = root.join("plugin.dll");
+        std::fs::write(&src, b"dll").unwrap();
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let err = stage_with_report(&mods, &src, InstallMeta::default(), None, None).unwrap_err();
+        let rejected = err
+            .downcast_ref::<ArchiveRejected>()
+            .expect("expected ArchiveRejected");
+        assert_eq!(rejected.reason, RejectReason::RootBinary);
+        assert_eq!(reason(&err), Some(RejectReason::RootBinary));
+        let leftovers: Vec<_> = std::fs::read_dir(&mods)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected leftovers: {leftovers:?}");
+        assert_eq!(std::fs::read(&src).unwrap(), b"dll");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn loose_pak_stages_flat_mod_with_root_layout_and_plan_mapping() {
+        let root = temp_root("loose-pak");
+        let src = root.join("loose.pak");
+        std::fs::write(&src, b"pak-data").unwrap();
+        let mods = root.join("mods");
+        let entry = stage(&mods, &src, InstallMeta::default(), None).unwrap();
+        assert!(entry.root_layout);
+        assert!(!entry.needs_setup);
+        let dir = mods.join(&entry.id);
+        let installed = dir.join("~mods/loose.pak");
+        assert!(installed.is_file(), "{}", installed.display());
+        assert_eq!(std::fs::read(&installed).unwrap(), b"pak-data");
+        assert!(!dir.join("files").exists());
+        assert!(dir.join("meta.ini").is_file());
+        let logical: Vec<String> = crate::plan::resolve_mod_files(&dir, &entry, false)
+            .into_iter()
+            .map(|file| file.logical)
+            .collect();
+        assert!(
+            logical
+                .iter()
+                .any(|item| item == "Stalker2/Content/Paks/~mods/loose.pak"),
+            "{logical:?}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folder_input_stages_wrapper_under_mods() {
+        let root = temp_root("folder-wrapper");
+        let src = root.join("PackFolder");
+        let inner = src.join("Wrapper");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("mod.pak"), b"pak").unwrap();
+        std::fs::write(inner.join("readme.txt"), b"readme").unwrap();
+        let mods = root.join("mods");
+        let entry = stage(&mods, &src, InstallMeta::default(), None).unwrap();
+        assert!(entry.root_layout);
+        assert!(!entry.needs_setup);
+        let dir = mods.join(&entry.id);
+        let pak = dir.join("~mods/PackFolder/Wrapper/mod.pak");
+        assert!(pak.is_file(), "{}", pak.display());
+        assert_eq!(std::fs::read(&pak).unwrap(), b"pak");
+        assert!(dir.join("~mods/PackFolder/Wrapper/readme.txt").is_file());
+        assert!(!dir.join("files").exists());
+        let logical: Vec<String> = crate::plan::resolve_mod_files(&dir, &entry, false)
+            .into_iter()
+            .map(|file| file.logical)
+            .collect();
+        assert!(
+            logical
+                .iter()
+                .any(|item| item == "Stalker2/Content/Paks/~mods/PackFolder/Wrapper/mod.pak"),
+            "{logical:?}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rejected_folder_with_root_dll_leaves_no_mod_or_temp() {
+        let root = temp_root("folder-dll");
+        let src = root.join("BadFolder");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("plugin.dll"), b"dll").unwrap();
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let err = stage_with_report(&mods, &src, InstallMeta::default(), None, None).unwrap_err();
+        let rejected = err
+            .downcast_ref::<ArchiveRejected>()
+            .expect("expected ArchiveRejected");
+        assert_eq!(rejected.reason, RejectReason::RootBinary);
+        assert_eq!(reason(&err), Some(RejectReason::RootBinary));
+        let leftovers: Vec<_> = std::fs::read_dir(&mods)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected leftovers: {leftovers:?}");
+        assert_eq!(std::fs::read(src.join("plugin.dll")).unwrap(), b"dll");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn nexus_names() {
         assert_eq!(
             parse_nexus_filename("Better Weapons-664-1-2-1732400000"),

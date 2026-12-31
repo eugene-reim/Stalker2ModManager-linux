@@ -52,10 +52,12 @@ structure confirmation dialog.
   rejected reinstall leaves the existing mod unchanged. `add_mods` returns
   rejected files in `AddResult.rejected` as `{file, reason}`; download install
   keeps the download row, sets `state = "failed"` and persists the localized
-  error in `downloads.json`. The UI warning modal for rejected files is
-  planned after Doop prototype approval, with locale keys
-  `mods.install.rejectedTitle`, `mods.install.rejectedNote` and
-  `mods.install.rejectedClose`.
+  error in `downloads.json`. The approved UI warning modal for rejected files
+  is implemented with locale keys `mods.install.rejectedTitle`,
+  `mods.install.rejectedDescription`, `mods.install.rejectedNote` and
+  `mods.install.rejectedClose`: an `alertdialog` at `max-w-md` listing each
+  rejected file path with its localized reason, with no close icon and no
+  Escape or backdrop dismissal, so only its footer button closes it.
 - Decision-9's "install the whole tree at the data root" instruction is
   superseded for new archive installs by deterministic root-keyed routing or
   typed rejection. Its never-discard and no-guessing rule remains: never
@@ -75,7 +77,8 @@ structure confirmation dialog.
 - Rejected download installs remain in history with a persisted localized
   error, so the user can retry after fixing or replacing the archive.
 - Callers must handle `AddResult.rejected` separately from generic errors;
-  the warning modal is pending the approved Doop prototype.
+  the implemented warning modal shows the rejected files and their localized
+  reasons.
 - `docs/BEHAVIOR.md` documents the accepted and rejected structures and the
   root-keyed storage contract.
 
