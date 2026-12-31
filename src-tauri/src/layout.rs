@@ -16,9 +16,9 @@ const PAYLOAD_EXTS: [&str; 7] = ["pak", "utoc", "ucas", "dll", "asi", "lua", "bk
 pub(crate) const DOC_EXTS: [&str; 14] = [
     "txt", "md", "pdf", "jpg", "jpeg", "png", "gif", "webp", "url", "html", "htm", "rtf", "doc", "docx",
 ];
-pub(crate) const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
+const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
 const ASI_SIDECAR_EXTS: [&str; 3] = ["ini", "json", "cfg"];
-pub(crate) const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
+const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
 
 pub(crate) fn is_checksum_metadata(path: &str) -> bool {
     CHECKSUM_EXTS.contains(&ext_lower(path).as_str())

@@ -7,7 +7,6 @@ mod gvas;
 mod i18n;
 mod icons;
 mod install;
-#[allow(dead_code)]
 mod install_layout;
 mod keybinds;
 mod launcher;
@@ -1737,12 +1736,20 @@ async fn open_url(_app: AppHandle, url: String) -> Res<()> {
 
 // ---------------------------------------------------------------- mods
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AddRejection {
+    pub file: String,
+    pub reason: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AddResult {
     state: StateView,
     added: Vec<String>,
     errors: Vec<String>,
+    rejected: Vec<AddRejection>,
 }
 
 fn ensure_no_active_run_with(c: &Core, is_game_running: impl Fn() -> bool) -> Result<()> {
@@ -1867,24 +1874,45 @@ fn install_one(core: &AppCore, src: &Path, meta: InstallMeta, replace: Option<St
     Ok(entry)
 }
 
+fn add_mods_blocking(app: &AppCore, paths: Vec<String>) -> AddResult {
+    let mut added = Vec::new();
+    let mut errors = Vec::new();
+    let mut rejected = Vec::new();
+    for p in paths {
+        let path = PathBuf::from(&p);
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.clone());
+        match install_one(app, &path, InstallMeta::default(), None, true) {
+            Ok(e) => added.push(e.id),
+            Err(e) => {
+                if let Some(reason) = install::reason(&e) {
+                    rejected.push(AddRejection {
+                        file,
+                        reason: install::reject_message(reason),
+                    });
+                } else {
+                    errors.push(format!("{file}: {e:#}"));
+                }
+            }
+        }
+    }
+    let state = app.lock().state_view();
+    AddResult {
+        state,
+        added,
+        errors,
+        rejected,
+    }
+}
+
 #[tauri::command]
 async fn add_mods(core: State<'_, AppCore>, paths: Vec<String>) -> Res<AddResult> {
     let app = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut added = Vec::new();
-        let mut errors = Vec::new();
-        for p in paths {
-            let path = PathBuf::from(&p);
-            match install_one(&app, &path, InstallMeta::default(), None, true) {
-                Ok(e) => added.push(e.id),
-                Err(e) => errors.push(format!("{}: {e:#}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p))),
-            }
-        }
-        let state = app.lock().state_view();
-        AddResult { state, added, errors }
-    })
-    .await
-    .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || add_mods_blocking(&app, paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3212,7 +3240,12 @@ async fn import_unmanaged(core: State<'_, AppCore>, files: Vec<String>) -> Res<A
             }
         }
         let state = app.lock().state_view();
-        Ok(AddResult { state, added, errors })
+        Ok(AddResult {
+            state,
+            added,
+            errors,
+            rejected: Vec::new(),
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3644,7 +3677,7 @@ fn set_download_state(core: &AppCore, id: &str, state: &str, error: Option<Strin
     save_downloads(core);
 }
 
-async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Result<()> {
+async fn install_download_apply(core: &AppCore, id: &str) -> Result<(ModEntry, bool)> {
     let d = core
         .downloads
         .lock()
@@ -3657,24 +3690,50 @@ async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Re
     let meta: InstallMeta = d.meta.clone().map(Into::into).unwrap_or_default();
     let path = PathBuf::from(&d.path);
     let replace = d.replace.clone();
-    let entry = tauri::async_runtime::spawn_blocking(move || install_one(&c2, &path, meta, replace, true))
+    let replaced = replace.is_some();
+    let result = tauri::async_runtime::spawn_blocking(move || install_one(&c2, &path, meta, replace, true))
         .await
-        .map_err(|e| anyhow!("{e}"))??;
+        .map_err(|e| anyhow!("{e}"))?;
+    let entry = match result {
+        Ok(entry) => entry,
+        Err(error) => {
+            if let Some(reason) = install::reason(&error) {
+                let message = install::reject_message(reason);
+                set_download_state(core, id, "failed", Some(message));
+                return Err(install::ArchiveRejected { reason }.into());
+            }
+            return Err(error);
+        }
+    };
     if let Some(m) = core.lock().db.find_mod_mut(&entry.id) {
         m.update = None;
     }
     core.lock().save()?;
     set_download_state(core, id, "installed", None);
-    emit_downloads(app, core);
-    let _ = app.emit("state-changed", ());
-    emit_needs_setup(app, &entry);
-    let msg = if d.replace.is_some() {
-        tr!("{} updated", "{} обновлено", entry.name)
-    } else {
-        tr!("{} installed", "{} установлено", entry.name)
-    };
-    notice(app, "success", msg);
-    Ok(())
+    Ok((entry, replaced))
+}
+
+async fn install_download_inner(app: &AppHandle, core: &AppCore, id: &str) -> Result<()> {
+    match install_download_apply(core, id).await {
+        Ok((entry, replaced)) => {
+            emit_downloads(app, core);
+            let _ = app.emit("state-changed", ());
+            emit_needs_setup(app, &entry);
+            let msg = if replaced {
+                tr!("{} updated", "{} обновлено", entry.name)
+            } else {
+                tr!("{} installed", "{} установлено", entry.name)
+            };
+            notice(app, "success", msg);
+            Ok(())
+        }
+        Err(error) => {
+            if install::reason(&error).is_some() {
+                emit_downloads(app, core);
+            }
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]

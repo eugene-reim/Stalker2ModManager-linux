@@ -2,7 +2,7 @@
 
 use crate::archive::PAK_EXTS;
 use crate::layout::{is_checksum_metadata, is_junk, DOC_EXTS, STRUCTURAL};
-use crate::roots::{root_path_to_virtual, virtual_to_root_path};
+use crate::roots::{root_path_to_virtual, validate_relative, virtual_to_root_path};
 use crate::util::ext_lower;
 use std::collections::HashSet;
 
@@ -29,19 +29,6 @@ pub enum InstallRoute {
     Rejected(RejectReason),
 }
 
-fn valid_relative(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\0')
-        && path.split('/').all(|part| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && !part.contains(':')
-                && !part.to_ascii_lowercase().starts_with(".s2mm-")
-        })
-}
-
 fn detect_wrapper(paths: &[String]) -> Option<String> {
     let mut wrapper: Option<&str> = None;
     for path in paths {
@@ -57,7 +44,7 @@ fn detect_wrapper(paths: &[String]) -> Option<String> {
         }
     }
     let wrapper = wrapper?;
-    if wrapper.eq_ignore_ascii_case("stalker2") || wrapper.eq_ignore_ascii_case("scripts") {
+    if wrapper.eq_ignore_ascii_case("stalker2") {
         return None;
     }
     Some(wrapper.to_string())
@@ -111,7 +98,7 @@ pub fn classify(files: &[String]) -> InstallRoute {
         if normalized.split('/').any(is_junk) {
             continue;
         }
-        if !valid_relative(&normalized) {
+        if validate_relative(&normalized).is_err() {
             return InstallRoute::Rejected(RejectReason::UnknownPackaging);
         }
         paths.push(normalized);
@@ -124,6 +111,9 @@ pub fn classify(files: &[String]) -> InstallRoute {
             .any(|part| part.eq_ignore_ascii_case("fomod"))
     }) {
         return InstallRoute::Rejected(RejectReason::Fomod);
+    }
+    if paths.iter().any(|path| is_scripts_main(path)) {
+        return InstallRoute::Rejected(RejectReason::RootScript);
     }
 
     let wrapper = detect_wrapper(&paths);
@@ -359,6 +349,22 @@ mod tests {
         assert_eq!(
             route(&["Mod/Scripts/main.lua"]),
             InstallRoute::Rejected(RejectReason::RootScript)
+        );
+        assert_eq!(
+            route(&["Scripts/a.pak", "Scripts/main.lua"]),
+            InstallRoute::Rejected(RejectReason::RootScript)
+        );
+    }
+
+    #[test]
+    fn scripts_wrapper_with_pak_routes_under_mods() {
+        assert_rooted(
+            &["Scripts/a.pak", "Scripts/a.ucas", "Scripts/readme.txt"],
+            vec![
+                ("Scripts/a.pak", "~mods/Scripts/a.pak"),
+                ("Scripts/a.ucas", "~mods/Scripts/a.ucas"),
+                ("Scripts/readme.txt", "~mods/Scripts/readme.txt"),
+            ],
         );
     }
 
