@@ -550,6 +550,7 @@ mod tests {
         assert!(meta.contains("[General]"), "{meta}");
         std::fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn loose_dll_is_rejected_without_mod_folder_or_temp() {
         let root = temp_root("loose-dll");
