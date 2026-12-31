@@ -24,9 +24,11 @@ structure confirmation dialog.
 
 - New archive installs classify extracted file paths before staging. Routing
   uses only explicit directory structure, the existing `PAK_EXTS`, `DOC_EXTS`,
-  checksum and junk sets, and the shared root mapping `~mods`, `Win64` and
-  `GameRoot`; there is no filename or `_P` guessing. Windows separators,
-  `Stalker2` and structural folder names are matched case-insensitively.
+  checksum and junk sets, the `ROOT_BINARY_EXTS` set (`dll`, `asi`, `ini`,
+  `json`, `toml`, `cfg`, `yaml`), the `STRUCTURAL` root-folder set, and the
+  shared root mapping `~mods`, `Win64` and `GameRoot`; there is no filename or
+  `_P` guessing. Windows separators, `Stalker2` and structural folder names are
+  matched case-insensitively.
 - Accepted deterministic structures install the whole tree, preserving
   companion files such as executables and readmes:
   - explicit `Stalker2/...` tree at archive root routes each file through
@@ -54,10 +56,12 @@ structure confirmation dialog.
   planned after Doop prototype approval, with locale keys
   `mods.install.rejectedTitle`, `mods.install.rejectedNote` and
   `mods.install.rejectedClose`.
-- Decision-9's decision rule remains unchanged: never silently discard
-  unrecognized files and do not guess targets from filenames or `_P`
-  heuristics. This decision amends only decision-9's consequences: manual
-  forced placement is no longer the default for deterministic archive
+- Decision-9's "install the whole tree at the data root" instruction is
+  superseded for new archive installs by deterministic root-keyed routing or
+  typed rejection. Its never-discard and no-guessing rule remains: never
+  silently discard unrecognized files and do not guess targets from filenames
+  or `_P` heuristics. This decision also amends decision-9's consequences:
+  manual forced placement is no longer the default for deterministic archive
   structures.
 
 ## Consequences
@@ -81,10 +85,10 @@ structure confirmation dialog.
   deferred per the 2026-12-27 issue comment. It burdens users for
   deterministic structures and can still be added later for ambiguous cases;
   forced files/folders remain for existing logical-layout mods.
-- Install ambiguous archives at the data root as previously implied by
-  decision-9's consequences: rejected. Root DLL/ASI/config files, scripts and
-  FOMOD installers need an explicit choice, and root files can break the game
-  or produce silent surprises.
+- Install ambiguous archives at the data root as decision-9's Decision
+  instructed: rejected. Root DLL/ASI/config files, scripts and FOMOD
+  installers need an explicit choice, and root files can break the game or
+  produce silent surprises.
 - Guess targets from filenames, `_P` suffixes or looser structural heuristics:
   rejected. It is unreliable and violates decision-9's no-guessing rule.
 - Skip unknown files or install a partial tree: rejected. It loses content and

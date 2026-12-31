@@ -332,26 +332,34 @@ library, profile and separator layout is recorded in `decision-23`.
   Overwrite read-only without migrating). No backup migration/restoration or
   automatic game-folder migration is added.
 - Root-layout mods store files as `mods/<Name>/<root>/<rel>` with
-  `ModEntry.root_layout` (`rootLayout` in JSON, default `false`). New archive
-  installs use root layout; create-mod from Overwrite moves files into their
-  root folders, sets root layout and preserves wrapper folders and file names;
-  sync into a root-layout mod writes `<root>/<rel>`. Existing classifier-layout
-  mods keep the classifier over their content root; exclusions, forced
-  files/dirs, fixed targets, plan mapping and keybind scanning work for both. A
-  root `meta.ini` and `.s2mm-*` entries are never deployed.
-- Archive installs auto-route deterministic structures without filename or
-  `_P` guessing; `install_layout::classify` maps extracted files to the shared
-  roots `~mods`, `Win64` and `GameRoot`, and new mods are stored root-keyed as
+  `ModEntry.root_layout` (`rootLayout` in JSON, default `false`). New archive,
+  folder and loose-file installs use root layout; create-mod from Overwrite
+  moves files into their root folders, sets root layout and preserves wrapper
+  folders and file names; sync into a root-layout mod writes `<root>/<rel>`.
+  Existing classifier-layout mods that are not reinstalled keep the classifier
+  over their content root; reinstalling an existing mod from an archive converts
+  it to root layout (`root_layout: true`, default layout, empty selection)
+  while preserving recorded exclusions, forced files/dirs, DLL targets and
+  fixed targets. Exclusions, forced files/dirs, fixed targets, plan mapping and
+  keybind scanning work for both layouts. A root `meta.ini` and `.s2mm-*`
+  entries are never deployed.
+- Archive, folder and loose-file installs (zip/7z/rar, `.pak`/`.utoc`/`.ucas`/
+  `.sig`, `.dll`/`.asi` and folders) use the same routing and rejection rules
+  and auto-route deterministic structures without filename or `_P` guessing;
+  `install_layout::classify` maps extracted files to the shared roots `~mods`,
+  `Win64` and `GameRoot`, and new mods are stored root-keyed as
   `mods/<id>/<root>/<rel>` with `root_layout: true`, empty layout/options and
   `needs_setup: false`. Extraction normalizes `\` to `/`, ignores root
   `meta.ini` during routing (it is copied into the mod when present) and skips
   junk paths (`__MACOSX`, `.DS_Store`, `Thumbs.db`); `Stalker2` and structural
-  names match case-insensitively. Accepted structures:
+  names match case-insensitively. A loose `.pak` family input is staged as a
+  flat archive, a loose `.dll`/`.asi` is rejected as `RootBinary`, and a folder
+  input is staged as a wrapper folder. Accepted structures:
   - explicit `Stalker2/...` tree at archive root: every file routes through
     `roots::virtual_to_root_path` (`Stalker2/Content/Paks/~mods/...` to
     `~mods/...`, `Stalker2/Binaries/Win64/...` to `Win64/...`, other game-root
     files to `GameRoot/Stalker2/...`); a wrapper folder around `Stalker2` is
-    rejected;
+    rejected as `UnknownPackaging`;
   - single wrapper folder whose inner tree contains at least one pak-family
     file (`.pak`, `.utoc`, `.ucas`, `.sig`): the whole wrapper tree, including
     nested folders and companion files such as `exe` or readme, installs under
@@ -362,15 +370,19 @@ library, profile and separator layout is recorded in `decision-23`.
   Everything else is rejected with a typed `ArchiveRejected` reason: root or
   top-level mod-folder DLL/ASI/config (`dll`, `asi`, `ini`, `json`, `toml`,
   `cfg`, `yaml`) is `RootBinary`; root or wrapper-root `Scripts/main.lua` is
-  `RootScript`; any `fomod` path component is `Fomod`; mixed or structural root
-  folders are `MixedRoots`; empty, docs-only, nested non-pak, invalid or
-  escaping, duplicate-destination and other unknown packaging are
-  `UnknownPackaging`. Rejection is atomic: no mod entry, no leftover temporary
-  or final folder, no files in the game folder and the archive is untouched; a rejected
-  reinstall leaves the existing mod unchanged. `add_mods` reports rejected
-  paths in `AddResult.rejected` as `{file, reason}` with a localized `tr!`
-  reason instead of `added` or generic `errors`; download install keeps the
-  row, sets `state = "failed"` and persists the localized error in
+  `RootScript`; any `fomod` path component is `Fomod`; mixed roots and
+  structural root folders are `MixedRoots` (wrapper-around-`Stalker2` is
+  `UnknownPackaging` instead); archives whose files are all ignored (for example
+  only `meta.ini` or junk), docs-only, nested non-pak, invalid or escaping,
+  duplicate-destination and other unknown packaging are `UnknownPackaging`. A
+  truly empty archive fails earlier with the generic localized `{} contains no
+  files` error before classification and does not take the typed rejection or
+  download-failed path. Rejection is atomic: no mod entry, no leftover temporary
+  or final folder, no files in the game folder and the archive is untouched; a
+  rejected reinstall leaves the existing mod unchanged. `add_mods` reports
+  rejected paths in `AddResult.rejected` as `{file, reason}` with a localized
+  `tr!` reason instead of `added` or generic `errors`; download install keeps
+  the row, sets `state = "failed"` and persists the localized error in
   `downloads.json`. The UI warning modal for rejected files is planned after
   Doop approval (locale keys `mods.install.rejectedTitle`,
   `mods.install.rejectedNote`, `mods.install.rejectedClose`).
@@ -570,10 +582,10 @@ library, profile and separator layout is recorded in `decision-23`.
   to load.
 - Archive extraction normalizes Windows `\` entry names into real nested
   folders on Linux; some Nexus ZIPs store FOMOD and pak paths that way.
-- Existing mods with FOMOD/option groups keep their options and open the
-  options dialog automatically when setup is needed (`mod-needs-setup` event);
-  new archive installs reject FOMOD archives. Mods with a
-  download archive can be reinstalled from it via `reinstall_from_download`
+- Existing FOMOD mods keep their saved groups and selection (editable from Mod
+  Details); new archive installs reject FOMOD archives and never create option
+  groups, so automatic `mod-needs-setup` prompts do not run for them. Mods with
+  a download archive can be reinstalled from it via `reinstall_from_download`
   (English UI: “Reinstall from download”, Russian UI: «Переустановить из
   загрузки»).
 - Root DLLs provided by multiple mods are reported as `dllConflicts` in
