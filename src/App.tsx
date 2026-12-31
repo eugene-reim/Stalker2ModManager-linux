@@ -27,7 +27,7 @@ export function useInstall() {
     if (!r) return;
     setState(r.state);
     r.errors.forEach((e) => toast("error", e));
-    if (r.rejected.length) setRejectedInstall(r.rejected);
+    setRejectedInstall(r.rejected);
     if (r.added.length) {
       toast("success", r.added.length === 1 ? t("common.toast.modInstalled") : tp("common.toast.modsInstalled", r.added.length));
       setSelectedMod(r.added[r.added.length - 1]);
@@ -44,6 +44,7 @@ function RejectedInstallDialog({ rejected, onClose }: { rejected: AddRejection[]
       title={t("mods.install.rejectedTitle")}
       onClose={onClose}
       width="max-w-md"
+      role="alertdialog"
       hideClose
       dismissible={false}
       describedBy={descriptionId}
