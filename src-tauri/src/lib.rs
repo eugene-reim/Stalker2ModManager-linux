@@ -7,6 +7,8 @@ mod gvas;
 mod i18n;
 mod icons;
 mod install;
+#[allow(dead_code)]
+mod install_layout;
 mod keybinds;
 mod launcher;
 mod layout;

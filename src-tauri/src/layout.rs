@@ -9,16 +9,16 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const STRUCTURAL: [&str; 11] = [
+pub(crate) const STRUCTURAL: [&str; 11] = [
     "stalker2", "content", "paks", "~mods", "binaries", "win64", "wingdk", "ue4ss", "logicmods", "plugins", "windows",
 ];
 const PAYLOAD_EXTS: [&str; 7] = ["pak", "utoc", "ucas", "dll", "asi", "lua", "bk2"];
-const DOC_EXTS: [&str; 14] = [
+pub(crate) const DOC_EXTS: [&str; 14] = [
     "txt", "md", "pdf", "jpg", "jpeg", "png", "gif", "webp", "url", "html", "htm", "rtf", "doc", "docx",
 ];
-const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
+pub(crate) const JUNK: [&str; 3] = ["__macosx", ".ds_store", "thumbs.db"];
 const ASI_SIDECAR_EXTS: [&str; 3] = ["ini", "json", "cfg"];
-const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
+pub(crate) const CHECKSUM_EXTS: [&str; 4] = ["sha512", "sha256", "sha1", "md5"];
 
 pub(crate) fn is_checksum_metadata(path: &str) -> bool {
     CHECKSUM_EXTS.contains(&ext_lower(path).as_str())
@@ -44,7 +44,7 @@ pub struct Analysis {
     pub version: Option<String>,
 }
 
-fn is_junk(name: &str) -> bool {
+pub(crate) fn is_junk(name: &str) -> bool {
     JUNK.contains(&name.to_lowercase().as_str())
 }
 fn is_s2mm_temp(name: &str) -> bool {
