@@ -681,6 +681,7 @@ export function Modal({
   role = "dialog",
   describedBy,
   hideClose = false,
+  dismissible = true,
   bodyClassName = "overflow-y-auto",
 }: {
   title: ReactNode;
@@ -691,21 +692,24 @@ export function Modal({
   role?: "dialog" | "alertdialog";
   describedBy?: string;
   hideClose?: boolean;
+  dismissible?: boolean;
   bodyClassName?: string;
 }) {
   const titleId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
   useEffect(() => registerModal(titleId), [titleId]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isTopModal(titleId)) onCloseRef.current();
+      if (e.key === "Escape" && isTopModal(titleId) && dismissibleRef.current) onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [titleId]);
   return (
-    <Overlay z={40} className="p-6" onMouseDown={onClose}>
+    <Overlay z={40} className="p-6" onMouseDown={dismissible ? onClose : undefined}>
       <SurfaceContext.Provider value="overlay">
         <div
           role={role}

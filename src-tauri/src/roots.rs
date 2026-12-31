@@ -38,7 +38,7 @@ pub enum OverwriteMigration {
     Migrated { files: usize },
 }
 
-fn validate_relative(path: &str) -> Result<Vec<String>> {
+pub(crate) fn validate_relative(path: &str) -> Result<Vec<String>> {
     if path.is_empty() {
         bail!("Path must not be empty");
     }

@@ -3,7 +3,7 @@
 
 use crate::game;
 use crate::install::{stage, InstallMeta};
-use crate::model::{Db, GroupKind, Platform, Settings};
+use crate::model::{Db, Platform, Settings};
 use crate::profiles::{ProfileData, ProfileEntry};
 use crate::plan::{self, PakCache};
 use std::io::Write;
@@ -65,6 +65,71 @@ fn make_zip(path: &Path, files: &[(&str, Vec<u8>)]) {
         z.write_all(data).unwrap();
     }
     z.finish().unwrap();
+}
+
+/// Builds a legacy logical-layout mod fixture directly in the library, as an
+/// already-installed mod created before automatic rooted installs.
+fn install_legacy_logical(
+    mods_root: &Path,
+    archive: &Path,
+    id: &str,
+    name: &str,
+) -> crate::model::ModEntry {
+    let dir = mods_root.join(id);
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::archive::unpack(archive, &dir).unwrap();
+    crate::install::ensure_ue4ss_enabled_for_test(&dir);
+    let analysis = crate::layout::analyze(&dir);
+    let needs_setup = !analysis.layout.groups.is_empty();
+    let entry = crate::model::ModEntry {
+        id: id.into(),
+        name: name.into(),
+        version: analysis.version,
+        author: analysis.author,
+        summary: None,
+        category: None,
+        notes: String::new(),
+        installed_at: 0,
+        updated_at: 0,
+        archive_name: Some(
+            archive
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ),
+        nexus: None,
+        picture_url: None,
+        layout: analysis.layout,
+        root_layout: false,
+        selection: Default::default(),
+        excluded_files: Default::default(),
+        dll_targets: Default::default(),
+        forced_files: Default::default(),
+        forced_dirs: Default::default(),
+        generated_from: None,
+        fixed_targets: Default::default(),
+        needs_setup,
+        update: None,
+    };
+    crate::library::write_meta(&dir.join("meta.ini"), &entry).unwrap();
+    entry
+}
+
+fn app_core_with_downloads(
+    data: &Path,
+    game_root: &Path,
+    downloads: Vec<crate::Download>,
+) -> crate::AppCore {
+    let mut core = core_for(data, game_root);
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(downloads));
+    core.downloads = shared.clone();
+    crate::AppCore {
+        paths: core.paths.clone(),
+        core: std::sync::Arc::new(std::sync::Mutex::new(core)),
+        downloads: shared,
+        staging_watch: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        staging_process: Default::default(),
+    }
 }
 
 const CFG: &str = "Stalker2/Content/GameLite/GameData";
@@ -130,20 +195,27 @@ fn full_cycle() {
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
     let mut profile = ProfileData::default();
-    for p in [&a, &b, &c, &d] {
-        let e = stage(&mods_root, p, InstallMeta::default(), None).unwrap();
+    let ea = stage(&mods_root, &a, InstallMeta::default(), None).unwrap();
+    let eb = stage(&mods_root, &b, InstallMeta::default(), None).unwrap();
+    // C and D are already-installed logical-layout mods: new installs reject
+    // FOMOD and root-binary archives, while existing logical mods keep working.
+    let mc = install_legacy_logical(&mods_root, &c, "Fancy Fomod", "Fancy Fomod");
+    let md = install_legacy_logical(&mods_root, &d, "Lua Tweaks", "Lua Tweaks");
+    for e in [ea, eb, mc.clone(), md.clone()] {
         profile.entries.push(ProfileEntry::Mod { id: e.id.clone(), enabled: true });
         db.mods.push(e);
     }
-    let (ma, mb, mc) = (db.mods[0].clone(), db.mods[1].clone(), db.mods[2].clone());
+    let (ma, mb) = (db.mods[0].clone(), db.mods[1].clone());
 
     // Analysis
     assert_eq!(ma.name, "Better Stamina");
     assert_eq!(ma.version.as_deref(), Some("1.0"));
     assert_eq!(ma.nexus.as_ref().unwrap().mod_id, 123);
-    assert_eq!(mb.layout.groups.len(), 1);
-    assert_eq!(mb.layout.groups[0].kind, GroupKind::ExactlyOne);
-    assert!(mb.needs_setup);
+    assert!(ma.root_layout);
+    assert!(ma.layout.groups.is_empty());
+    assert!(mb.root_layout);
+    assert!(mb.layout.groups.is_empty());
+    assert!(!mb.needs_setup);
     assert_eq!(mc.name, "Fancy Fomod");
     assert!(mc.layout.fomod);
     assert_eq!(mc.layout.groups[0].options.len(), 2);
@@ -154,7 +226,8 @@ fn full_cycle() {
     let p = plan::build(&db, &profile, &g, &mods_root);
     let targets: Vec<&str> = p.files.iter().map(|f| f.target.as_str()).collect();
     assert!(targets.contains(&"Stalker2/Content/Paks/~mods/BetterStamina_P.pak"), "{targets:?}");
-    assert!(targets.contains(&"Stalker2/Content/Paks/~mods/Weight Mod/WeightMod.pak"), "{targets:?}");
+    assert!(targets.contains(&"Stalker2/Content/Paks/~mods/Weight Mod/x2/WeightMod.pak"), "{targets:?}");
+    assert!(targets.contains(&"Stalker2/Content/Paks/~mods/Weight Mod/x5/WeightMod.pak"), "{targets:?}");
     // FOMOD default = "Full" (Recommended) → no conditional Extra pak.
     assert!(targets.iter().any(|t| t.ends_with("FancyFomod/Hud_P.pak")));
     assert!(!targets.iter().any(|t| t.contains("Extra_P")));
@@ -736,6 +809,7 @@ fn generated_patch_uses_base_target() {
     make_zip(&b, &[("B/Same_P.pak", fake_pak(&["x/b.cfg"]))]);
     let ea = stage(&mods_root, &a, InstallMeta::default(), None).unwrap();
     let eb = stage(&mods_root, &b, InstallMeta::default(), None).unwrap();
+    assert!(ea.root_layout && eb.root_layout);
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
     let mut profile = ProfileData::default();
@@ -751,7 +825,7 @@ fn generated_patch_uses_base_target() {
     {
         let generated = db.find_mod_mut(&eb.id).unwrap();
         generated.generated_from = Some(ea.id.clone());
-        generated.fixed_targets.insert("Same_P.pak".into(), base_target.clone());
+        generated.fixed_targets.insert("Stalker2/Content/Paks/~mods/B/Same_P.pak".into(), base_target.clone());
     }
     let after = plan::build(&db, &profile, &g, &mods_root);
     assert_eq!(after.files.len(), 1, "{:?}", after.files.iter().map(|f| &f.target).collect::<Vec<_>>());
@@ -805,6 +879,7 @@ fn fully_overwritten_mod_is_obsolete() {
     make_zip(&b, &[("Same_P.pak", fake_pak(&["x/b.cfg"]))]);
     let ea = stage(&mods_root, &a, InstallMeta::default(), None).unwrap();
     let eb = stage(&mods_root, &b, InstallMeta::default(), None).unwrap();
+    assert!(ea.root_layout && eb.root_layout);
 
     let mut db = Db { settings: Settings { game_path: Some(game_root.to_string_lossy().into()), platform: Platform::Steam, ..Settings::default() }, ..Db::default() };
     let mut profile = ProfileData::default();
@@ -861,7 +936,7 @@ fn db_with_staged_mods_serializes() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let a = tmp.join("Some Mod-123-1-0-1732400000.zip");
-    make_zip(&a, &[("x/A_P.pak", fake_pak(&["a/b.cfg"])), ("y/A_P.pak", fake_pak(&["a/b.cfg"]))]);
+    make_zip(&a, &[("Mod/x/A_P.pak", fake_pak(&["a/b.cfg"])), ("Mod/y/A_P.pak", fake_pak(&["a/b.cfg"]))]);
     let mut db = Db::default();
     let e = stage(&tmp.join("mods"), &a, InstallMeta::default(), None).unwrap();
     let metadata = tmp.join("mods").join(&e.id).join("meta.ini");
@@ -1207,5 +1282,168 @@ fn update_mod_validates_injection_targets_before_renaming_folder() {
             enabled: true
         }]
     );
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+fn stub_game_root(tmp: &Path) -> PathBuf {
+    let game_root = tmp.join("game");
+    std::fs::create_dir_all(game_root.join("Stalker2/Content/Paks")).unwrap();
+    std::fs::create_dir_all(game_root.join("Stalker2/Binaries/Win64")).unwrap();
+    game_root
+}
+
+#[test]
+fn explicit_stalker2_archive_maps_all_roots_in_plan() {
+    let tmp =
+        std::env::temp_dir().join(format!("s2mm-root-plan-{}", uuid::Uuid::new_v4().simple()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = stub_game_root(&tmp);
+    let mods_root = tmp.join("mods");
+    std::fs::create_dir_all(&mods_root).unwrap();
+    let archive = tmp.join("Explicit.zip");
+    make_zip(
+        &archive,
+        &[
+            (
+                "Stalker2/Content/Paks/~mods/X/a.pak",
+                fake_pak(&["Stalker2/Config/a.cfg"]),
+            ),
+            ("Stalker2/Binaries/Win64/winmm.dll", b"dll".to_vec()),
+            ("Stalker2/Engine.ini", b"ini".to_vec()),
+        ],
+    );
+    let entry = stage(&mods_root, &archive, InstallMeta::default(), None).unwrap();
+    assert!(entry.root_layout);
+    let files_dir = mods_root.join(&entry.id);
+    let resolved: Vec<String> = plan::resolve_mod_files(&files_dir, &entry, false)
+        .into_iter()
+        .map(|file| file.logical)
+        .collect();
+    let expected = [
+        "Stalker2/Content/Paks/~mods/X/a.pak",
+        "Stalker2/Binaries/Win64/winmm.dll",
+        "Stalker2/Engine.ini",
+    ];
+    assert_eq!(resolved.len(), 3, "{resolved:?}");
+    for logical in expected {
+        assert!(resolved.iter().any(|item| item == logical), "{resolved:?}");
+    }
+
+    let mut db = Db {
+        settings: Settings {
+            game_path: Some(game_root.to_string_lossy().into()),
+            platform: Platform::Steam,
+            ..Settings::default()
+        },
+        ..Db::default()
+    };
+    db.mods.push(entry.clone());
+    let g = game::inspect(&game_root, &db.settings);
+    let (files, _, info) = plan::plan_mod_full(&db, &g, &mods_root, &entry.id, 0, false);
+    let targets: Vec<&str> = files.iter().map(|file| file.target.as_str()).collect();
+    assert_eq!(files.len(), 3, "{targets:?}");
+    assert_eq!(info.files, 3);
+    assert!(info.unmapped.is_empty(), "{:?}", info.unmapped);
+    for target in expected {
+        assert!(targets.iter().any(|item| *item == target), "{targets:?}");
+    }
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn add_mods_reports_rejected_archive_without_errors() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-add-rejected-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = stub_game_root(&tmp);
+    let data = tmp.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let archive = tmp.join("Ambiguous.zip");
+    make_zip(&archive, &[("plugin.dll", b"dll".to_vec())]);
+    let app = app_core_with_downloads(&data, &game_root, Vec::new());
+    let result = crate::add_mods_blocking(&app, vec![archive.to_string_lossy().into_owned()]);
+    assert!(result.added.is_empty(), "{:?}", result.added);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.rejected.len(), 1, "{:?}", result.rejected);
+    assert_eq!(result.rejected[0].file, "Ambiguous.zip");
+    assert_eq!(
+        result.rejected[0].reason,
+        crate::install::reject_message(crate::install_layout::RejectReason::RootBinary)
+    );
+    let mods = data.join("mods");
+    let entries: Vec<_> = std::fs::read_dir(&mods)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(entries.is_empty(), "unexpected mod entries: {entries:?}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn rejected_download_keeps_row_and_persists_localized_error() {
+    let tmp = std::env::temp_dir().join(format!(
+        "s2mm-download-rejected-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let game_root = stub_game_root(&tmp);
+    let data = tmp.join("data");
+    let downloads_dir = data.join("downloads");
+    std::fs::create_dir_all(&downloads_dir).unwrap();
+    let archive = downloads_dir.join("Fomod.zip");
+    make_zip(
+        &archive,
+        &[
+            ("fomod/ModuleConfig.xml", b"<config/>".to_vec()),
+            ("a.pak", fake_pak(&["x/y.cfg"])),
+        ],
+    );
+    let download = crate::Download {
+        id: "d1".into(),
+        file_name: "Fomod.zip".into(),
+        mod_id: 1,
+        file_id: 2,
+        mod_name: None,
+        version: None,
+        received: 0,
+        total: None,
+        state: "done".into(),
+        error: None,
+        path: archive.to_string_lossy().into_owned(),
+        started_at: 0,
+        meta: None,
+        replace: None,
+    };
+    let app = app_core_with_downloads(&data, &game_root, vec![download]);
+    let err = tauri::async_runtime::block_on(crate::install_download_apply(&app, "d1"))
+        .expect_err("rejected archive must fail install_download");
+    assert_eq!(
+        crate::install::reason(&err),
+        Some(crate::install_layout::RejectReason::Fomod)
+    );
+    let expected = crate::install::reject_message(crate::install_layout::RejectReason::Fomod);
+    assert_eq!(format!("{err:#}"), expected);
+    let rows = app.downloads.lock().unwrap().clone();
+    assert_eq!(rows.len(), 1, "download row must be kept");
+    assert_eq!(rows[0].state, "failed");
+    assert_eq!(rows[0].error.as_deref(), Some(expected.as_str()));
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("downloads.json")).unwrap()).unwrap();
+    assert_eq!(persisted.as_array().map(Vec::len), Some(1));
+    assert_eq!(persisted[0]["error"], serde_json::Value::String(expected));
+    let mods = data.join("mods");
+    let entries: Vec<_> = std::fs::read_dir(&mods)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(entries.is_empty(), "unexpected mod entries: {entries:?}");
     std::fs::remove_dir_all(&tmp).unwrap();
 }
