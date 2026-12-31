@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Loader2 } from "lucide-react";
-import { api } from "./api";
+import { api, type AddRejection } from "./api";
 import { useStore } from "./store";
+import { Button, Modal, Panel } from "./components/ui";
 import { BusyOverlay, DropOverlay, Sidebar, Toasts, TopBar } from "./components/Shell";
 import { ModsPage } from "./pages/ModsPage";
 import { ConflictsPage } from "./pages/ConflictsPage";
@@ -17,7 +18,7 @@ import { McmPage } from "./pages/McmPage";
 import { t, tp } from "./i18n";
 
 export function useInstall() {
-  const { run, setState, toast, setOptionsFor, setSelectedMod } = useStore();
+  const { run, setState, toast, setOptionsFor, setSelectedMod, setRejectedInstall } = useStore();
   return async (paths: string[]) => {
     if (paths.length === 0) return;
     const r = await run(() => api.addMods(paths), {
@@ -26,6 +27,7 @@ export function useInstall() {
     if (!r) return;
     setState(r.state);
     r.errors.forEach((e) => toast("error", e));
+    if (r.rejected.length) setRejectedInstall(r.rejected);
     if (r.added.length) {
       toast("success", r.added.length === 1 ? t("common.toast.modInstalled") : tp("common.toast.modsInstalled", r.added.length));
       setSelectedMod(r.added[r.added.length - 1]);
@@ -35,8 +37,42 @@ export function useInstall() {
   };
 }
 
+function RejectedInstallDialog({ rejected, onClose }: { rejected: AddRejection[]; onClose: () => void }) {
+  const descriptionId = useId();
+  return (
+    <Modal
+      title={t("mods.install.rejectedTitle")}
+      onClose={onClose}
+      width="max-w-md"
+      hideClose
+      dismissible={false}
+      describedBy={descriptionId}
+      footer={
+        <Button variant="primary" onClick={onClose} autoFocus>
+          {t("mods.install.rejectedClose")}
+        </Button>
+      }
+    >
+      <p id={descriptionId} className="type-ui-body text-text-secondary">
+        {t("mods.install.rejectedDescription")}
+      </p>
+      <div className="mt-4 flex flex-col gap-3">
+        {rejected.map((item, index) => (
+          <Panel key={`${index}-${item.file}`} surface="raised">
+            <div className="break-all type-mono-code-path text-text-primary">{item.file}</div>
+            <div className="mt-1.5 type-ui-caption text-text-secondary">{item.reason}</div>
+          </Panel>
+        ))}
+      </div>
+      <div className="mt-3 rounded-lg bg-control [background-image:linear-gradient(var(--color-info-soft),var(--color-info-soft))] px-4 py-3 type-ui-caption text-info">
+        {t("mods.install.rejectedNote")}
+      </div>
+    </Modal>
+  );
+}
+
 export default function App() {
-  const { state, page, optionsFor, setOptionsFor } = useStore();
+  const { state, page, optionsFor, setOptionsFor, rejectedInstall, setRejectedInstall } = useStore();
   const [dragging, setDragging] = useState(false);
   const install = useInstall();
 
@@ -104,6 +140,9 @@ export default function App() {
         </main>
       </div>
       {optionsFor && <OptionsDialog key={optionsFor} modId={optionsFor} onClose={() => setOptionsFor(null)} />}
+      {rejectedInstall.length > 0 && (
+        <RejectedInstallDialog rejected={rejectedInstall} onClose={() => setRejectedInstall([])} />
+      )}
       <DropOverlay active={dragging} />
       <Toasts />
       <BusyOverlay />

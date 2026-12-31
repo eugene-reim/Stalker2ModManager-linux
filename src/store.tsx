@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText } from "./api";
+import { api, errorText, type AddRejection } from "./api";
 import { invoke } from "@tauri-apps/api/core";
 import { getLang, resolveLang, setLang, type Lang } from "./i18n";
 import type { AppState, Download } from "./types";
@@ -41,6 +41,8 @@ interface Store {
   setEditFor: (id: string | null) => void;
   optionsFor: string | null;
   setOptionsFor: (id: string | null) => void;
+  rejectedInstall: AddRejection[];
+  setRejectedInstall: (rejected: AddRejection[]) => void;
   mcmFilter: string;
   setMcmFilter: (f: string) => void;
 }
@@ -57,6 +59,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [modTab, setModTab] = useState<ModTab>("overview");
   const [editFor, setEditFor] = useState<string | null>(null);
   const [optionsFor, setOptionsForState] = useState<string | null>(null);
+  const [rejectedInstall, setRejectedInstall] = useState<AddRejection[]>([]);
   const [mcmFilter, setMcmFilter] = useState("");
   const nextId = useRef(1);
   // New installs can arrive while an options dialog is already open.
@@ -167,6 +170,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setEditFor,
       optionsFor,
       setOptionsFor,
+      rejectedInstall,
+      setRejectedInstall,
       mcmFilter,
       setMcmFilter,
     }),
@@ -187,6 +192,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       modTab,
       editFor,
       optionsFor,
+      rejectedInstall,
       mcmFilter,
       lang,
     ],

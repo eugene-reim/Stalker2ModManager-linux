@@ -17,10 +17,16 @@ import type {
   Tool,
 } from "./types";
 
+export interface AddRejection {
+  file: string;
+  reason: string;
+}
+
 export interface AddResult {
   state: AppState;
   added: string[];
   errors: string[];
+  rejected: AddRejection[];
 }
 
 export const api = {
