@@ -1025,7 +1025,18 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
 }
 
 #[tauri::command]
-async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
+async fn steam_launch_check() -> Res<steam::SteamLaunchCheck> {
+    tauri::async_runtime::spawn_blocking(steam::launch_check)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn run_game(
+    app: AppHandle,
+    core: State<'_, AppCore>,
+    steam_choice: Option<steam::SteamLaunchChoice>,
+) -> Res<StateView> {
     let app_core = core.inner().clone();
     with_core(&core, move |c| {
         let g = c.require_game()?;
@@ -1045,13 +1056,35 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let result = (|| -> Result<StateView> {
             vfs::shim::ensure_shim(&c.paths.data)?;
             prepare_game_saves(&spec, &g, &c.paths.data)?;
-            begin_vfs_run(c, &g, &staging)?;
-            let watched = std::fs::File::open(&staging.paths.lock)?;
-            let child = spawn_staged_game(&g, &staging, &spec)?;
-            drop(operation);
-            let state = c.state_view();
-            spawn_process_watcher(app.clone(), app_core.clone(), g.root(), staging, watched, child);
-            Ok(state)
+            let steam_restore = steam::prepare_launch(
+                g.platform,
+                c.db.settings.steam_auto_start_offline,
+                c.db.settings.steam_start_minimized,
+                steam_choice,
+            )?;
+            let launch = (|| -> Result<(StateView, std::fs::File, Child)> {
+                begin_vfs_run(c, &g, &staging)?;
+                let watched = std::fs::File::open(&staging.paths.lock)?;
+                let child = spawn_staged_game(&g, &staging, &spec)?;
+                drop(operation);
+                let state = c.state_view();
+                Ok((state, watched, child))
+            })();
+            match launch {
+                Ok((state, watched, child)) => {
+                    spawn_process_watcher(
+                        app.clone(),
+                        app_core.clone(),
+                        g.root(),
+                        staging,
+                        watched,
+                        child,
+                        steam_restore,
+                    );
+                    Ok(state)
+                }
+                Err(error) => Err(rollback_steam_launch(&steam_restore, error)),
+            }
         })();
         if result.is_err() {
             staging::launch::end_run(&app_core.staging_watch);
@@ -1059,6 +1092,20 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         result
     })
     .await
+}
+
+fn rollback_steam_launch(
+    record: &steam::SteamRunRestore,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    match steam::restore_after_game(record) {
+        Ok(()) => error,
+        Err(restore_error) => error.context(tr!(
+            "Steam rollback after the failed launch also failed: {restore:#}",
+            "Не удалось откатить изменения Steam после ошибки запуска: {restore:#}",
+            restore = restore_error
+        )),
+    }
 }
 
 fn spawn_staged_game(
@@ -1285,7 +1332,15 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             let (watched, child) = launch_tool_run(c, &game, &staging, &tool, command)?;
             drop(operation);
             let state = c.state_view();
-            spawn_process_watcher(app.clone(), app_core.clone(), game.root(), staging, watched, child);
+            spawn_process_watcher(
+                app.clone(),
+                app_core.clone(),
+                game.root(),
+                staging,
+                watched,
+                child,
+                steam::SteamRunRestore::unmanaged(),
+            );
             Ok(state)
         })();
         if result.is_err() {
@@ -1468,6 +1523,7 @@ fn spawn_process_watcher(
     staging: staging::state::Staging,
     watched: std::fs::File,
     child: Child,
+    steam_restore: steam::SteamRunRestore,
 ) {
     let process = WatchedProcess::register(&app_core, watched, child);
     std::thread::spawn(move || {
@@ -1477,6 +1533,18 @@ fn spawn_process_watcher(
             || wait_for_owned_shutdown(&staging),
             |kind, message| notice(&app, kind, message),
         );
+        if let Err(error) = steam::restore_after_game(&steam_restore) {
+            eprintln!("steam: restore failed: {error:#}");
+            notice(
+                &app,
+                "error",
+                tr!(
+                    "Could not restore Steam after the game exited: {error:#}",
+                    "Не удалось восстановить Steam после выхода из игры: {error:#}",
+                    error = error
+                ),
+            );
+        }
         let _ = app.emit("state-changed", ());
     });
 }
@@ -4846,18 +4914,48 @@ pub fn run_cli() -> Result<()> {
                 staging.ensure_run_stopped()?;
                 vfs::shim::ensure_shim(&core.paths.data)?;
                 prepare_game_saves(&spec, &game, &core.paths.data)?;
-                begin_vfs_run(&mut core, &game, &staging)?;
-                let watched = std::fs::File::open(&staging.paths.lock)?;
-                let mut child = spawn_staged_game(&game, &staging, &spec)?;
-                drop(operation);
-                let status = child.wait()?;
-                wait_for_owned_shutdown(&staging);
-                let _operation = staging.lock_operation()?;
-                staging.finish_watched_run_locked(&game.root(), &watched)?;
-                if !status.success() {
-                    bail!("The Proton launch did not exit successfully");
+                let steam_restore = steam::prepare_launch(
+                    game.platform,
+                    core.db.settings.steam_auto_start_offline,
+                    core.db.settings.steam_start_minimized,
+                    None,
+                )?;
+                let outcome = (|| -> Result<ExitStatus> {
+                    begin_vfs_run(&mut core, &game, &staging)?;
+                    let watched = std::fs::File::open(&staging.paths.lock)?;
+                    let mut child = spawn_staged_game(&game, &staging, &spec)?;
+                    drop(operation);
+                    let status = child.wait()?;
+                    wait_for_owned_shutdown(&staging);
+                    {
+                        let _operation = staging.lock_operation()?;
+                        staging.finish_watched_run_locked(&game.root(), &watched)?;
+                    }
+                    Ok(status)
+                })();
+                let restore = steam::restore_after_game(&steam_restore);
+                match (outcome, restore) {
+                    (Ok(status), Ok(())) => {
+                        if !status.success() {
+                            bail!("The Proton launch did not exit successfully");
+                        }
+                        return Ok(());
+                    }
+                    (Err(error), Ok(())) => return Err(error),
+                    (Ok(_), Err(restore_error)) => {
+                        return Err(restore_error.context(tr!(
+                            "Steam restore failed after the game exited.",
+                            "Не удалось восстановить Steam после выхода из игры."
+                        )));
+                    }
+                    (Err(error), Err(restore_error)) => {
+                        return Err(error.context(tr!(
+                            "Steam restore after the failed launch also failed: {restore:#}",
+                            "Не удалось восстановить Steam после ошибки запуска: {restore:#}",
+                            restore = restore_error
+                        )));
+                    }
                 }
-                return Ok(());
             }
             let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
             match sub {
@@ -5141,6 +5239,7 @@ pub fn run() {
             set_game_path,
             save_settings,
             set_mod_library,
+            steam_launch_check,
             run_game,
             run_tool,
             stop_run,

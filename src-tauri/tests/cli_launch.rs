@@ -428,6 +428,47 @@ fn enabled_mangohud_dry_runs_report_env_without_writing_config() {
 }
 
 #[test]
+fn steam_dry_runs_never_touch_steam_config_or_launch_script() {
+    let fixture = launch_fixture("steam");
+    let loginusers = "\"users\"\n{\n\t\"222\"\n\t{\n\t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"100\"\n\t\t\"WantsOfflineMode\"\t\t\"0\"\n\t}\n}\n";
+    let config_dir = fixture.steam_root.join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let config_path = config_dir.join("loginusers.vdf");
+    std::fs::write(&config_path, loginusers).unwrap();
+    let marker = fixture.root.join("steam-script-ran");
+    write_executable(
+        &fixture.steam_root.join("steam.sh"),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", marker.display()),
+    );
+    rewrite_state(&fixture, |state| {
+        state["settings"]["steamAutoStartOffline"] = serde_json::json!(true);
+        state["settings"]["steamStartMinimized"] = serde_json::json!(true);
+    });
+
+    for args in [
+        &["launch", "--dry-run"][..],
+        &["vfs", "launch", "--dry-run"][..],
+    ] {
+        let (success, _stdout, stderr) = dry_run(&fixture, args);
+        assert!(success, "{args:?} failed: {stderr}");
+        assert!(
+            !marker.exists(),
+            "{args:?} must not run the Steam launch script"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            loginusers,
+            "{args:?} must not change loginusers.vdf"
+        );
+        assert!(
+            !fixture.data.join("steam-backups").exists(),
+            "{args:?} must not create Steam backups"
+        );
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
 fn enabled_mangohud_launch_writes_config_before_spawn_check() {
     let fixture = launch_fixture("gog");
     rewrite_state(&fixture, |state| {

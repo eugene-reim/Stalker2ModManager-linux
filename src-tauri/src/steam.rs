@@ -1,9 +1,14 @@
-//! Native Steam client detection and `config/loginusers.vdf` handling.
+//! Native Steam client detection, `config/loginusers.vdf`, launch planning and
+//! download detection.
+use crate::model::Platform;
 use crate::tr;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 const NATIVE_CLIENT_DIRS: [&str; 3] = [".steam/steam", ".local/share/Steam", ".steam/root"];
 const FLATPAK_MARKER: &str = ".var/app/com.valvesoftware.Steam";
@@ -540,15 +545,751 @@ fn set_wants_offline_in(home: &Path, proc_root: &Path, data_dir: &Path, value: b
     let permissions = std::fs::metadata(&config_path)
         .ok()
         .map(|meta| meta.permissions());
-    crate::util::write_bytes(
-        &data_dir.join("steam-backups/loginusers.vdf"),
-        original.as_bytes(),
-    )?;
+    let backup_path = data_dir.join("steam-backups/loginusers.vdf");
+    if !backup_path.exists() {
+        crate::util::write_bytes(&backup_path, original.as_bytes())?;
+    }
     crate::util::write_bytes(&config_path, updated.as_bytes())?;
     if let Some(permissions) = permissions {
         let _ = std::fs::set_permissions(&config_path, permissions);
     }
     Ok(())
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamLaunchChoice {
+    Auto,
+    RestartOffline,
+    ContinueOnline,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamDownloadState {
+    Downloading,
+    Queued,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamDownload {
+    pub app_id: u32,
+    pub name: String,
+    pub state: SteamDownloadState,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamLaunchCheck {
+    pub client: SteamClientState,
+    pub downloads: Vec<SteamDownload>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SteamRunRestore {
+    pub managed: bool,
+    pub original_wants_offline: Option<bool>,
+    pub was_running_before: bool,
+    pub minimized: bool,
+}
+
+impl SteamRunRestore {
+    pub fn unmanaged() -> Self {
+        Self::default()
+    }
+}
+
+trait SteamRuntime {
+    fn client_state(&self) -> SteamClientState;
+    fn wants_offline(&self) -> Option<bool>;
+    fn set_wants_offline(&self, value: bool) -> Result<()>;
+    fn start_client(&self, minimized: bool) -> Result<()>;
+    fn shutdown_client(&self) -> Result<()>;
+    fn wait_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+pub fn launch_check() -> SteamLaunchCheck {
+    match home_dir() {
+        Some(home) => launch_check_in(&home, Path::new("/proc")),
+        None => SteamLaunchCheck {
+            client: SteamClientState::NotFound,
+            downloads: Vec::new(),
+        },
+    }
+}
+
+fn launch_check_in(home: &Path, proc_root: &Path) -> SteamLaunchCheck {
+    let client = client_state_in(home, proc_root);
+    let downloads = if matches!(
+        client,
+        SteamClientState::RunningOnline | SteamClientState::RunningOffline
+    ) {
+        native_client_root_in(home)
+            .map(|root| detect_downloads_in(&root))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    SteamLaunchCheck { client, downloads }
+}
+
+const STATE_UPDATE_REQUIRED: u64 = 1 << 1;
+const STATE_UPDATE_QUEUED: u64 = 1 << 3;
+const STATE_UPDATE_RUNNING: u64 = 1 << 8;
+const STATE_UPDATE_PAUSED: u64 = 1 << 9;
+const STATE_UPDATE_STARTED: u64 = 1 << 10;
+const STATE_UPDATE_STAGING: u64 = 1 << 12;
+const STATE_UPDATE_VALIDATING: u64 = 1 << 13;
+
+#[derive(Clone, Debug)]
+struct AppManifest {
+    app_id: u32,
+    name: String,
+    flags: u64,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+}
+
+fn collect_vdf_paths(block: &Block, tokens: &[Token], out: &mut Vec<PathBuf>) {
+    for entry in &block.entries {
+        if let Some(value_token) = entry.value_token {
+            if entry.key.eq_ignore_ascii_case("path") {
+                if let Some(token) = tokens.get(value_token) {
+                    let value = token.text.trim();
+                    if !value.is_empty() {
+                        out.push(PathBuf::from(value));
+                    }
+                }
+            }
+        }
+        if let Some(child) = &entry.block {
+            collect_vdf_paths(child, tokens, out);
+        }
+    }
+}
+
+fn library_roots(root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    let libraryfolders = root.join("steamapps/libraryfolders.vdf");
+    if let Ok(text) = std::fs::read_to_string(libraryfolders) {
+        if let Ok(parsed) = parse_vdf(&text) {
+            let mut paths = Vec::new();
+            collect_vdf_paths(&parsed.root, &parsed.tokens, &mut paths);
+            roots.extend(paths);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    roots.retain(|path| seen.insert(path.clone()));
+    roots
+}
+
+fn manifest_id_from_name(name: &str) -> Option<u32> {
+    name.strip_prefix("appmanifest_")?
+        .strip_suffix(".acf")?
+        .parse()
+        .ok()
+}
+
+fn parse_manifest_int(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        value.parse().ok()
+    }
+}
+
+fn parse_appmanifest(path: &Path, fallback_id: u32) -> Option<AppManifest> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed = parse_vdf(&text).ok()?;
+    let app_state = parsed
+        .root
+        .entries
+        .iter()
+        .find(|entry| entry.key.eq_ignore_ascii_case("AppState"))
+        .and_then(|entry| entry.block.as_ref())
+        .unwrap_or(&parsed.root);
+    let app_id = value_for(app_state, &parsed.tokens, "appid")
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(fallback_id);
+    let name = value_for(app_state, &parsed.tokens, "name")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("App {app_id}"));
+    let flags = value_for(app_state, &parsed.tokens, "StateFlags")
+        .and_then(parse_manifest_int)
+        .unwrap_or(0);
+    let downloaded_bytes = value_for(app_state, &parsed.tokens, "BytesDownloaded")
+        .and_then(parse_manifest_int)
+        .unwrap_or(0);
+    let total_bytes = value_for(app_state, &parsed.tokens, "BytesToDownload")
+        .and_then(parse_manifest_int)
+        .unwrap_or(0);
+    Some(AppManifest {
+        app_id,
+        name,
+        flags,
+        downloaded_bytes,
+        total_bytes,
+    })
+}
+
+fn collect_manifests(roots: &[PathBuf]) -> BTreeMap<u32, AppManifest> {
+    let mut manifests = BTreeMap::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root.join("steamapps")) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+            let Some(fallback_id) = manifest_id_from_name(name) else {
+                continue;
+            };
+            if let Some(manifest) = parse_appmanifest(&path, fallback_id) {
+                manifests.entry(manifest.app_id).or_insert(manifest);
+            }
+        }
+    }
+    manifests
+}
+
+fn manifest_download_state(flags: u64) -> Option<SteamDownloadState> {
+    let active = flags & (STATE_UPDATE_RUNNING | STATE_UPDATE_STAGING | STATE_UPDATE_VALIDATING);
+    if flags & STATE_UPDATE_PAUSED != 0 && active == 0 {
+        return None;
+    }
+    if active != 0 || flags & STATE_UPDATE_STARTED != 0 {
+        return Some(SteamDownloadState::Downloading);
+    }
+    if flags & (STATE_UPDATE_QUEUED | STATE_UPDATE_REQUIRED) != 0 {
+        return Some(SteamDownloadState::Queued);
+    }
+    None
+}
+
+fn downloading_app_ids(root: &Path) -> BTreeSet<u32> {
+    let Ok(entries) = std::fs::read_dir(root.join("steamapps/downloading")) else {
+        return BTreeSet::new();
+    };
+    let mut ids = BTreeSet::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(app_id) = name.parse::<u32>() else {
+            continue;
+        };
+        let path = entry.path();
+        let non_empty = match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => std::fs::read_dir(&path)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false),
+            Ok(meta) if meta.is_file() => meta.len() > 0,
+            _ => false,
+        };
+        if non_empty {
+            ids.insert(app_id);
+        }
+    }
+    ids
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogDownloadState {
+    Active,
+    Queued,
+    Paused,
+    Idle,
+}
+
+fn classify_log_state(text: &str) -> Option<LogDownloadState> {
+    let text = text.to_ascii_lowercase();
+    if text.contains("paused") {
+        return Some(LogDownloadState::Paused);
+    }
+    if text.contains("queued") || text.contains("update required") {
+        return Some(LogDownloadState::Queued);
+    }
+    if text.contains("running")
+        || text.contains("downloading")
+        || text.contains("started")
+        || text.contains("staging")
+        || text.contains("validating")
+    {
+        return Some(LogDownloadState::Active);
+    }
+    if text.contains("fully installed")
+        || text.contains("completed")
+        || text.contains("none")
+        || text.contains("idle")
+    {
+        return Some(LogDownloadState::Idle);
+    }
+    None
+}
+
+fn parse_appid_marker(lower: &str, marker: &str) -> Option<u32> {
+    let index = lower.find(marker)?;
+    let rest = &lower[index + marker.len()..];
+    let rest = rest.trim_start_matches([':', ' ', '\t']);
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn parse_content_log_line(line: &str) -> Option<(u32, LogDownloadState)> {
+    let lower = line.to_ascii_lowercase();
+    let app_id = parse_appid_marker(&lower, "appid")
+        .or_else(|| parse_appid_marker(&lower, "downloading item"))?;
+    if let Some((_, after)) = lower.split_once("->") {
+        return classify_log_state(after.trim()).map(|state| (app_id, state));
+    }
+    if lower.contains("downloading item") {
+        return Some((app_id, LogDownloadState::Active));
+    }
+    classify_log_state(&lower).map(|state| (app_id, state))
+}
+
+fn parse_content_log(root: &Path) -> BTreeMap<u32, LogDownloadState> {
+    let Ok(text) = std::fs::read_to_string(root.join("logs/content_log.txt")) else {
+        return BTreeMap::new();
+    };
+    let mut latest = BTreeMap::new();
+    for line in text.lines() {
+        if let Some((app_id, state)) = parse_content_log_line(line) {
+            latest.insert(app_id, state);
+        }
+    }
+    latest
+}
+
+fn detect_downloads_in(root: &Path) -> Vec<SteamDownload> {
+    let roots = library_roots(root);
+    let manifests = collect_manifests(&roots);
+    let mut states: BTreeMap<u32, SteamDownloadState> = BTreeMap::new();
+    let mut paused_manifests: BTreeSet<u32> = BTreeSet::new();
+    for (app_id, manifest) in &manifests {
+        let active = manifest.flags
+            & (STATE_UPDATE_RUNNING | STATE_UPDATE_STAGING | STATE_UPDATE_VALIDATING);
+        if manifest.flags & STATE_UPDATE_PAUSED != 0 && active == 0 {
+            paused_manifests.insert(*app_id);
+            continue;
+        }
+        if let Some(state) = manifest_download_state(manifest.flags) {
+            states.insert(*app_id, state);
+        }
+    }
+    for library in &roots {
+        for app_id in downloading_app_ids(library) {
+            if paused_manifests.contains(&app_id) {
+                continue;
+            }
+            states
+                .entry(app_id)
+                .or_insert(SteamDownloadState::Downloading);
+        }
+    }
+    for (app_id, state) in parse_content_log(root) {
+        match state {
+            LogDownloadState::Idle | LogDownloadState::Paused => {
+                states.remove(&app_id);
+            }
+            LogDownloadState::Active => {
+                if !paused_manifests.contains(&app_id) {
+                    states.insert(app_id, SteamDownloadState::Downloading);
+                }
+            }
+            LogDownloadState::Queued => {
+                if !paused_manifests.contains(&app_id) {
+                    states.insert(app_id, SteamDownloadState::Queued);
+                }
+            }
+        }
+    }
+    states
+        .into_iter()
+        .map(|(app_id, state)| {
+            let (name, downloaded_bytes, total_bytes) = match manifests.get(&app_id) {
+                Some(manifest) => (
+                    manifest.name.clone(),
+                    manifest.downloaded_bytes,
+                    manifest.total_bytes,
+                ),
+                None => (format!("App {app_id}"), 0, 0),
+            };
+            SteamDownload {
+                app_id,
+                name,
+                state,
+                downloaded_bytes,
+                total_bytes,
+            }
+        })
+        .collect()
+}
+
+pub fn prepare_launch(
+    platform: Platform,
+    auto_start_offline: bool,
+    start_minimized: bool,
+    choice: Option<SteamLaunchChoice>,
+) -> Result<SteamRunRestore> {
+    prepare_launch_with(
+        &NativeSteamRuntime,
+        platform,
+        auto_start_offline,
+        start_minimized,
+        choice,
+    )
+}
+
+fn prepare_launch_with(
+    runtime: &dyn SteamRuntime,
+    platform: Platform,
+    auto_start_offline: bool,
+    start_minimized: bool,
+    choice: Option<SteamLaunchChoice>,
+) -> Result<SteamRunRestore> {
+    if platform != Platform::Steam || !auto_start_offline {
+        return Ok(SteamRunRestore::unmanaged());
+    }
+    let state = runtime.client_state();
+    if state == SteamClientState::NotFound {
+        return Ok(SteamRunRestore::unmanaged());
+    }
+    let choice = choice.unwrap_or(SteamLaunchChoice::Auto);
+    match (state, choice) {
+        (_, SteamLaunchChoice::ContinueOnline) => Ok(SteamRunRestore::unmanaged()),
+        (SteamClientState::RunningOffline, _) => Ok(SteamRunRestore::unmanaged()),
+        (SteamClientState::NotFound, _) => Ok(SteamRunRestore::unmanaged()),
+        (SteamClientState::Stopped, SteamLaunchChoice::Auto)
+        | (SteamClientState::Stopped, SteamLaunchChoice::RestartOffline) => {
+            start_stopped_steam_offline(runtime, start_minimized)
+        }
+        (SteamClientState::RunningOnline, SteamLaunchChoice::Auto) => {
+            bail!(tr!(
+                "Steam is running online. Restart Steam in offline mode or choose to continue online.",
+                "Steam запущен в обычном режиме. Перезапустите Steam в офлайн-режиме или выберите продолжение в обычном режиме."
+            ))
+        }
+        (SteamClientState::RunningOnline, SteamLaunchChoice::RestartOffline) => {
+            restart_steam_offline(runtime, start_minimized)
+        }
+    }
+}
+
+fn start_stopped_steam_offline(
+    runtime: &dyn SteamRuntime,
+    minimized: bool,
+) -> Result<SteamRunRestore> {
+    let original = runtime.wants_offline().ok_or_else(|| {
+        anyhow!(tr!(
+            "Could not read the current Steam offline mode.",
+            "Не удалось определить текущий офлайн-режим Steam."
+        ))
+    })?;
+    let record = SteamRunRestore {
+        managed: true,
+        original_wants_offline: Some(original),
+        was_running_before: false,
+        minimized,
+    };
+    let mut config_changed = false;
+    let result = (|| -> Result<()> {
+        runtime.set_wants_offline(true).context(tr!(
+            "Could not prepare Steam offline mode.",
+            "Не удалось подготовить офлайн-режим Steam."
+        ))?;
+        config_changed = true;
+        runtime
+            .start_client(minimized)
+            .context(tr!("Could not start Steam.", "Не удалось запустить Steam."))?;
+        if !wait_for_mode(runtime, WaitTarget::Offline) {
+            bail!(tr!(
+                "Steam did not start in offline mode in time.",
+                "Steam не запустился в офлайн-режиме вовремя."
+            ));
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(record),
+        Err(error) => Err(rollback_error(runtime, &record, config_changed, error)),
+    }
+}
+
+fn restart_steam_offline(runtime: &dyn SteamRuntime, minimized: bool) -> Result<SteamRunRestore> {
+    let original = runtime.wants_offline().ok_or_else(|| {
+        anyhow!(tr!(
+            "Could not read the current Steam offline mode.",
+            "Не удалось определить текущий офлайн-режим Steam."
+        ))
+    })?;
+    let record = SteamRunRestore {
+        managed: true,
+        original_wants_offline: Some(original),
+        was_running_before: true,
+        minimized,
+    };
+    let mut config_changed = false;
+    let result = (|| -> Result<()> {
+        runtime
+            .shutdown_client()
+            .context(tr!("Could not stop Steam.", "Не удалось закрыть Steam."))?;
+        if !wait_for_mode(runtime, WaitTarget::Stopped) {
+            bail!(tr!(
+                "Steam did not stop in time.",
+                "Steam не закрылся вовремя."
+            ));
+        }
+        runtime.set_wants_offline(true).context(tr!(
+            "Could not prepare Steam offline mode.",
+            "Не удалось подготовить офлайн-режим Steam."
+        ))?;
+        config_changed = true;
+        runtime
+            .start_client(minimized)
+            .context(tr!("Could not start Steam.", "Не удалось запустить Steam."))?;
+        if !wait_for_mode(runtime, WaitTarget::Offline) {
+            bail!(tr!(
+                "Steam did not start in offline mode in time.",
+                "Steam не запустился в офлайн-режиме вовремя."
+            ));
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(record),
+        Err(error) => Err(rollback_error(runtime, &record, config_changed, error)),
+    }
+}
+
+fn rollback_error(
+    runtime: &dyn SteamRuntime,
+    record: &SteamRunRestore,
+    config_changed: bool,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    match restore_internal(runtime, record, config_changed) {
+        Ok(()) => error,
+        Err(rollback) => error.context(tr!(
+            "Steam rollback also failed: {rollback:#}",
+            "Не удалось откатить изменения Steam: {rollback:#}",
+            rollback = rollback
+        )),
+    }
+}
+
+pub fn restore_after_game(record: &SteamRunRestore) -> Result<()> {
+    restore_after_game_with(record, &NativeSteamRuntime)
+}
+
+fn restore_after_game_with(record: &SteamRunRestore, runtime: &dyn SteamRuntime) -> Result<()> {
+    if !record.managed {
+        return Ok(());
+    }
+    restore_internal(runtime, record, true)
+}
+
+fn restore_internal(
+    runtime: &dyn SteamRuntime,
+    record: &SteamRunRestore,
+    config_changed: bool,
+) -> Result<()> {
+    if !record.managed {
+        return Ok(());
+    }
+    let original = record.original_wants_offline.unwrap_or(false);
+    let current = runtime.client_state();
+    if matches!(
+        current,
+        SteamClientState::RunningOnline | SteamClientState::RunningOffline
+    ) {
+        let running_matches_original = match original {
+            true => current == SteamClientState::RunningOffline,
+            false => current == SteamClientState::RunningOnline,
+        };
+        if record.was_running_before && !config_changed && running_matches_original {
+            return Ok(());
+        }
+        runtime
+            .shutdown_client()
+            .context(tr!("Could not stop Steam.", "Не удалось закрыть Steam."))?;
+        if !wait_for_mode(runtime, WaitTarget::Stopped) {
+            bail!(tr!(
+                "Steam did not stop in time.",
+                "Steam не закрылся вовремя."
+            ));
+        }
+    }
+    if config_changed {
+        runtime.set_wants_offline(original).context(tr!(
+            "Could not restore Steam offline mode.",
+            "Не удалось восстановить офлайн-режим Steam."
+        ))?;
+    }
+    if record.was_running_before {
+        runtime
+            .start_client(record.minimized)
+            .context(tr!("Could not start Steam.", "Не удалось запустить Steam."))?;
+        let target = if original {
+            WaitTarget::Offline
+        } else {
+            WaitTarget::Online
+        };
+        if !wait_for_mode(runtime, target) {
+            bail!(tr!(
+                "Steam did not restart in time.",
+                "Steam не перезапустился вовремя."
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum WaitTarget {
+    Stopped,
+    Offline,
+    Online,
+}
+
+enum WaitProbe {
+    Ready,
+    Failed,
+    Pending,
+}
+
+fn wait_for_mode(runtime: &dyn SteamRuntime, target: WaitTarget) -> bool {
+    let timeout = runtime.wait_timeout();
+    let start = Instant::now();
+    loop {
+        let probe = match (target, runtime.client_state()) {
+            (WaitTarget::Stopped, SteamClientState::Stopped) => WaitProbe::Ready,
+            (WaitTarget::Stopped, _) => WaitProbe::Pending,
+            (WaitTarget::Offline, SteamClientState::RunningOffline) => WaitProbe::Ready,
+            (WaitTarget::Offline, SteamClientState::RunningOnline) => WaitProbe::Failed,
+            (WaitTarget::Offline, _) => WaitProbe::Pending,
+            (WaitTarget::Online, SteamClientState::RunningOnline) => WaitProbe::Ready,
+            (WaitTarget::Online, SteamClientState::RunningOffline) => WaitProbe::Failed,
+            (WaitTarget::Online, _) => WaitProbe::Pending,
+        };
+        match probe {
+            WaitProbe::Ready => return true,
+            WaitProbe::Failed => return false,
+            WaitProbe::Pending => {}
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return false;
+        }
+        std::thread::sleep((timeout - elapsed).min(Duration::from_millis(200)));
+    }
+}
+
+fn steam_script() -> Result<PathBuf> {
+    let root = native_client_root().ok_or_else(|| {
+        anyhow!(tr!(
+            "Native Steam client not found.",
+            "Нативный клиент Steam не найден."
+        ))
+    })?;
+    let script = root.join("steam.sh");
+    if script.is_file() {
+        return Ok(script);
+    }
+    if let Some(home) = home_dir() {
+        let fallback = home.join(".steam/steam.sh");
+        if fallback.is_file() {
+            return Ok(fallback);
+        }
+    }
+    bail!(tr!(
+        "Steam launch script was not found at {path}.",
+        "Скрипт запуска Steam не найден: {path}.",
+        path = script.display()
+    ))
+}
+
+fn start_command(script: &Path, minimized: bool) -> std::process::Command {
+    let mut command = crate::util::external_command(script);
+    if minimized {
+        command.arg("-silent");
+    }
+    command
+}
+
+fn shutdown_command(script: &Path) -> std::process::Command {
+    let mut command = crate::util::external_command(script);
+    command.arg("-shutdown");
+    command
+}
+
+fn spawn_detached(mut command: std::process::Command, error_message: String) -> Result<()> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().with_context(|| error_message)?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn start_steam(minimized: bool) -> Result<()> {
+    let script = steam_script()?;
+    spawn_detached(
+        start_command(&script, minimized),
+        tr!("Could not start Steam.", "Не удалось запустить Steam."),
+    )
+}
+
+fn shutdown_steam() -> Result<()> {
+    let script = steam_script()?;
+    spawn_detached(
+        shutdown_command(&script),
+        tr!("Could not stop Steam.", "Не удалось закрыть Steam."),
+    )
+}
+
+struct NativeSteamRuntime;
+
+impl SteamRuntime for NativeSteamRuntime {
+    fn client_state(&self) -> SteamClientState {
+        client_state()
+    }
+
+    fn wants_offline(&self) -> Option<bool> {
+        wants_offline()
+    }
+
+    fn set_wants_offline(&self, value: bool) -> Result<()> {
+        set_wants_offline(value)
+    }
+
+    fn start_client(&self, minimized: bool) -> Result<()> {
+        start_steam(minimized)
+    }
+
+    fn shutdown_client(&self) -> Result<()> {
+        shutdown_steam()
+    }
 }
 
 #[cfg(test)]
@@ -741,7 +1482,7 @@ mod tests {
     }
 
     #[test]
-    fn set_wants_offline_rewrites_only_active_user_and_makes_backup() {
+    fn set_wants_offline_rewrites_only_active_user_and_preserves_first_backup() {
         let home = temp_dir("set");
         let root = make_client(&home);
         write_loginusers(&root, LOGINUSERS);
@@ -766,7 +1507,8 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(data.join("steam-backups/loginusers.vdf")).unwrap(),
-            LOGINUSERS_OFFLINE
+            LOGINUSERS,
+            "the original user backup must not be replaced by S2MM's temporary offline edit"
         );
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(data).unwrap();
@@ -842,5 +1584,660 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(proc_root).unwrap();
+    }
+
+    use crate::model::Platform;
+    use std::cell::{Cell, RefCell};
+
+    struct FakeSteam {
+        state: RefCell<SteamClientState>,
+        wants: RefCell<Option<bool>>,
+        calls: RefCell<Vec<String>>,
+        fail_start: Cell<u8>,
+        fail_shutdown: Cell<u8>,
+        fail_set: Cell<u8>,
+        shutdown_noop: Cell<bool>,
+        start_override: RefCell<Option<SteamClientState>>,
+        wait_timeout: Cell<Duration>,
+    }
+
+    impl FakeSteam {
+        fn new(state: SteamClientState, wants: Option<bool>) -> Self {
+            Self {
+                state: RefCell::new(state),
+                wants: RefCell::new(wants),
+                calls: RefCell::new(Vec::new()),
+                fail_start: Cell::new(0),
+                fail_shutdown: Cell::new(0),
+                fail_set: Cell::new(0),
+                shutdown_noop: Cell::new(false),
+                start_override: RefCell::new(None),
+                wait_timeout: Cell::new(Duration::from_millis(10)),
+            }
+        }
+
+        fn fail_next_start(&self) {
+            self.fail_start.set(self.fail_start.get() + 1);
+        }
+
+        fn fail_next_shutdown(&self) {
+            self.fail_shutdown.set(self.fail_shutdown.get() + 1);
+        }
+
+        fn fail_next_set(&self) {
+            self.fail_set.set(self.fail_set.get() + 1);
+        }
+
+        fn state(&self) -> SteamClientState {
+            *self.state.borrow()
+        }
+
+        fn wants(&self) -> Option<bool> {
+            *self.wants.borrow()
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl SteamRuntime for FakeSteam {
+        fn client_state(&self) -> SteamClientState {
+            self.state()
+        }
+
+        fn wants_offline(&self) -> Option<bool> {
+            self.wants()
+        }
+
+        fn set_wants_offline(&self, value: bool) -> Result<()> {
+            self.calls.borrow_mut().push(format!("set:{value}"));
+            if self.fail_set.get() > 0 {
+                self.fail_set.set(self.fail_set.get() - 1);
+                bail!("set failed");
+            }
+            if matches!(
+                self.state(),
+                SteamClientState::RunningOnline | SteamClientState::RunningOffline
+            ) {
+                bail!("set while running");
+            }
+            *self.wants.borrow_mut() = Some(value);
+            Ok(())
+        }
+
+        fn start_client(&self, minimized: bool) -> Result<()> {
+            self.calls.borrow_mut().push(format!("start:{minimized}"));
+            if self.fail_start.get() > 0 {
+                self.fail_start.set(self.fail_start.get() - 1);
+                bail!("start failed");
+            }
+            let next = match self.start_override.borrow_mut().take() {
+                Some(state) => state,
+                None if self.wants() == Some(true) => SteamClientState::RunningOffline,
+                None => SteamClientState::RunningOnline,
+            };
+            *self.state.borrow_mut() = next;
+            Ok(())
+        }
+
+        fn shutdown_client(&self) -> Result<()> {
+            self.calls.borrow_mut().push("shutdown".into());
+            if self.fail_shutdown.get() > 0 {
+                self.fail_shutdown.set(self.fail_shutdown.get() - 1);
+                bail!("shutdown failed");
+            }
+            if !self.shutdown_noop.get() {
+                *self.state.borrow_mut() = SteamClientState::Stopped;
+            }
+            Ok(())
+        }
+
+        fn wait_timeout(&self) -> Duration {
+            self.wait_timeout.get()
+        }
+    }
+
+    fn write_appmanifest(
+        steamapps: &Path,
+        appid: u32,
+        name: &str,
+        flags: u64,
+        downloaded: u64,
+        total: u64,
+    ) {
+        std::fs::create_dir_all(steamapps).unwrap();
+        let content = format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{name}\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"BytesDownloaded\"\t\t\"{downloaded}\"\n\t\"BytesToDownload\"\t\t\"{total}\"\n}}\n"
+        );
+        std::fs::write(steamapps.join(format!("appmanifest_{appid}.acf")), content).unwrap();
+    }
+
+    fn write_content_log(root: &Path, body: &str) {
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::write(root.join("logs/content_log.txt"), body).unwrap();
+    }
+
+    fn write_partial_download(root: &Path, appid: u32) {
+        let dir = root.join(format!("steamapps/downloading/{appid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("partial.bin"), b"partial").unwrap();
+    }
+
+    fn write_library_folders(root: &Path, libraries: &[&Path]) {
+        let mut body = String::from("\"libraryfolders\"\n{\n");
+        for (index, library) in libraries.iter().enumerate() {
+            body.push_str(&format!(
+                "\t\"{}\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n",
+                index + 1,
+                library.display()
+            ));
+        }
+        body.push_str("}\n");
+        std::fs::create_dir_all(root.join("steamapps")).unwrap();
+        std::fs::write(root.join("steamapps/libraryfolders.vdf"), body).unwrap();
+    }
+
+    #[test]
+    fn steam_launch_types_serialize_and_deserialize_camel_case() {
+        for (text, want) in [
+            ("\"auto\"", SteamLaunchChoice::Auto),
+            ("\"restartOffline\"", SteamLaunchChoice::RestartOffline),
+            ("\"continueOnline\"", SteamLaunchChoice::ContinueOnline),
+        ] {
+            let got: SteamLaunchChoice = serde_json::from_str(text).unwrap();
+            assert_eq!(got, want);
+        }
+        assert!(serde_json::from_str::<SteamLaunchChoice>("\"restart_offline\"").is_err());
+
+        let check = SteamLaunchCheck {
+            client: SteamClientState::RunningOnline,
+            downloads: vec![SteamDownload {
+                app_id: 7,
+                name: "Game".into(),
+                state: SteamDownloadState::Downloading,
+                downloaded_bytes: 10,
+                total_bytes: 20,
+            }],
+        };
+        let value = serde_json::to_value(&check).unwrap();
+        assert_eq!(value["client"], "runningOnline");
+        assert_eq!(value["downloads"][0]["appId"], 7);
+        assert_eq!(value["downloads"][0]["name"], "Game");
+        assert_eq!(value["downloads"][0]["state"], "downloading");
+        assert_eq!(value["downloads"][0]["downloadedBytes"], 10);
+        assert_eq!(value["downloads"][0]["totalBytes"], 20);
+        assert_eq!(
+            serde_json::to_string(&SteamDownloadState::Queued).unwrap(),
+            "\"queued\""
+        );
+    }
+
+    #[test]
+    fn download_detection_uses_latest_content_log_state_per_app_id() {
+        let home = temp_dir("downloads-log");
+        let root = make_client(&home);
+        let steamapps = root.join("steamapps");
+        write_appmanifest(&steamapps, 100, "Finished", 256, 5, 100);
+        write_appmanifest(&steamapps, 200, "Paused", 256, 20, 100);
+        write_appmanifest(&steamapps, 300, "Running", 4, 10, 100);
+        write_appmanifest(&steamapps, 400, "Queued", 4, 0, 100);
+        write_content_log(
+            &root,
+            "[2024-01-01 10:00:00] AppID 100 state changed : Fully Installed -> Update Running\n\
+             [2024-01-01 10:00:01] AppID 100 state changed : Update Running -> Fully Installed\n\
+             [2024-01-01 10:00:02] AppID 200 state changed : Fully Installed -> Update Running\n\
+             [2024-01-01 10:00:03] AppID 200 state changed : Update Running -> Update Paused\n\
+             [2024-01-01 10:00:04] AppID 300 state changed : Fully Installed -> Update Running\n\
+             [2024-01-01 10:00:05] AppID 400 state changed : Fully Installed -> Update Queued\n\
+             [2024-01-01 10:00:06] AppID 500 state changed : Fully Installed -> Update Started\n",
+        );
+
+        let downloads = detect_downloads_in(&root);
+        assert_eq!(
+            downloads,
+            vec![
+                SteamDownload {
+                    app_id: 300,
+                    name: "Running".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 10,
+                    total_bytes: 100,
+                },
+                SteamDownload {
+                    app_id: 400,
+                    name: "Queued".into(),
+                    state: SteamDownloadState::Queued,
+                    downloaded_bytes: 0,
+                    total_bytes: 100,
+                },
+                SteamDownload {
+                    app_id: 500,
+                    name: "App 500".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                },
+            ]
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn download_detection_uses_manifests_downloading_dir_and_library_folders() {
+        let home = temp_dir("downloads-manifest");
+        let root = make_client(&home);
+        let steamapps = root.join("steamapps");
+        write_appmanifest(&steamapps, 500, "Running Game", 256, 40, 100);
+        write_appmanifest(&steamapps, 501, "Queued Game", 8, 0, 50);
+        write_appmanifest(&steamapps, 502, "Paused Game", 512 | 2, 30, 100);
+        write_appmanifest(&steamapps, 503, "Installed Game", 4, 100, 100);
+        write_appmanifest(&steamapps, 504, "Started Game", 1024 | 2, 1, 10);
+        write_appmanifest(&steamapps, 600, "Downloading Dir", 4, 0, 10);
+        write_appmanifest(&steamapps, 601, "Empty Dir", 4, 0, 10);
+        write_partial_download(&root, 600);
+        std::fs::create_dir_all(root.join("steamapps/downloading/601")).unwrap();
+        write_partial_download(&root, 502);
+
+        let library = home.join("SteamLibrary");
+        write_appmanifest(&library.join("steamapps"), 700, "Library Game", 256, 7, 70);
+        write_partial_download(&library, 700);
+        write_library_folders(&root, &[&library]);
+
+        let downloads = detect_downloads_in(&root);
+        assert_eq!(
+            downloads,
+            vec![
+                SteamDownload {
+                    app_id: 500,
+                    name: "Running Game".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 40,
+                    total_bytes: 100,
+                },
+                SteamDownload {
+                    app_id: 501,
+                    name: "Queued Game".into(),
+                    state: SteamDownloadState::Queued,
+                    downloaded_bytes: 0,
+                    total_bytes: 50,
+                },
+                SteamDownload {
+                    app_id: 504,
+                    name: "Started Game".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 1,
+                    total_bytes: 10,
+                },
+                SteamDownload {
+                    app_id: 600,
+                    name: "Downloading Dir".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 0,
+                    total_bytes: 10,
+                },
+                SteamDownload {
+                    app_id: 700,
+                    name: "Library Game".into(),
+                    state: SteamDownloadState::Downloading,
+                    downloaded_bytes: 7,
+                    total_bytes: 70,
+                },
+            ]
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn launch_check_returns_downloads_only_while_steam_is_running() {
+        let home = temp_dir("check-running");
+        let root = make_client(&home);
+        write_loginusers(&root, LOGINUSERS);
+        write_appmanifest(&root.join("steamapps"), 800, "Active Game", 256, 1, 2);
+        let proc_root = temp_dir("check-proc");
+
+        let stopped = launch_check_in(&home, &proc_root);
+        assert_eq!(stopped.client, SteamClientState::Stopped);
+        assert!(stopped.downloads.is_empty());
+
+        fake_running_steam(&home, &proc_root, 4242, &root.join("steam.pipe"));
+        let online = launch_check_in(&home, &proc_root);
+        assert_eq!(online.client, SteamClientState::RunningOnline);
+        assert_eq!(
+            online.downloads,
+            vec![SteamDownload {
+                app_id: 800,
+                name: "Active Game".into(),
+                state: SteamDownloadState::Downloading,
+                downloaded_bytes: 1,
+                total_bytes: 2,
+            }]
+        );
+
+        write_loginusers(&root, LOGINUSERS_OFFLINE);
+        let offline = launch_check_in(&home, &proc_root);
+        assert_eq!(offline.client, SteamClientState::RunningOffline);
+        assert_eq!(offline.downloads, online.downloads);
+
+        let missing = temp_dir("check-missing");
+        let not_found = launch_check_in(&missing, &proc_root);
+        assert_eq!(not_found.client, SteamClientState::NotFound);
+        assert!(not_found.downloads.is_empty());
+
+        std::fs::remove_dir_all(home).unwrap();
+        std::fs::remove_dir_all(proc_root).unwrap();
+        std::fs::remove_dir_all(missing).unwrap();
+    }
+
+    #[test]
+    fn steam_start_and_shutdown_commands_use_only_supported_flags() {
+        let script = Path::new("/tmp/steam.sh");
+        let normal = start_command(script, false);
+        assert_eq!(normal.get_program(), OsStr::new("/tmp/steam.sh"));
+        assert!(normal.get_args().next().is_none());
+        let silent = start_command(script, true);
+        let silent_args: Vec<_> = silent
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(silent_args, vec!["-silent"]);
+        let shutdown = shutdown_command(script);
+        let shutdown_args: Vec<_> = shutdown
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(shutdown_args, vec!["-shutdown"]);
+
+        for command in [&normal, &silent, &shutdown] {
+            let rendered = format!("{:?}", command);
+            for forbidden in ["-offline", "-offlinemode", "steam://"] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "unsupported Steam invocation: {rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prepare_launch_is_noop_for_non_steam_disabled_or_not_found() {
+        let cases = [
+            (Platform::Gog, true, SteamClientState::Stopped, None),
+            (Platform::Steam, false, SteamClientState::Stopped, None),
+            (Platform::Steam, true, SteamClientState::NotFound, None),
+            (
+                Platform::Steam,
+                true,
+                SteamClientState::RunningOnline,
+                Some(SteamLaunchChoice::ContinueOnline),
+            ),
+            (
+                Platform::Steam,
+                true,
+                SteamClientState::RunningOffline,
+                None,
+            ),
+            (
+                Platform::Steam,
+                true,
+                SteamClientState::RunningOffline,
+                Some(SteamLaunchChoice::RestartOffline),
+            ),
+        ];
+        for (platform, auto, state, choice) in cases {
+            let fake = FakeSteam::new(state, Some(false));
+            let record = prepare_launch_with(&fake, platform, auto, true, choice).unwrap();
+            assert_eq!(record, SteamRunRestore::unmanaged());
+            assert!(
+                fake.calls().is_empty(),
+                "no Steam side effects for {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_launch_starts_stopped_steam_offline_and_restore_stops_it() {
+        let fake = FakeSteam::new(SteamClientState::Stopped, Some(false));
+        let record = prepare_launch_with(&fake, Platform::Steam, true, true, None).unwrap();
+        assert_eq!(
+            record,
+            SteamRunRestore {
+                managed: true,
+                original_wants_offline: Some(false),
+                was_running_before: false,
+                minimized: true,
+            }
+        );
+        assert_eq!(fake.calls(), vec!["set:true", "start:true"]);
+        assert_eq!(fake.state(), SteamClientState::RunningOffline);
+        assert_eq!(fake.wants(), Some(true));
+
+        restore_after_game_with(&record, &fake).unwrap();
+        assert_eq!(fake.state(), SteamClientState::Stopped);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(
+            fake.calls(),
+            vec!["set:true", "start:true", "shutdown", "set:false"]
+        );
+    }
+
+    #[test]
+    fn prepare_launch_restarts_online_steam_offline_and_restores_it_online() {
+        let fake = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        let record = prepare_launch_with(
+            &fake,
+            Platform::Steam,
+            true,
+            true,
+            Some(SteamLaunchChoice::RestartOffline),
+        )
+        .unwrap();
+        assert_eq!(
+            record,
+            SteamRunRestore {
+                managed: true,
+                original_wants_offline: Some(false),
+                was_running_before: true,
+                minimized: true,
+            }
+        );
+        assert_eq!(fake.calls(), vec!["shutdown", "set:true", "start:true"]);
+        assert_eq!(fake.state(), SteamClientState::RunningOffline);
+        assert_eq!(fake.wants(), Some(true));
+
+        restore_after_game_with(&record, &fake).unwrap();
+        assert_eq!(fake.state(), SteamClientState::RunningOnline);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(
+            fake.calls(),
+            vec![
+                "shutdown",
+                "set:true",
+                "start:true",
+                "shutdown",
+                "set:false",
+                "start:true"
+            ]
+        );
+    }
+
+    #[test]
+    fn prepare_launch_running_online_with_auto_requires_a_choice() {
+        for choice in [None, Some(SteamLaunchChoice::Auto)] {
+            let fake = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+            let error =
+                prepare_launch_with(&fake, Platform::Steam, true, true, choice).unwrap_err();
+            assert!(
+                error.to_string().contains("Steam is running online"),
+                "unexpected error: {error:#}"
+            );
+            assert!(fake.calls().is_empty());
+            assert_eq!(fake.state(), SteamClientState::RunningOnline);
+        }
+    }
+
+    #[test]
+    fn prepare_launch_rolls_back_offline_preseed_when_start_fails() {
+        let fake = FakeSteam::new(SteamClientState::Stopped, Some(false));
+        fake.fail_next_start();
+        let error = prepare_launch_with(&fake, Platform::Steam, true, false, None).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("start failed"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::Stopped);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(fake.calls(), vec!["set:true", "start:false", "set:false"]);
+    }
+
+    #[test]
+    fn prepare_launch_rolls_back_when_started_online_instead_of_offline() {
+        let fake = FakeSteam::new(SteamClientState::Stopped, Some(false));
+        *fake.start_override.borrow_mut() = Some(SteamClientState::RunningOnline);
+        let error = prepare_launch_with(&fake, Platform::Steam, true, true, None).unwrap_err();
+        assert!(
+            error.to_string().contains("offline"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::Stopped);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(
+            fake.calls(),
+            vec!["set:true", "start:true", "shutdown", "set:false"]
+        );
+    }
+
+    #[test]
+    fn prepare_launch_rolls_back_restart_failures_to_online_steam() {
+        let start_failure = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        start_failure.fail_next_start();
+        assert!(prepare_launch_with(
+            &start_failure,
+            Platform::Steam,
+            true,
+            true,
+            Some(SteamLaunchChoice::RestartOffline)
+        )
+        .is_err());
+        assert_eq!(start_failure.state(), SteamClientState::RunningOnline);
+        assert_eq!(start_failure.wants(), Some(false));
+        assert_eq!(
+            start_failure.calls(),
+            vec![
+                "shutdown",
+                "set:true",
+                "start:true",
+                "set:false",
+                "start:true"
+            ]
+        );
+
+        let set_failure = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        set_failure.fail_next_set();
+        assert!(prepare_launch_with(
+            &set_failure,
+            Platform::Steam,
+            true,
+            false,
+            Some(SteamLaunchChoice::RestartOffline)
+        )
+        .is_err());
+        assert_eq!(set_failure.state(), SteamClientState::RunningOnline);
+        assert_eq!(set_failure.wants(), Some(false));
+        assert_eq!(
+            set_failure.calls(),
+            vec!["shutdown", "set:true", "start:false"]
+        );
+
+        let shutdown_failure = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        shutdown_failure.fail_next_shutdown();
+        assert!(prepare_launch_with(
+            &shutdown_failure,
+            Platform::Steam,
+            true,
+            false,
+            Some(SteamLaunchChoice::RestartOffline)
+        )
+        .is_err());
+        assert_eq!(shutdown_failure.state(), SteamClientState::RunningOnline);
+        assert_eq!(shutdown_failure.calls(), vec!["shutdown"]);
+    }
+
+    #[test]
+    fn prepare_launch_waits_bounded_for_steam_shutdown_and_rolls_back() {
+        let fake = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        fake.shutdown_noop.set(true);
+        fake.wait_timeout.set(Duration::ZERO);
+        let error = prepare_launch_with(
+            &fake,
+            Platform::Steam,
+            true,
+            false,
+            Some(SteamLaunchChoice::RestartOffline),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("stop") || error.to_string().contains("Steam"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::RunningOnline);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(fake.calls(), vec!["shutdown"]);
+    }
+
+    #[test]
+    fn restore_after_game_handles_steam_stopped_during_the_game() {
+        let stopped_with_managed = FakeSteam::new(SteamClientState::Stopped, Some(true));
+        let record = SteamRunRestore {
+            managed: true,
+            original_wants_offline: Some(false),
+            was_running_before: false,
+            minimized: true,
+        };
+        restore_after_game_with(&record, &stopped_with_managed).unwrap();
+        assert_eq!(stopped_with_managed.state(), SteamClientState::Stopped);
+        assert_eq!(stopped_with_managed.wants(), Some(false));
+        assert_eq!(stopped_with_managed.calls(), vec!["set:false"]);
+
+        let stopped_with_online_before = FakeSteam::new(SteamClientState::Stopped, Some(true));
+        let online_record = SteamRunRestore {
+            managed: true,
+            original_wants_offline: Some(false),
+            was_running_before: true,
+            minimized: false,
+        };
+        restore_after_game_with(&online_record, &stopped_with_online_before).unwrap();
+        assert_eq!(
+            stopped_with_online_before.state(),
+            SteamClientState::RunningOnline
+        );
+        assert_eq!(stopped_with_online_before.wants(), Some(false));
+        assert_eq!(
+            stopped_with_online_before.calls(),
+            vec!["set:false", "start:false"]
+        );
+    }
+
+    #[test]
+    fn restore_after_game_reports_failure_without_swallowing_it() {
+        let fake = FakeSteam::new(SteamClientState::RunningOffline, Some(true));
+        fake.fail_next_shutdown();
+        let record = SteamRunRestore {
+            managed: true,
+            original_wants_offline: Some(false),
+            was_running_before: false,
+            minimized: true,
+        };
+        let error = restore_after_game_with(&record, &fake).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("shutdown failed"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::RunningOffline);
+        assert_eq!(fake.wants(), Some(true));
+
+        let unmanaged = FakeSteam::new(SteamClientState::RunningOnline, Some(false));
+        restore_after_game_with(&SteamRunRestore::unmanaged(), &unmanaged).unwrap();
+        assert!(unmanaged.calls().is_empty());
     }
 }
