@@ -172,6 +172,7 @@ pub fn steam_compat_prefix(game_root: &Path) -> Option<PathBuf> {
 struct GameLocation {
     root: PathBuf,
     prefix: Option<PathBuf>,
+    platform: Platform,
 }
 
 #[cfg(not(test))]
@@ -204,6 +205,7 @@ fn location_snapshot() -> Option<GameLocation> {
         location.borrow().as_ref().map(|location| GameLocation {
             root: location.root.clone(),
             prefix: location.prefix.clone(),
+            platform: location.platform,
         })
     })
 }
@@ -213,11 +215,24 @@ fn restore_location(location: Option<GameLocation>) {
     GAME_LOCATION.with(|current| *current.borrow_mut() = location);
 }
 
+#[cfg(test)]
+pub(crate) fn with_test_location<R>(root: &Path, settings: &Settings, f: impl FnOnce() -> R) -> R {
+    let previous = location_snapshot();
+    remember_location(root, settings);
+    let result = f();
+    restore_location(previous);
+    result
+}
+
 fn location_for(root: &Path, settings: &Settings) -> GameLocation {
     let prefix = settings.game_profile.as_ref()
         .filter(|profile| Path::new(&profile.root) == root)
         .map(|profile| effective_prefix(Path::new(&profile.prefix)));
-    GameLocation { root: root.to_path_buf(), prefix }
+    let platform = match settings.platform {
+        Platform::Unknown => guess_platform(root),
+        p => p,
+    };
+    GameLocation { root: root.to_path_buf(), prefix, platform }
 }
 
 /// Sets the active game used by `local_appdata()` and `config_dir()`.
@@ -255,8 +270,59 @@ pub fn local_appdata() -> Option<PathBuf> {
     with_location(|location| local_appdata_at(location?))
 }
 
+/// Platform of the active game location, if a game was remembered.
+pub fn active_platform() -> Option<Platform> {
+    with_location(|location| location.map(|location| location.platform))
+}
+
+/// Host `%LOCALAPPDATA%` path for a saved launch profile.
+///
+/// Uses an existing user folder in the resolved prefix when present and falls
+/// back to the conventional Steam user path so redirects can be computed
+/// before the game has created its folders.
+pub fn launch_local_appdata(prefix: &Path, root: &Path) -> PathBuf {
+    let prefix = effective_prefix(prefix);
+    appdata_in_prefix(&prefix)
+        .or_else(|| wine_local_appdata(root))
+        .unwrap_or_else(|| prefix.join("drive_c/users/steamuser/AppData/Local"))
+}
+
+/// Host `Saved` root for a local appdata folder.
+pub fn saved_dir_at(local_appdata: &Path) -> PathBuf {
+    local_appdata.join("Stalker2/Saved")
+}
+
+/// Host save folder for a given Unreal online subsystem name.
+pub fn save_games_for_subsystem(local_appdata: &Path, subsystem: &str) -> PathBuf {
+    saved_dir_at(local_appdata)
+        .join(subsystem)
+        .join("SaveGames")
+}
+
+/// Canonical Steam save folder (`Saved/STEAM/SaveGames`).
+pub fn steam_save_games(local_appdata: &Path) -> PathBuf {
+    save_games_for_subsystem(local_appdata, "STEAM")
+}
+
+/// Canonical Steam-free fallback save folder (`Saved/NULL/SaveGames`).
+pub fn null_save_games(local_appdata: &Path) -> PathBuf {
+    save_games_for_subsystem(local_appdata, "NULL")
+}
+
+/// Host save folder for the platform's Unreal online subsystem.
+///
+/// Steam launches use `Saved/STEAM/SaveGames`; other platforms stay on the
+/// `Saved/NULL/SaveGames` fallback.
+pub fn save_games_at(local_appdata: &Path, platform: Platform) -> PathBuf {
+    if platform == Platform::Steam {
+        steam_save_games(local_appdata)
+    } else {
+        null_save_games(local_appdata)
+    }
+}
+
 fn local_appdata_at(location: &GameLocation) -> Option<PathBuf> {
-    let GameLocation { root, prefix } = location;
+    let GameLocation { root, prefix, .. } = location;
     if let Some(prefix) = prefix {
         return appdata_in_prefix(prefix);
     }
@@ -325,6 +391,47 @@ mod config_tests {
     use std::sync::Mutex;
 
     static LOCATION_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn save_games_use_platform_online_subsystem() {
+        let local = Path::new("/prefix/drive_c/users/steamuser/AppData/Local");
+        assert_eq!(
+            save_games_at(local, Platform::Steam),
+            local.join("Stalker2/Saved/STEAM/SaveGames")
+        );
+        for platform in [
+            Platform::Gog,
+            Platform::GamePass,
+            Platform::Epic,
+            Platform::Unknown,
+        ] {
+            assert_eq!(
+                save_games_at(local, platform),
+                local.join("Stalker2/Saved/NULL/SaveGames"),
+                "platform {platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_local_appdata_resolves_existing_user_folder_and_falls_back() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-launch-appdata-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        let root = base.join("steamapps/common/Game");
+        std::fs::create_dir_all(compat.join("pfx/drive_c")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let fallback = compat.join("pfx/drive_c/users/steamuser/AppData/Local");
+        assert_eq!(
+            launch_local_appdata(&compat, &root),
+            fallback,
+            "fallback path must be deterministic before folders exist"
+        );
+        let custom = compat.join("pfx/drive_c/users/alice/AppData/Local");
+        std::fs::create_dir_all(&custom).unwrap();
+        assert_eq!(launch_local_appdata(&compat, &root), custom);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn config_location_follows_platform_even_before_folder_exists() {

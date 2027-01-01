@@ -273,6 +273,8 @@ fn apply_vfs_env(
     game: &Path,
     paths: &VfsPaths<'_>,
     extra_paths: &[PathBuf],
+    save_redirects: &[String],
+    removed_env: &mut Vec<String>,
 ) -> Result<()> {
     let mut shared_paths = Vec::new();
     push_shared_path(&mut shared_paths, paths.data);
@@ -294,6 +296,14 @@ fn apply_vfs_env(
     env.insert("S2MM_VFS_LAYER".into(), paths.layer.to_string_lossy().into_owned());
     env.insert("S2MM_VFS_UPPER_ROOTS".into(), crate::roots::env_mapping());
     env.insert("S2MM_VFS_ALIAS".into(), vfs::shim::aliases(prefix, game).join("|"));
+    if save_redirects.is_empty() {
+        env.remove("S2MM_VFS_REDIRECTS");
+        if !removed_env.iter().any(|name| name == "S2MM_VFS_REDIRECTS") {
+            removed_env.push("S2MM_VFS_REDIRECTS".to_string());
+        }
+    } else {
+        env.insert("S2MM_VFS_REDIRECTS".into(), save_redirects.join("|"));
+    }
     Ok(())
 }
 
@@ -310,10 +320,15 @@ fn launch_spec_with_client_root(
     let game = Path::new(&profile.root);
     let exe = Path::new(&profile.exe);
     let (prefix, mut env) = profile_env(profile, platform, steam_client_root, dll_overrides);
-    apply_vfs_env(&mut env, profile, &prefix, game, &vfs_paths, &[])?;
+    let save_redirects = vfs::shim::redirects(&prefix, game, platform)?;
     let mut removed_env = Vec::new();
+    apply_vfs_env(&mut env, profile, &prefix, game, &vfs_paths, &[], &save_redirects, &mut removed_env)?;
     if let Some((settings, data)) = mangohud {
-        removed_env = crate::mangohud::apply_launch_env(&mut env, settings, &crate::mangohud::config_path(data));
+        for name in crate::mangohud::apply_launch_env(&mut env, settings, &crate::mangohud::config_path(data)) {
+            if !removed_env.iter().any(|existing| existing == &name) {
+                removed_env.push(name);
+            }
+        }
     }
 
     let mut argv = vec![umu.to_string_lossy().into_owned(), profile.exe.clone()];
@@ -411,7 +426,8 @@ fn tool_launch_spec_with_client_root(
     }
     shared_extras.push(work_dir.clone());
     let (prefix, mut env) = profile_env(profile, platform, steam_client_root, BTreeMap::new());
-    apply_vfs_env(&mut env, profile, &prefix, root, &vfs_paths, &shared_extras)?;
+    let mut removed_env = Vec::new();
+    apply_vfs_env(&mut env, profile, &prefix, root, &vfs_paths, &shared_extras, &[], &mut removed_env)?;
 
     let mut argv = match ext.as_str() {
         "sh" => vec!["sh".to_string(), program.to_string_lossy().into_owned()],
@@ -429,7 +445,7 @@ fn tool_launch_spec_with_client_root(
         argv,
         cwd: work_dir,
         env,
-        removed_env: Vec::new(),
+        removed_env,
     })
 }
 
@@ -775,11 +791,12 @@ mod tests {
                 "{platform:?}"
             );
             assert!(!spec.env.contains_key("MANGOHUD_CONFIG"), "{platform:?}");
-            assert_eq!(
-                spec.removed_env,
-                vec!["MANGOHUD_CONFIG".to_string()],
-                "{platform:?}"
-            );
+            let mut expected_removed = Vec::new();
+            if platform != Platform::Steam {
+                expected_removed.push("S2MM_VFS_REDIRECTS".to_string());
+            }
+            expected_removed.push("MANGOHUD_CONFIG".to_string());
+            assert_eq!(spec.removed_env, expected_removed, "{platform:?}");
             assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
         }
     }
@@ -822,7 +839,15 @@ mod tests {
                 "{platform:?}"
             );
             assert_eq!(spec.env["CUSTOM"], "1", "{platform:?}");
-            assert!(spec.removed_env.is_empty(), "{platform:?}");
+            if platform == Platform::Steam {
+                assert!(spec.removed_env.is_empty(), "{platform:?}");
+            } else {
+                assert_eq!(
+                    spec.removed_env,
+                    vec!["S2MM_VFS_REDIRECTS".to_string()],
+                    "{platform:?}"
+                );
+            }
             let command = spec.command();
             assert!(
                 !command
@@ -868,7 +893,13 @@ mod tests {
             Some((&settings, Path::new("/data"))),
         )
         .unwrap();
-        assert_eq!(spec.removed_env, vec!["MANGOHUD_CONFIG".to_string()]);
+        assert_eq!(
+            spec.removed_env,
+            vec![
+                "S2MM_VFS_REDIRECTS".to_string(),
+                "MANGOHUD_CONFIG".to_string()
+            ]
+        );
         let command = spec.command();
         assert!(
             command
@@ -876,6 +907,140 @@ mod tests {
                 .any(|(name, value)| name == "MANGOHUD_CONFIG" && value.is_none()),
             "enabled MangoHud launch must remove process-inherited MANGOHUD_CONFIG"
         );
+    }
+
+    #[test]
+    fn launch_and_tool_specs_remove_inherited_save_redirects_when_empty() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/home/player/prefix".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            ..GameProfile::default()
+        };
+        let vfs = || VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        };
+        let gog = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Gog,
+            "",
+            BTreeMap::new(),
+            vfs(),
+            None,
+        )
+        .unwrap();
+        assert!(!gog.env.contains_key("S2MM_VFS_REDIRECTS"));
+        assert!(
+            gog.removed_env.iter().any(|name| name == "S2MM_VFS_REDIRECTS"),
+            "non-Steam launch must remove inherited redirects: {:?}",
+            gog.removed_env
+        );
+        assert!(
+            gog.command()
+                .get_envs()
+                .any(|(name, value)| name == "S2MM_VFS_REDIRECTS" && value.is_none()),
+            "non-Steam command must env_remove inherited S2MM_VFS_REDIRECTS"
+        );
+
+        let steam = launch_spec(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Steam,
+            "",
+            BTreeMap::new(),
+            vfs(),
+            None,
+        )
+        .unwrap();
+        assert!(steam.env.contains_key("S2MM_VFS_REDIRECTS"));
+        assert!(
+            !steam.removed_env.iter().any(|name| name == "S2MM_VFS_REDIRECTS"),
+            "Steam launch must keep its redirect value: {:?}",
+            steam.removed_env
+        );
+        let steam_command = steam.command();
+        assert!(
+            steam_command
+                .get_envs()
+                .any(|(name, value)| name == "S2MM_VFS_REDIRECTS" && value.is_some()),
+            "Steam command must set S2MM_VFS_REDIRECTS"
+        );
+        assert!(
+            !steam_command
+                .get_envs()
+                .any(|(name, value)| name == "S2MM_VFS_REDIRECTS" && value.is_none()),
+            "Steam command must not remove its redirect value"
+        );
+
+        let tool = tool_launch_spec_with_client_root(
+            Some(Path::new("/usr/bin/umu-run")),
+            &profile,
+            Platform::Steam,
+            None,
+            Path::new("/games/Stalker 2/Tools/probe.sh"),
+            "",
+            Some(Path::new("/games/Stalker 2/Tools")),
+            vfs(),
+        )
+        .unwrap();
+        assert!(!tool.env.contains_key("S2MM_VFS_REDIRECTS"));
+        assert!(
+            tool.removed_env.iter().any(|name| name == "S2MM_VFS_REDIRECTS"),
+            "tool launch must remove inherited redirects: {:?}",
+            tool.removed_env
+        );
+        assert!(
+            tool.command()
+                .get_envs()
+                .any(|(name, value)| name == "S2MM_VFS_REDIRECTS" && value.is_none()),
+            "tool command must env_remove inherited S2MM_VFS_REDIRECTS"
+        );
+    }
+
+    #[test]
+    fn steam_launch_spec_rejects_redirect_separators_in_prefix() {
+        for (label, token) in [("equals", "="), ("pipe", "|")] {
+            let base = std::env::temp_dir().join(format!(
+                "s2mm-launch-redirect-sep-{label}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let prefix = base.join(format!("prefix{token}bad"));
+            std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+            let game_root = base.join("game");
+            std::fs::create_dir_all(&game_root).unwrap();
+            let profile = GameProfile {
+                root: game_root.to_string_lossy().into_owned(),
+                exe: game_root.join("Stalker2.exe").to_string_lossy().into_owned(),
+                prefix: prefix.to_string_lossy().into_owned(),
+                runner: "/home/player/proton".into(),
+                ..GameProfile::default()
+            };
+            let error = launch_spec_with_client_root(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                Platform::Steam,
+                None,
+                "",
+                BTreeMap::new(),
+                VfsPaths {
+                    data: Path::new("/data"),
+                    upper: Path::new("/data/overwrite"),
+                    layer: Path::new("/data/merged"),
+                },
+                None,
+            )
+            .unwrap_err();
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("Cannot prepare Steam save redirect"),
+                "{label}: expected localized redirect error, got: {text}"
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+        }
     }
 
     #[test]
@@ -1386,5 +1551,135 @@ mod tests {
         assert_eq!(db.version, 2);
         assert_eq!(db.active_profile, "Default");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn steam_launch_spec_redirects_null_saves_to_steam_without_touching_disk() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-launch-redirect-{}", uuid::Uuid::new_v4()));
+        let prefix = base.join("steamapps/compatdata/1643320");
+        let local = prefix.join("pfx/drive_c/users/steamuser/AppData/Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let game_root = base.join("games/Stalker 2");
+        std::fs::create_dir_all(&game_root).unwrap();
+        let profile = GameProfile {
+            root: game_root.to_string_lossy().into_owned(),
+            exe: game_root
+                .join("Stalker2.exe")
+                .to_string_lossy()
+                .into_owned(),
+            prefix: prefix.to_string_lossy().into_owned(),
+            runner: "/home/player/proton".into(),
+            ..GameProfile::default()
+        };
+        let spec = launch_spec_with_client_root(
+            Path::new("/usr/bin/umu-run"),
+            &profile,
+            Platform::Steam,
+            None,
+            "",
+            BTreeMap::new(),
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+            None,
+        )
+        .unwrap();
+        let expected = format!(
+            "{}={}",
+            crate::game::null_save_games(&local).display(),
+            crate::game::steam_save_games(&local).display()
+        );
+        assert_eq!(spec.env.get("S2MM_VFS_REDIRECTS"), Some(&expected));
+        assert!(
+            !crate::game::saved_dir_at(&local).exists(),
+            "launch spec must not create save directories"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn non_steam_launch_spec_has_no_save_redirects_or_directory_changes() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-launch-no-redirect-{}", uuid::Uuid::new_v4()));
+        let prefix = base.join("wineprefix");
+        let local = prefix.join("drive_c/users/steamuser/AppData/Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let game_root = base.join("games/Stalker 2");
+        std::fs::create_dir_all(&game_root).unwrap();
+        let vfs = || VfsPaths {
+            data: Path::new("/data"),
+            upper: Path::new("/data/overwrite"),
+            layer: Path::new("/data/merged"),
+        };
+        for platform in [
+            Platform::Gog,
+            Platform::GamePass,
+            Platform::Epic,
+            Platform::Unknown,
+        ] {
+            let profile = GameProfile {
+                root: game_root.to_string_lossy().into_owned(),
+                exe: game_root
+                    .join("Stalker2.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+                prefix: prefix.to_string_lossy().into_owned(),
+                runner: "/home/player/proton".into(),
+                env: BTreeMap::from([("S2MM_VFS_REDIRECTS".into(), "stale=/tmp/redirect".into())]),
+                ..GameProfile::default()
+            };
+            let spec = launch_spec_with_client_root(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                platform,
+                None,
+                "",
+                BTreeMap::new(),
+                vfs(),
+                None,
+            )
+            .unwrap();
+            assert!(
+                !spec.env.contains_key("S2MM_VFS_REDIRECTS"),
+                "unexpected save redirects for {platform:?}: {:?}",
+                spec.env.get("S2MM_VFS_REDIRECTS")
+            );
+            assert!(
+                !local.join("Stalker2").exists(),
+                "non-Steam launch spec must not create save directories"
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn tool_launch_spec_does_not_add_save_redirects() {
+        let profile = GameProfile {
+            root: "/games/Stalker 2".into(),
+            exe: "/games/Stalker 2/Stalker2.exe".into(),
+            prefix: "/games/SteamLibrary/steamapps/compatdata/1643320".into(),
+            runner: "/home/player/GE-Proton11-12".into(),
+            env: BTreeMap::from([("S2MM_VFS_REDIRECTS".into(), "stale=/tmp/redirect".into())]),
+            ..GameProfile::default()
+        };
+        let spec = tool_launch_spec_with_client_root(
+            Some(Path::new("/usr/bin/umu-run")),
+            &profile,
+            Platform::Steam,
+            None,
+            Path::new("/games/Stalker 2/Tools/ISL Configurator.exe"),
+            "",
+            Some(Path::new("/games/Stalker 2/Tools")),
+            VfsPaths {
+                data: Path::new("/data"),
+                upper: Path::new("/data/overwrite"),
+                layer: Path::new("/data/merged"),
+            },
+        )
+        .unwrap();
+        assert!(!spec.env.contains_key("S2MM_VFS_REDIRECTS"));
     }
 }

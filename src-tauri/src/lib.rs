@@ -23,6 +23,7 @@ mod pak;
 mod persistence;
 mod plan;
 mod profiles;
+mod save_path;
 mod separators;
 mod library;
 pub mod roots;
@@ -1040,6 +1041,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         }
         let result = (|| -> Result<StateView> {
             vfs::shim::ensure_shim(&c.paths.data)?;
+            prepare_game_saves(&spec, &g, &c.paths.data)?;
             begin_vfs_run(c, &g, &staging)?;
             let watched = std::fs::File::open(&staging.paths.lock)?;
             let child = spawn_staged_game(&g, &staging, &spec)?;
@@ -1069,6 +1071,21 @@ fn spawn_staged_game(
         let _ = staging.finish_run_locked(&game.root());
     }
     result
+}
+
+fn prepare_game_saves(spec: &launcher::LaunchSpec, game: &GameInfo, data: &Path) -> Result<()> {
+    let prefix = spec
+        .env
+        .get("WINEPREFIX")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow!(tr!(
+                "Launch prefix is missing; saves were not prepared.",
+                "Префикс запуска не задан; сохранения не подготовлены."
+            ))
+        })?;
+    save_path::prepare_launch_saves(game.platform, &prefix, &game.root(), data)
 }
 
 fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan) -> Result<launcher::LaunchSpec> {
@@ -4085,7 +4102,12 @@ fn cli_vfs_run_spec(core: &Core, game: &GameInfo, argv: Vec<String>) -> Result<l
     env.insert("S2MM_VFS_LAYER".into(), layer.to_string_lossy().into_owned());
     env.insert("S2MM_VFS_UPPER_ROOTS".into(), roots::env_mapping());
     env.insert("S2MM_VFS_ALIAS".into(), aliases);
-    Ok(launcher::LaunchSpec { argv, cwd, env, removed_env: Vec::new() })
+    Ok(launcher::LaunchSpec {
+        argv,
+        cwd,
+        env,
+        removed_env: vec!["S2MM_VFS_REDIRECTS".to_string()],
+    })
 }
 
 static VFS_RUN_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
@@ -4820,6 +4842,7 @@ pub fn run_cli() -> Result<()> {
                 let operation = staging.lock_operation()?;
                 staging.ensure_run_stopped()?;
                 vfs::shim::ensure_shim(&core.paths.data)?;
+                prepare_game_saves(&spec, &game, &core.paths.data)?;
                 begin_vfs_run(&mut core, &game, &staging)?;
                 let watched = std::fs::File::open(&staging.paths.lock)?;
                 let mut child = spawn_staged_game(&game, &staging, &spec)?;
@@ -5212,6 +5235,49 @@ mod library_tests {
             recovery_warnings: Vec::new(),
             downloads: Default::default(),
         }
+    }
+
+    #[test]
+    fn prepare_game_saves_rejects_missing_or_empty_launch_prefix() {
+        let base = std::env::temp_dir().join(format!(
+            "s2mm-prepare-prefix-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root = base.join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        let data = base.join("data");
+        let game = GameInfo {
+            path: root.to_string_lossy().into_owned(),
+            platform: Platform::Steam,
+            valid: true,
+            binaries_dir: "Stalker2/Binaries/Win64".into(),
+            mods_dir: "Stalker2/Content/Paks/~mods".into(),
+            ue4ss_mods_dir: "Stalker2/Binaries/Win64/ue4ss/Mods".into(),
+            ue4ss_installed: false,
+            exe: None,
+            config_dir: None,
+            build: None,
+        };
+        for env in [
+            BTreeMap::<String, String>::new(),
+            BTreeMap::from([("WINEPREFIX".to_string(), String::new())]),
+        ] {
+            let spec = launcher::LaunchSpec {
+                argv: Vec::new(),
+                cwd: base.clone(),
+                env,
+                removed_env: Vec::new(),
+            };
+            let error = prepare_game_saves(&spec, &game, &data).unwrap_err();
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("Launch prefix is missing"),
+                "expected localized missing-prefix error, got: {text}"
+            );
+        }
+        assert!(!data.exists(), "failed preparation must not create data files");
+        assert!(!root.join("Stalker2").exists(), "must not write game folder");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

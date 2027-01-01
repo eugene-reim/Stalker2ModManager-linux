@@ -8,7 +8,7 @@
 //! Nothing is mounted or copied into the game folder, so GOG keeps seeing the
 //! real volume and DLC stays owned.
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -100,6 +100,60 @@ pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
     }
 }
 
+/// Resolves symlinks in the existing prefix of a path so redirect entries use
+/// the same real path the shim sees for dosdevices/realpath spellings.
+fn canonical_for_redirect(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut missing = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(mut canonical) = std::fs::canonicalize(parent) {
+            for component in missing.iter().rev() {
+                canonical.push(component);
+            }
+            return canonical;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+/// Host save-path redirects for the VFS shim (`from=to` entries).
+///
+/// Only Steam installs need a redirect so Steam-free Proton launches, which
+/// write to `Saved/NULL/SaveGames`, land in the canonical Steam save folder.
+/// Paths containing the `=` or `|` separators cannot be represented in the
+/// shim env format and are rejected with a localized error instead of silently
+/// disabling the shim.
+pub fn redirects(
+    prefix: &Path,
+    game: &Path,
+    platform: crate::model::Platform,
+) -> Result<Vec<String>> {
+    if platform != crate::model::Platform::Steam {
+        return Ok(Vec::new());
+    }
+    let local = canonical_for_redirect(&crate::game::launch_local_appdata(prefix, game));
+    let from = crate::game::null_save_games(&local);
+    let to = crate::game::steam_save_games(&local);
+    for path in [&from, &to] {
+        let text = path.to_string_lossy();
+        if text.contains('=') || text.contains('|') {
+            return Err(anyhow!(crate::tr!(
+                "Cannot prepare Steam save redirect because the prefix path contains '=' or '|': {path}",
+                "Невозможно подготовить перенаправление сохранений Steam: путь префикса содержит '=' или '|': {path}",
+                path = path.display()
+            )));
+        }
+    }
+    Ok(vec![format!("{}={}", from.display(), to.display())])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +235,29 @@ mod tests {
     }
 
     #[test]
+    fn steam_redirects_resolve_symlinked_prefix_paths() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-vfs-redirects-link-{}", uuid::Uuid::new_v4()));
+        let real_prefix = base.join("real/compatdata/1643320");
+        let local = real_prefix.join("pfx/drive_c/users/steamuser/AppData/Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let real_local = std::fs::canonicalize(&local).unwrap();
+        let link_prefix = base.join("prefix-link");
+        std::os::unix::fs::symlink(&real_prefix, &link_prefix).unwrap();
+        let game = base.join("steamapps/common/Game");
+        let expected = format!(
+            "{}={}",
+            crate::game::null_save_games(&real_local).display(),
+            crate::game::steam_save_games(&real_local).display()
+        );
+        assert_eq!(
+            redirects(&link_prefix, &game, crate::model::Platform::Steam).unwrap(),
+            vec![expected]
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn game_outside_drive_c_has_z_aliases_and_uses_z() {
         let prefix = Path::new("/mnt/games/Stalker 2");
         let game = Path::new("/mnt/data/STALKER2");
@@ -195,5 +272,64 @@ mod tests {
             windows_exe(prefix, Path::new("/mnt/data/STALKER2/Stalker2.exe")),
             "Z:\\mnt\\data\\STALKER2\\Stalker2.exe"
         );
+    }
+
+    #[test]
+    fn steam_redirects_null_save_games_to_steam_using_resolved_prefix() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-vfs-redirects-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        let local = compat.join("pfx/drive_c/users/steamuser/AppData/Local");
+        let game = base.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(&local).unwrap();
+        let saved = crate::game::saved_dir_at(&local);
+        let expected = format!(
+            "{}={}",
+            crate::game::null_save_games(&local).display(),
+            crate::game::steam_save_games(&local).display()
+        );
+        assert_eq!(
+            redirects(&compat, &game, crate::model::Platform::Steam).unwrap(),
+            vec![expected]
+        );
+        assert!(
+            !saved.exists(),
+            "redirect computation must not create directories"
+        );
+        for platform in [
+            crate::model::Platform::Gog,
+            crate::model::Platform::GamePass,
+            crate::model::Platform::Epic,
+            crate::model::Platform::Unknown,
+        ] {
+            assert!(
+                redirects(&compat, &game, platform).unwrap().is_empty(),
+                "non-Steam platform {platform:?} must have no save redirects"
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn steam_redirects_reject_prefix_paths_with_redirect_separators() {
+        for (label, token) in [("equals", "="), ("pipe", "|")] {
+            let base = std::env::temp_dir().join(format!(
+                "s2mm-vfs-redirects-sep-{label}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let prefix = base.join(format!("prefix{token}bad"));
+            let local = prefix.join("drive_c/users/steamuser/AppData/Local");
+            std::fs::create_dir_all(&local).unwrap();
+            let game = base.join("game");
+            std::fs::create_dir_all(&game).unwrap();
+            let error = redirects(&prefix, &game, crate::model::Platform::Steam).unwrap_err();
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("Cannot prepare Steam save redirect"),
+                "{label}: expected localized redirect error, got: {text}"
+            );
+            assert!(text.contains(token), "{label}: error should identify path: {text}");
+            std::fs::remove_dir_all(&base).unwrap();
+        }
     }
 }
