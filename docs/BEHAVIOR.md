@@ -30,6 +30,8 @@ S2MM data directory:
   vfs/layers/merged/      # hard-linked merged mod layer
   vfs/work/<run>/         # per-run work directory
   vfs/session.json        # active VFS session
+  save-backups/steam-null-<hash>/ # one-time Steam NULL save adoption backup
+                                  # (.adopted, NULL/, conflict/STEAM/, conflict/NULL/)
   overwrite/.s2mm-layout  # Overwrite layout marker (`v2`)
   overwrite/~mods/<rel>   # Overwrite files for Stalker2/Content/Paks/~mods
   overwrite/Win64/<rel>   # Overwrite files for Stalker2/Binaries/Win64
@@ -94,6 +96,7 @@ attributed by paths/receipts, never by mod-name heuristics.
 The durable reasoning for the VFS and the launch path is in the decision
 records: `decision-7` (VFS) is the entry point in `docs/decisions/`. The MO2
 library, profile and separator layout is recorded in `decision-23`.
+Platform-aware save path redirection is recorded in `decision-26`.
 
 ## Current behavior notes
 
@@ -307,6 +310,15 @@ library, profile and separator layout is recorded in `decision-23`.
   created later (for example Proton's `pfx/dosdevices/s:`) are resolved at call
   time. `open`/`openat`, stdio entry points (`fopen`, `fopen64`, `freopen`,
   `creat`) and the directory, stat, unlink, rename and link calls are hooked.
+  Host path redirects are configured centrally with `S2MM_VFS_REDIRECTS`
+  (`|`-separated absolute host `from=to` entries, at most 8, parsed once; a
+  malformed value disables the shim): before normal VFS resolution, intercepted
+  file operations rewrite paths under a redirect source to its target, honoring
+  path-component boundaries and Wine drive alias spellings. Steam launches set
+  `Saved/NULL/SaveGames=<local app data>/Stalker2/Saved/STEAM/SaveGames`;
+  non-Steam game launches and tool launches have no redirect and remove any
+  inherited `S2MM_VFS_REDIRECTS`. Redirects use no prefix symlinks and leave
+  the physical `Saved/NULL` directory untouched.
 - Shared root mapping: `~mods` -> `Stalker2/Content/Paks/~mods`, `Win64` ->
   `Stalker2/Binaries/Win64`, and `GameRoot` -> game root (empty virtual prefix
   and fallback for all other game-relative paths). Matching is case-insensitive
@@ -431,9 +443,39 @@ library, profile and separator layout is recorded in `decision-23`.
   S2MM-owned Proton launches and tools launched from the UI require a working
   Linux `systemd --user` manager and the host `systemctl` and `systemd-run`
   commands.
+- Platform-aware saves: S2MM uses the detected game `Platform`. Only
+  `Platform::Steam` redirects the game's NULL save fallback
+  (`Stalker2/Saved/NULL/SaveGames` under the prefix user's
+  `AppData/Local`) to the canonical Steam folder
+  (`Stalker2/Saved/STEAM/SaveGames`); GOG, Epic, Game Pass and Unknown keep
+  their existing `Saved/NULL/SaveGames` path unchanged. Save-file listing and
+  editing (`gvas::save_dir`) follows the same platform rule: Steam reads
+  `Saved/STEAM/SaveGames`, non-Steam platforms read `Saved/NULL/SaveGames`.
+  Before a real non-dry-run Steam game launch (GUI Run game and
+  `s2mm vfs launch`, after launch eligibility, lock and run checks; not tools,
+  not dry-run) S2MM ensures the canonical `Saved/STEAM/SaveGames` directory
+  exists and performs a one-time safe adoption of regular files from a legacy
+  `Saved/NULL/SaveGames` directory: original NULL files are first snapshotted
+  under `<data>/save-backups/steam-null-<hash>/NULL/`, then missing files are
+  copied atomically (temp `.s2mm-tmp-<uuid>` plus rename), identical files are
+  skipped, and differing files keep the newer mtime in canonical while the
+  older or conflicting copy is preserved under
+  `<backup>/conflict/STEAM/<rel>` or `<backup>/conflict/NULL/<rel>` (a tie
+  keeps canonical and preserves the NULL copy). An `.adopted` marker makes
+  adoption idempotent; stale S2MM-owned `.s2mm-tmp-<uuid>` files and
+  directories are cleaned. Symlinks and special files are not adopted or
+  followed; foreign symlinks or non-directories at the canonical STEAM path
+  are refused. Preparation failures abort the launch with a localized
+  `Could not prepare Steam saves: ...` error without deleting data, and the
+  original physical NULL directory is never written, deleted or replaced.
+  The redirect mechanism is the intended basis for future per-profile saves;
+  per-profile save paths are not implemented yet.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; every installation includes VFS
-  variables. `s2mm vfs launch` uses the same VFS spec (`--dry-run` prints it).
+  variables. For Steam the printed overrides include `S2MM_VFS_REDIRECTS`;
+  non-Steam game and tool specs remove `S2MM_VFS_REDIRECTS` and list it in
+  `removed_env`. Dry-run performs no filesystem writes, including no save folder
+  preparation. `s2mm vfs launch` uses the same VFS spec (`--dry-run` prints it).
   `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
   native command against the current farm and Overwrite with `LD_PRELOAD` set
   to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
