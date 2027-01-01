@@ -1042,12 +1042,14 @@ async fn run_game(
     let prepared = with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let _spec = game_launch_spec(c, &g, &plan)?;
+        let spec = game_launch_spec(c, &g, &plan)?;
         mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
+        vfs::shim::ensure_shim(&c.paths.data)?;
+        prepare_game_saves(&spec, &g, &c.paths.data)?;
         if !staging::launch::try_begin_run(&gate_core.staging_watch) {
             bail!(tr!(
                 "An S2MM-owned process is already running. Stop it first.",
@@ -1058,12 +1060,14 @@ async fn run_game(
             g.platform,
             c.db.settings.steam_auto_start_offline,
             c.db.settings.steam_start_minimized,
+            g,
+            spec,
             staging,
             operation,
         ))
     })
     .await?;
-    let (platform, auto_start_offline, start_minimized, staging, operation) = prepared;
+    let (platform, auto_start_offline, start_minimized, g, spec, staging, operation) = prepared;
     let steam_restore = match tauri::async_runtime::spawn_blocking(move || {
         steam::prepare_launch(platform, auto_start_offline, start_minimized, steam_choice)
     })
@@ -1086,13 +1090,7 @@ async fn run_game(
     let watcher_app_core = app_core.clone();
     let watcher_restore = steam_restore.clone();
     let launch_result = with_core(&core, move |c| {
-        let g = c.require_game()?;
-        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let spec = game_launch_spec(c, &g, &plan)?;
-        mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         let result = (|| -> Result<StateView> {
-            vfs::shim::ensure_shim(&c.paths.data)?;
-            prepare_game_saves(&spec, &g, &c.paths.data)?;
             begin_vfs_run(c, &g, &staging)?;
             let watched = std::fs::File::open(&staging.paths.lock)?;
             let child = spawn_staged_game(&g, &staging, &spec)?;
