@@ -51,8 +51,9 @@ pub fn wants_offline() -> Option<bool> {
 }
 
 /// Rewrites only the active account's `WantsOfflineMode`, adding the key when
-/// missing. Steam must be stopped. The previous file is backed up to
-/// `<S2MM data>/steam-backups/loginusers.vdf` before the atomic write.
+/// missing. Steam must be stopped. The original file is backed up once to
+/// `<S2MM data>/steam-backups/loginusers.vdf` before the atomic write; an
+/// existing backup is preserved across later writes.
 pub fn set_wants_offline(value: bool) -> Result<()> {
     let home = home_dir().ok_or_else(|| {
         anyhow!(tr!(
@@ -969,22 +970,19 @@ fn prepare_launch_with(
         return Ok(SteamRunRestore::unmanaged());
     }
     let state = runtime.client_state();
-    if state == SteamClientState::NotFound {
-        return Ok(SteamRunRestore::unmanaged());
-    }
     let choice = choice.unwrap_or(SteamLaunchChoice::Auto);
     match (state, choice) {
-        (_, SteamLaunchChoice::ContinueOnline) => Ok(SteamRunRestore::unmanaged()),
-        (SteamClientState::RunningOffline, _) => Ok(SteamRunRestore::unmanaged()),
-        (SteamClientState::NotFound, _) => Ok(SteamRunRestore::unmanaged()),
+        (SteamClientState::NotFound, _)
+        | (SteamClientState::RunningOffline, _)
+        | (_, SteamLaunchChoice::ContinueOnline) => Ok(SteamRunRestore::unmanaged()),
         (SteamClientState::Stopped, SteamLaunchChoice::Auto)
         | (SteamClientState::Stopped, SteamLaunchChoice::RestartOffline) => {
             start_stopped_steam_offline(runtime, start_minimized)
         }
         (SteamClientState::RunningOnline, SteamLaunchChoice::Auto) => {
             bail!(tr!(
-                "Steam is running online. Restart Steam in offline mode or choose to continue online.",
-                "Steam запущен в обычном режиме. Перезапустите Steam в офлайн-режиме или выберите продолжение в обычном режиме."
+                "Steam is running online. Close Steam to let S2MM start it offline, or disable Steam auto offline mode.",
+                "Steam запущен в обычном режиме. Закройте Steam, чтобы S2MM запустил его в офлайн-режиме, или отключите автозапуск Steam в офлайн-режиме."
             ))
         }
         (SteamClientState::RunningOnline, SteamLaunchChoice::RestartOffline) => {
@@ -1597,6 +1595,7 @@ mod tests {
         fail_shutdown: Cell<u8>,
         fail_set: Cell<u8>,
         shutdown_noop: Cell<bool>,
+        start_noop: Cell<bool>,
         start_override: RefCell<Option<SteamClientState>>,
         wait_timeout: Cell<Duration>,
     }
@@ -1611,6 +1610,7 @@ mod tests {
                 fail_shutdown: Cell::new(0),
                 fail_set: Cell::new(0),
                 shutdown_noop: Cell::new(false),
+                start_noop: Cell::new(false),
                 start_override: RefCell::new(None),
                 wait_timeout: Cell::new(Duration::from_millis(10)),
             }
@@ -1671,6 +1671,9 @@ mod tests {
             if self.fail_start.get() > 0 {
                 self.fail_start.set(self.fail_start.get() - 1);
                 bail!("start failed");
+            }
+            if self.start_noop.get() {
+                return Ok(());
             }
             let next = match self.start_override.borrow_mut().take() {
                 Some(state) => state,
@@ -2068,7 +2071,8 @@ mod tests {
             let error =
                 prepare_launch_with(&fake, Platform::Steam, true, true, choice).unwrap_err();
             assert!(
-                error.to_string().contains("Steam is running online"),
+                error.to_string().contains("Steam is running online")
+                    && error.to_string().contains("Close Steam"),
                 "unexpected error: {error:#}"
             );
             assert!(fake.calls().is_empty());
@@ -2177,12 +2181,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error.to_string().contains("stop") || error.to_string().contains("Steam"),
+            error.to_string().contains("Steam did not stop in time"),
             "unexpected error: {error:#}"
         );
         assert_eq!(fake.state(), SteamClientState::RunningOnline);
         assert_eq!(fake.wants(), Some(false));
         assert_eq!(fake.calls(), vec!["shutdown"]);
+    }
+
+    #[test]
+    fn prepare_launch_waits_bounded_for_steam_start_and_rolls_back() {
+        let fake = FakeSteam::new(SteamClientState::Stopped, Some(false));
+        fake.start_noop.set(true);
+        fake.wait_timeout.set(Duration::ZERO);
+        let error = prepare_launch_with(&fake, Platform::Steam, true, true, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Steam did not start in offline mode in time"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::Stopped);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(fake.calls(), vec!["set:true", "start:true", "set:false"]);
     }
 
     #[test]

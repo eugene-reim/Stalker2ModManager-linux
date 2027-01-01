@@ -1038,73 +1038,105 @@ async fn run_game(
     steam_choice: Option<steam::SteamLaunchChoice>,
 ) -> Res<StateView> {
     let app_core = core.inner().clone();
-    with_core(&core, move |c| {
+    let gate_core = app_core.clone();
+    let prepared = with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
-        let spec = game_launch_spec(c, &g, &plan)?;
+        let _spec = game_launch_spec(c, &g, &plan)?;
         mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
-        if !staging::launch::try_begin_run(&app_core.staging_watch) {
+        if !staging::launch::try_begin_run(&gate_core.staging_watch) {
             bail!(tr!(
                 "An S2MM-owned process is already running. Stop it first.",
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
         }
+        Ok((
+            g.platform,
+            c.db.settings.steam_auto_start_offline,
+            c.db.settings.steam_start_minimized,
+            staging,
+            operation,
+        ))
+    })
+    .await?;
+    let (platform, auto_start_offline, start_minimized, staging, operation) = prepared;
+    let steam_restore = match tauri::async_runtime::spawn_blocking(move || {
+        steam::prepare_launch(platform, auto_start_offline, start_minimized, steam_choice)
+    })
+    .await
+    {
+        Ok(Ok(record)) => record,
+        Ok(Err(error)) => {
+            drop(operation);
+            drop(staging);
+            staging::launch::end_run(&app_core.staging_watch);
+            return Err(format!("{error:#}"));
+        }
+        Err(error) => {
+            drop(operation);
+            drop(staging);
+            staging::launch::end_run(&app_core.staging_watch);
+            return Err(error.to_string());
+        }
+    };
+    let watcher_app_core = app_core.clone();
+    let watcher_restore = steam_restore.clone();
+    let launch_result = with_core(&core, move |c| {
+        let g = c.require_game()?;
+        let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
+        let spec = game_launch_spec(c, &g, &plan)?;
+        mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         let result = (|| -> Result<StateView> {
             vfs::shim::ensure_shim(&c.paths.data)?;
             prepare_game_saves(&spec, &g, &c.paths.data)?;
-            let steam_restore = steam::prepare_launch(
-                g.platform,
-                c.db.settings.steam_auto_start_offline,
-                c.db.settings.steam_start_minimized,
-                steam_choice,
-            )?;
-            let launch = (|| -> Result<(StateView, std::fs::File, Child)> {
-                begin_vfs_run(c, &g, &staging)?;
-                let watched = std::fs::File::open(&staging.paths.lock)?;
-                let child = spawn_staged_game(&g, &staging, &spec)?;
-                drop(operation);
-                let state = c.state_view();
-                Ok((state, watched, child))
-            })();
-            match launch {
-                Ok((state, watched, child)) => {
-                    spawn_process_watcher(
-                        app.clone(),
-                        app_core.clone(),
-                        g.root(),
-                        staging,
-                        watched,
-                        child,
-                        steam_restore,
-                    );
-                    Ok(state)
-                }
-                Err(error) => Err(rollback_steam_launch(&steam_restore, error)),
-            }
+            begin_vfs_run(c, &g, &staging)?;
+            let watched = std::fs::File::open(&staging.paths.lock)?;
+            let child = spawn_staged_game(&g, &staging, &spec)?;
+            drop(operation);
+            let state = c.state_view();
+            spawn_process_watcher(
+                app.clone(),
+                watcher_app_core,
+                g.root(),
+                staging,
+                watched,
+                child,
+                watcher_restore,
+            );
+            Ok(state)
         })();
-        if result.is_err() {
-            staging::launch::end_run(&app_core.staging_watch);
-        }
         result
     })
-    .await
+    .await;
+    match launch_result {
+        Ok(state) => Ok(state),
+        Err(error) => {
+            let error = rollback_steam_launch(steam_restore, error).await;
+            staging::launch::end_run(&app_core.staging_watch);
+            Err(error)
+        }
+    }
 }
 
-fn rollback_steam_launch(
-    record: &steam::SteamRunRestore,
-    error: anyhow::Error,
-) -> anyhow::Error {
-    match steam::restore_after_game(record) {
+async fn rollback_steam_launch(record: steam::SteamRunRestore, error: String) -> String {
+    let restore = tauri::async_runtime::spawn_blocking(move || steam::restore_after_game(&record))
+        .await
+        .map_err(|join| join.to_string())
+        .and_then(|result| result.map_err(|restore| format!("{restore:#}")));
+    match restore {
         Ok(()) => error,
-        Err(restore_error) => error.context(tr!(
-            "Steam rollback after the failed launch also failed: {restore:#}",
-            "Не удалось откатить изменения Steam после ошибки запуска: {restore:#}",
-            restore = restore_error
-        )),
+        Err(restore_error) => {
+            let combined = anyhow::anyhow!("{error}").context(tr!(
+                "Steam rollback after the failed launch also failed: {restore}",
+                "Не удалось откатить изменения Steam после ошибки запуска: {restore}",
+                restore = restore_error
+            ));
+            format!("{combined:#}")
+        }
     }
 }
 
@@ -4526,6 +4558,32 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
     Ok(())
 }
 
+fn combine_cli_launch_restore(status: ExitStatus, restore: Result<()>) -> Result<()> {
+    match restore {
+        Ok(()) => {
+            if !status.success() {
+                bail!("The Proton launch did not exit successfully");
+            }
+            Ok(())
+        }
+        Err(restore_error) => {
+            let context = if status.success() {
+                tr!(
+                    "Steam restore failed after the game exited.",
+                    "Не удалось восстановить Steam после выхода из игры."
+                )
+            } else {
+                tr!(
+                    "The Proton launch did not exit successfully ({status}) and Steam restore also failed.",
+                    "Запуск Proton завершился с ошибкой ({status}), и не удалось восстановить Steam.",
+                    status = status
+                )
+            };
+            Err(restore_error.context(context))
+        }
+    }
+}
+
 fn json_or<F>(json: bool, value: serde_json::Value, text: F)
 where
     F: FnOnce(),
@@ -4935,24 +4993,16 @@ pub fn run_cli() -> Result<()> {
                 })();
                 let restore = steam::restore_after_game(&steam_restore);
                 match (outcome, restore) {
-                    (Ok(status), Ok(())) => {
-                        if !status.success() {
-                            bail!("The Proton launch did not exit successfully");
-                        }
+                    (Ok(status), restore) => {
+                        combine_cli_launch_restore(status, restore)?;
                         return Ok(());
                     }
                     (Err(error), Ok(())) => return Err(error),
-                    (Ok(_), Err(restore_error)) => {
-                        return Err(restore_error.context(tr!(
-                            "Steam restore failed after the game exited.",
-                            "Не удалось восстановить Steam после выхода из игры."
-                        )));
-                    }
                     (Err(error), Err(restore_error)) => {
                         return Err(error.context(tr!(
-                            "Steam restore after the failed launch also failed: {restore:#}",
-                            "Не удалось восстановить Steam после ошибки запуска: {restore:#}",
-                            restore = restore_error
+                            "Steam restore after the failed launch also failed: {restore}",
+                            "Не удалось восстановить Steam после ошибки запуска: {restore}",
+                            restore = format!("{restore_error:#}")
                         )));
                     }
                 }
@@ -5337,6 +5387,25 @@ mod library_tests {
             recovery_warnings: Vec::new(),
             downloads: Default::default(),
         }
+    }
+
+    #[test]
+    fn cli_launch_result_reports_exit_failure_and_restore_failure() {
+        use std::os::unix::process::ExitStatusExt;
+        let success = ExitStatus::from_raw(0);
+        let failure = ExitStatus::from_raw(1 << 8);
+        assert!(combine_cli_launch_restore(success, Ok(())).is_ok());
+        let error = combine_cli_launch_restore(failure, Ok(())).unwrap_err();
+        assert!(format!("{error:#}").contains("did not exit successfully"));
+        let error = combine_cli_launch_restore(success, Err(anyhow!("restore failed"))).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Steam restore failed"), "{message}");
+        assert!(message.contains("restore failed"), "{message}");
+        let error =
+            combine_cli_launch_restore(failure, Err(anyhow!("restore failed"))).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("did not exit successfully"), "{message}");
+        assert!(message.contains("restore failed"), "{message}");
     }
 
     #[test]
