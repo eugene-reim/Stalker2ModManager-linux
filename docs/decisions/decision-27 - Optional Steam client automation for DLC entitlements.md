@@ -33,7 +33,7 @@ Doop prototype review.
 - On a Steam install, Setup and Settings (Settings only for the Steam game
   platform) show a warning, both toggles and manual instructions to disable
   Steam self-updates. Missing native Steam disables both toggles and still
-  allows launching the game without mods.
+  allows launching the game without add-ons.
 - When auto offline mode is enabled and Steam is stopped, S2MM sets
   `WantsOfflineMode=true` for the active account while Steam is stopped
   (backing up `loginusers.vdf` once under `<data>/steam-backups/`) and starts
@@ -70,7 +70,7 @@ Doop prototype review.
   details.
 - Users who keep Steam online, run Flatpak Steam or have no native Steam keep
   the current manual flow and can still launch the game; the UI warns that
-  mods need native Steam running.
+  add-ons need native Steam running.
 - `docs/BEHAVIOR.md` documents the states, dialogs, restore rules and missing
   Steam behavior.
 
@@ -86,7 +86,7 @@ Doop prototype review.
   sandbox and process model differ and are not verified; Flatpak-only Steam is
   treated as not found.
 - Hiding missing Steam or blocking game launch: rejected. The game remains
-  launchable without mods, and blocking would prevent recovery after Steam is
+  launchable without add-ons, and blocking would prevent recovery after Steam is
   installed.
 - Launching the game through the Steam client to get DLC: rejected. It breaks
   the mandatory VFS and clean game folder rules from decision-7 and

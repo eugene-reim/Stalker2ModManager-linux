@@ -500,16 +500,17 @@ Platform-aware save path redirection is recorded in `decision-26`.
   game`, or globally `Settings -> Downloads -> Only update at game launch`).
   S2MM never changes Steam update settings or `appmanifest` files. When no
   native Steam is found, the panel shows a not-found warning, disables both
-  toggles and still allows continuing or playing without mods. With
+  toggles and still allows continuing or playing without add-ons. With
   `steamAutoStartOffline` enabled, a GUI game launch queries the current
   client state; `stopped` starts Steam offline, `runningOffline` and `notFound`
   leave Steam unchanged, and `runningOnline` opens a dialog offering Cancel,
   `Continue in normal mode` (`continueOnline`, no Steam changes) or
   `Restart in offline mode` (`restartOffline`). Choosing `restartOffline`
-  shows a warning listing active or queued Steam downloads (from
-  `logs/content_log.txt`, `steamapps/downloading` and appmanifest flags;
-  user-paused items are excluded); confirming proceeds and cancelling aborts
-  the launch. The downloads warning appears only on that branch, never on
+  shows a warning listing active or queued Steam downloads only when such
+  downloads exist (from `logs/content_log.txt`, `steamapps/downloading` and
+  appmanifest flags; user-paused items are excluded); confirming proceeds and
+  cancelling aborts the launch. The downloads warning appears only on that
+  branch, when at least one active or queued download exists, and never on
   `continueOnline` or when Steam was stopped. Starting or restarting Steam
   offline uses the native `steam.sh` script (with `-silent` when
   `steamStartMinimized` is enabled) and never `-offline`, `-offlinemode` or
@@ -566,7 +567,8 @@ Platform-aware save path redirection is recorded in `decision-26`.
   error pointing to `s2mm launch --dry-run` or `s2mm vfs finish`. The help
   output lists the VFS commands (`vfs farm|launch|run|session|finish`) and
   omits the removed `apply`, `verify` and `staging` commands.
-- Settings -> MangoHud (just after Launch) has a block (toggle, presets,
+- Settings -> MangoHud (follows Launch, or Settings -> Steam when that section
+  is shown) has a block (toggle, presets,
   grouped metrics with localized descriptions, appearance, optional FPS limit,
   extra lines) stored in `Settings.mangohud`; enabling causes game launches
   to write `<data>/mangohud.conf`, set `MANGOHUD=1` and
@@ -575,9 +577,9 @@ Platform-aware save path redirection is recorded in `decision-26`.
   disabled launches add no MangoHud env and write no file; dry-run prints the
   env without writing the file; host detection shows a non-blocking hint;
   external tools and `s2mm vfs run` are unaffected.
-- Settings -> Steam is visible only when the configured game platform is
-  Steam, and the Setup Steam panel only for a selected Steam install. It
-  contains the Steam warning, the `steamAutoStartOffline` and
+- Settings -> Steam follows Launch and is visible only when the configured
+  game platform is Steam, and the Setup Steam panel only for a selected Steam
+  install. It contains the Steam warning, the `steamAutoStartOffline` and
   `steamStartMinimized` toggles and the manual auto-update instructions; see
   Steam client automation above for client states, missing-Steam handling and
   launch rules.

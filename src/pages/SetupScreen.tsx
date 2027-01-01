@@ -39,7 +39,7 @@ export function SetupScreen() {
     });
   }
   const queue = saveQueue.current;
-  const pendingSettings = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingSettings = useRef<Promise<boolean>>(Promise.resolve(true));
   useEffect(() => {
     if (state) queue.setLatest(state.settings);
   }, [state, queue]);
@@ -72,7 +72,11 @@ export function SetupScreen() {
   const confirm = async () => {
     if (!selected) return;
     setError(null);
-    await pendingSettings.current;
+    const saved = await pendingSettings.current;
+    if (!saved) {
+      setError(t("common.state.error"));
+      return;
+    }
     if (selectedPlatform === "steam") {
       const s = await run(async () => {
         try {

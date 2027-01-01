@@ -3198,7 +3198,7 @@ try {
     [...document.querySelectorAll("main h2")].some((h) => h.textContent.trim() === "Steam"),
   );
   let steamMainText = await page.$eval("main", (el) => el.textContent);
-  assert.ok(steamMainText.includes("Steam is needed for mods"));
+  assert.ok(steamMainText.includes("Steam is needed for add-ons"));
   assert.ok(steamMainText.includes("To keep Steam from updating the game"));
   await page.waitForSelector(steamOfflineSelector);
   assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), false);
@@ -3232,7 +3232,7 @@ try {
   );
   steamMainText = await page.$eval("main", (el) => el.textContent);
   assert.ok(steamMainText.includes("Unavailable: Steam not found."));
-  assert.ok(steamMainText.includes("You can still start the game without mods."));
+  assert.ok(steamMainText.includes("You can still start the game without add-ons."));
   console.log("PASS Settings shows the missing Steam state with disabled toggles");
 
   await open("lang=en&lutris");
@@ -3261,7 +3261,7 @@ try {
   await openSetup("setup=steam&lang=en&steamClient=stopped");
   await clickButton("English");
   await selectDetectedSteamGame();
-  await page.waitForFunction(() => document.body.textContent.includes("Steam is needed for mods"));
+  await page.waitForFunction(() => document.body.textContent.includes("Steam is needed for add-ons"));
   assert.ok((await page.$eval("body", (el) => el.textContent)).includes("To keep Steam from updating the game"));
   await page.waitForSelector(steamOfflineSelector);
   assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), false);
@@ -3273,7 +3273,7 @@ try {
   await page.waitForFunction(() => document.body.textContent.includes("Steam not found"));
   await page.waitForSelector(steamOfflineSelector);
   assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), true);
-  assert.ok((await page.$eval("body", (el) => el.textContent)).includes("You can still start the game without mods."));
+  assert.ok((await page.$eval("body", (el) => el.textContent)).includes("You can still start the game without add-ons."));
   console.log("PASS Steam setup panel shows the missing client state");
 
   await open("lang=en&steamClient=runningOnline&steamOffline=1&steamDownloads=1");

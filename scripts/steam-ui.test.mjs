@@ -12,6 +12,11 @@ const dialogs = readFileSync("src/components/SteamDialogs.tsx", "utf8");
 const mock = readFileSync("src/devMock.ts", "utf8");
 const en = JSON.parse(readFileSync("src/locales/en.json", "utf8"));
 const ru = JSON.parse(readFileSync("src/locales/ru.json", "utf8"));
+const behaviorText = readFileSync("docs/BEHAVIOR.md", "utf8").replace(/\s+/g, " ");
+const steamDecisionText = readFileSync(
+  "docs/decisions/decision-27 - Optional Steam client automation for DLC entitlements.md",
+  "utf8",
+).replace(/\s+/g, " ");
 
 const RU_COPY = {
   "common.action.cancel": "Отмена",
@@ -89,6 +94,34 @@ test("Steam locales carry the approved Russian copy and matching English keys", 
   }
 });
 
+test("English Steam copy uses add-ons for DLC and never calls them mods", () => {
+  const addonKeys = Object.keys(RU_COPY).filter((key) => RU_COPY[key].includes("дополнени"));
+  assert.ok(addonKeys.length > 0, "approved Russian copy must mention add-ons");
+  for (const key of addonKeys) {
+    assert.match(en[key], /\badd-ons?\b/i, `en.json ${key} must refer to add-ons`);
+  }
+  for (const key of Object.keys(RU_COPY)) {
+    assert.doesNotMatch(en[key], /\bmods?\b/i, `en.json ${key} must not call DLC mods`);
+  }
+});
+
+test("Steam docs keep add-on terminology and current settings order", () => {
+  assert.doesNotMatch(behaviorText, /without mods/i);
+  assert.match(behaviorText, /without add-ons/i);
+  assert.doesNotMatch(steamDecisionText, /\bmods\b/i);
+  assert.match(steamDecisionText, /without add-ons/i);
+  assert.match(steamDecisionText, /add-ons need native Steam running/);
+  assert.match(
+    behaviorText,
+    /shows a warning listing active or queued Steam downloads only when such downloads exist/,
+  );
+  assert.match(
+    behaviorText,
+    /Settings -> MangoHud \(follows Launch, or Settings -> Steam when that section is shown\)/,
+  );
+  assert.match(behaviorText, /Settings -> Steam follows Launch and is visible only when/);
+});
+
 test("Setup and Settings render the shared Steam panel only for Steam games", () => {
   assert.match(panel, /client === "notFound"/);
   for (const token of [
@@ -135,6 +168,11 @@ test("SetupScreen serializes settings saves and waits before Continue", () => {
   assert.ok(setup.includes("queue.setLatest(state.settings)"), "external state updates must sync into the queue");
   assert.ok(setup.includes("pendingSettings"), "SetupScreen must track pending settings saves");
   assert.match(setup, /await pendingSettings\.current/, "Continue must wait for pending settings saves");
+  assert.match(
+    setup,
+    /const saved = await pendingSettings\.current;\s*if \(!saved\) \{\s*setError\(t\("common\.state\.error"\)\);\s*return;\s*\}\s*if \(selectedPlatform === "steam"\)/,
+    "Continue must abort when the pending settings save failed",
+  );
   assert.match(setup, /queue\.save\(/, "settings changes must go through the serialized queue");
   assert.equal(
     (setup.match(/api\.saveSettings/g) ?? []).length,
