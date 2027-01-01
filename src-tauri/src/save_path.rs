@@ -170,11 +170,10 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    let name = dst
-        .file_name()
-        .ok_or_else(|| anyhow!("invalid destination {}", dst.display()))?
-        .to_string_lossy();
-    let tmp = parent.join(format!(".{name}.s2mm-tmp-{}", uuid::Uuid::new_v4()));
+    if dst.file_name().is_none() {
+        return Err(anyhow!("invalid destination {}", dst.display()));
+    }
+    let tmp = parent.join(format!(".s2mm-tmp-{}", uuid::Uuid::new_v4()));
     let result = (|| -> Result<()> {
         let mut source =
             fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
@@ -209,7 +208,14 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn is_owned_temp_name(name: &str) -> bool {
-    name.contains(".s2mm-tmp-")
+    let Some(suffix) = name.strip_prefix(".s2mm-tmp-") else {
+        return false;
+    };
+    suffix.len() == 36
+        && suffix.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 fn cleanup_stale_temps(root: &Path) -> Result<()> {
@@ -637,32 +643,41 @@ mod tests {
     #[test]
     fn steam_preparation_cleans_stale_owned_temps_only() {
         let f = fixture("stale-temp");
+        let stale_file = format!(".s2mm-tmp-{}", uuid::Uuid::new_v4());
+        let stale_dir = format!(".s2mm-tmp-{}", uuid::Uuid::new_v4());
+        let stale_link = format!(".s2mm-tmp-{}", uuid::Uuid::new_v4());
+        let stale_backup = format!(".s2mm-tmp-{}", uuid::Uuid::new_v4());
         write(&f.steam.join("keep.sav"), b"keep");
-        write(&f.steam.join(".stale.sav.s2mm-tmp-111"), b"stale-file");
-        write(&f.steam.join("nested/.nested.s2mm-tmp-222/inner"), b"stale-dir");
+        write(&f.steam.join("game.s2mm-tmp-legit.sav"), b"middle-token");
+        write(&f.steam.join(".s2mm-tmp-not-a-uuid"), b"non-uuid");
+        write(&f.steam.join(&stale_file), b"stale-file");
+        write(&f.steam.join(&stale_dir).join("inner"), b"stale-dir");
         let outside = f.base.join("outside.txt");
         write(&outside, b"outside");
-        std::os::unix::fs::symlink(&outside, f.steam.join(".link.s2mm-tmp-333")).unwrap();
+        std::os::unix::fs::symlink(&outside, f.steam.join(&stale_link)).unwrap();
         let backup = backup_dir(&f.data, &f.null);
-        write(&backup.join(".backup.s2mm-tmp-444"), b"stale-backup");
+        write(&backup.join(&stale_backup), b"stale-backup");
         write(&f.null.join("a.sav"), b"null-a");
 
         prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
 
         assert_eq!(read(&f.steam.join("keep.sav")), b"keep");
+        assert_eq!(read(&f.steam.join("game.s2mm-tmp-legit.sav")), b"middle-token");
+        assert_eq!(read(&f.steam.join(".s2mm-tmp-not-a-uuid")), b"non-uuid");
         assert_eq!(read(&f.steam.join("a.sav")), b"null-a");
-        assert!(!f.steam.join(".stale.sav.s2mm-tmp-111").exists());
-        assert!(!f.steam.join("nested/.nested.s2mm-tmp-222").exists());
-        assert!(fs::symlink_metadata(f.steam.join(".link.s2mm-tmp-333"))
+        assert!(!f.steam.join(&stale_file).exists());
+        assert!(!f.steam.join(&stale_dir).exists());
+        assert!(fs::symlink_metadata(f.steam.join(&stale_link))
             .unwrap()
             .file_type()
             .is_symlink());
         assert_eq!(read(&outside), b"outside");
-        assert!(!backup.join(".backup.s2mm-tmp-444").exists());
+        assert!(!backup.join(&stale_backup).exists());
 
         let g = fixture("stale-temp-no-null");
-        write(&g.steam.join(".stale.s2mm-tmp-1"), b"stale");
+        let g_stale = format!(".s2mm-tmp-{}", uuid::Uuid::new_v4());
+        write(&g.steam.join(&g_stale), b"stale");
         prepare_launch_saves(Platform::Steam, &g.prefix, &g.root, &g.data).unwrap();
-        assert!(!g.steam.join(".stale.s2mm-tmp-1").exists());
+        assert!(!g.steam.join(&g_stale).exists());
     }
 }

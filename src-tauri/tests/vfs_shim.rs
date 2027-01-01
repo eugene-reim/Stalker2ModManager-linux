@@ -5240,6 +5240,58 @@ echo plain-changed > "$O/plain.txt"
 }
 
 #[test]
+fn redirect_canonical_overflow_disables_shim() {
+    let dir = temp("redirect-overflow");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let mut deep = dir.join("deep");
+    for _ in 0..12 {
+        deep = deep.join("d".repeat(200));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&deep, &link).unwrap();
+    let canonical = fs::canonicalize(&link).unwrap();
+    let canonical_len = canonical.to_string_lossy().len();
+    let mut suffix = String::new();
+    while canonical_len + suffix.len() < 8200 {
+        suffix.push('/');
+        suffix.push_str(&"a".repeat(200));
+    }
+    let raw_from = format!("{}{}", link.display(), suffix);
+    assert!(
+        raw_from.len() < 8192,
+        "raw normalized source must stay below PMAX, got {}",
+        raw_from.len()
+    );
+    assert!(
+        canonical_len + suffix.len() >= 8192,
+        "canonical expansion must overflow PMAX: canonical {canonical_len} + suffix {}",
+        suffix.len()
+    );
+
+    write(&root.join("dir/real.txt"), "base");
+    write(&upper.join("GameRoot/dir/real.txt"), "upper");
+    shim(&dir);
+    let redirects = format!("{raw_from}=/tmp/redirect-overflow-target");
+    let script = r#"
+set -eu
+R="$1"
+[ "$(cat "$R/dir/real.txt")" = base ]
+"#;
+    let output = run_sh(
+        script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_REDIRECTS", &redirects)],
+    );
+    assert_success(&output);
+}
+
+#[test]
 fn malformed_redirect_env_disables_shim() {
     let too_many = (0..9)
         .map(|i| format!("/tmp/from{i}=/tmp/to{i}"))
