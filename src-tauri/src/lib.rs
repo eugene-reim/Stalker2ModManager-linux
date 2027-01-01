@@ -31,6 +31,7 @@ pub mod roots;
 pub mod staging;
 #[doc(hidden)]
 pub use staging::scope::{exec_payload, PAYLOAD_ARG};
+pub mod steam;
 mod tools;
 mod tweaks;
 mod util;
@@ -359,6 +360,7 @@ impl Core {
                 game::detect_installs()
             },
             settings: self.db.settings.clone(),
+            steam_client: steam::client_state(),
             game,
             mods,
             entries,
@@ -512,6 +514,7 @@ pub enum ListEntry {
 #[serde(rename_all = "camelCase")]
 struct StateView {
     settings: Settings,
+    steam_client: steam::SteamClientState,
     game: Option<GameInfo>,
     detected: Vec<DetectedInstall>,
     mods: Vec<ModView>,

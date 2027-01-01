@@ -361,6 +361,7 @@ const state = (): AppState => {
     recoveryWarnings: params.has("recovery")
       ? [mockUiLanguage() === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
       : [],
+    steamClient: "stopped",
     settings: {
       gamePath: waiting ? null : activePath,
       platform,
@@ -425,6 +426,8 @@ const state = (): AppState => {
       modScrollbarMarks: overrideSettings.modScrollbarMarks ?? true,
       lastSeparatorColor,
       protectEngineIni,
+      steamAutoStartOffline: overrideSettings.steamAutoStartOffline ?? false,
+      steamStartMinimized: overrideSettings.steamStartMinimized ?? false,
     },
     game: waiting
       ? null

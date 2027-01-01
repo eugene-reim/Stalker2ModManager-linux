@@ -193,6 +193,12 @@ pub struct Settings {
     pub last_separator_color: Option<String>,
     /// MangoHud overlay settings rendered into `<data>/mangohud.conf`.
     pub mangohud: MangoHudSettings,
+    /// Start the native Steam client in offline mode when S2MM launches the game.
+    #[serde(default)]
+    pub steam_auto_start_offline: bool,
+    /// Start Steam minimized (`steam.sh -silent`) when S2MM starts the client.
+    #[serde(default)]
+    pub steam_start_minimized: bool,
 }
 
 fn auto_language() -> String {
@@ -223,6 +229,8 @@ impl Default for Settings {
             last_separator_color: None,
             protect_engine_ini: true,
             mangohud: MangoHudSettings::default(),
+            steam_auto_start_offline: false,
+            steam_start_minimized: false,
         }
     }
 }
@@ -631,6 +639,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn steam_settings_default_to_false_and_serialize_camel_case() {
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value.get("steamAutoStartOffline"), Some(&serde_json::json!(false)));
+        assert_eq!(value.get("steamStartMinimized"), Some(&serde_json::json!(false)));
+        let defaults = Settings::default();
+        assert!(!defaults.steam_auto_start_offline);
+        assert!(!defaults.steam_start_minimized);
+    }
+    #[test]
+    fn legacy_settings_without_steam_fields_load_defaults() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "platform": "steam",
+            "language": "en"
+        }))
+        .unwrap();
+        assert!(!settings.steam_auto_start_offline);
+        assert!(!settings.steam_start_minimized);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved.get("steamAutoStartOffline"), Some(&serde_json::json!(false)));
+        assert_eq!(saved.get("steamStartMinimized"), Some(&serde_json::json!(false)));
+    }
+    #[test]
+    fn steam_settings_roundtrip() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "steamAutoStartOffline": true,
+            "steamStartMinimized": true
+        }))
+        .unwrap();
+        assert!(settings.steam_auto_start_offline);
+        assert!(settings.steam_start_minimized);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved.get("steamAutoStartOffline"), Some(&serde_json::json!(true)));
+        assert_eq!(saved.get("steamStartMinimized"), Some(&serde_json::json!(true)));
+    }
     #[test]
     fn legacy_game_profile_and_tool_default_launch_target_fields() {
         let profile: GameProfile = serde_json::from_value(serde_json::json!({
