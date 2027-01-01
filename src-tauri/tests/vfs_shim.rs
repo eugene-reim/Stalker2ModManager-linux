@@ -5246,6 +5246,7 @@ fn malformed_redirect_env_disables_shim() {
         .collect::<Vec<_>>()
         .join("|");
     let duplicate = "/tmp/a=/tmp/b|/tmp/a=/tmp/c";
+    let too_long = format!("/{}=/tmp/to", "a".repeat(9000));
     for (label, value) in [
         ("no-source-slash", "relative=/tmp/b"),
         ("no-target-slash", "/tmp/a=relative"),
@@ -5258,6 +5259,7 @@ fn malformed_redirect_env_disables_shim() {
         ("self-map", "/tmp/a=/tmp/a"),
         ("duplicate-source", duplicate),
         ("too-many", too_many.as_str()),
+        ("too-long-source", too_long.as_str()),
         ("valid-plus-malformed", "/tmp/a=/tmp/b|broken"),
     ] {
         let dir = temp(&format!("bad-redirect-{label}"));

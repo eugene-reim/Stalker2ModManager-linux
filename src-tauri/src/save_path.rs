@@ -9,7 +9,7 @@ use crate::model::Platform;
 use crate::tr;
 use anyhow::{anyhow, Context, Result};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -52,6 +52,7 @@ fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
     }
     fs::create_dir_all(&steam_saves)
         .with_context(|| format!("create {}", steam_saves.display()))?;
+    cleanup_stale_temps(&steam_saves)?;
 
     // Only adopt a real NULL directory tree; foreign symlinks are never
     // followed, replaced or removed.
@@ -67,6 +68,7 @@ fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(&backup).with_context(|| format!("create backup {}", backup.display()))?;
+    cleanup_stale_temps(&backup)?;
 
     // Snapshot the original NULL files before changing anything else.
     for rel in &files {
@@ -174,15 +176,28 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
         .to_string_lossy();
     let tmp = parent.join(format!(".{name}.s2mm-tmp-{}", uuid::Uuid::new_v4()));
     let result = (|| -> Result<()> {
-        fs::copy(src, &tmp)
-            .with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
-        let file = fs::OpenOptions::new()
+        let mut source =
+            fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
+        let permissions = source
+            .metadata()
+            .with_context(|| format!("inspect {}", src.display()))?
+            .permissions();
+        let mut target = fs::OpenOptions::new()
             .write(true)
+            .create_new(true)
             .open(&tmp)
-            .with_context(|| format!("open {}", tmp.display()))?;
-        file.sync_all()
+            .with_context(|| format!("create {}", tmp.display()))?;
+        std::io::copy(&mut source, &mut target)
+            .with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
+        target
+            .flush()
+            .with_context(|| format!("flush {}", tmp.display()))?;
+        target
+            .sync_all()
             .with_context(|| format!("sync {}", tmp.display()))?;
-        drop(file);
+        drop(target);
+        fs::set_permissions(&tmp, permissions)
+            .with_context(|| format!("set permissions on {}", tmp.display()))?;
         fs::rename(&tmp, dst)
             .with_context(|| format!("replace {}", dst.display()))?;
         Ok(())
@@ -191,6 +206,48 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn is_owned_temp_name(name: &str) -> bool {
+    name.contains(".s2mm-tmp-")
+}
+
+fn cleanup_stale_temps(root: &Path) -> Result<()> {
+    if !is_real_dir(root) {
+        return Ok(());
+    }
+    fn walk(dir: &Path) -> Result<()> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .with_context(|| format!("read {}", dir.display()))?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .with_context(|| format!("list {}", dir.display()))?;
+        entries.sort();
+        for path in entries {
+            let metadata = fs::symlink_metadata(&path)
+                .with_context(|| format!("inspect {}", path.display()))?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.file_type().is_dir() {
+                if is_owned_temp_name(name) {
+                    fs::remove_dir_all(&path)
+                        .with_context(|| format!("remove stale temp {}", path.display()))?;
+                } else {
+                    walk(&path)?;
+                }
+            } else if metadata.file_type().is_file() && is_owned_temp_name(name) {
+                fs::remove_file(&path)
+                    .with_context(|| format!("remove stale temp {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(root)
 }
 
 fn files_identical(a: &Path, b: &Path) -> Result<bool> {
@@ -560,5 +617,52 @@ mod tests {
                 .all(|(name, _)| !name.contains(".s2mm-tmp-")),
             "temporary files must be cleaned up: {steam_files:?}"
         );
+    }
+
+    #[test]
+    fn copy_file_handles_read_only_source() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let f = fixture("readonly-copy");
+        let src = f.base.join("readonly.sav");
+        write(&src, b"readonly-content");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o444)).unwrap();
+        let dst = f.steam.join("readonly.sav");
+        copy_file(&src, &dst).unwrap();
+        assert_eq!(read(&dst), b"readonly-content");
+        let mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o444, "destination must preserve source permissions");
+    }
+
+    #[test]
+    fn steam_preparation_cleans_stale_owned_temps_only() {
+        let f = fixture("stale-temp");
+        write(&f.steam.join("keep.sav"), b"keep");
+        write(&f.steam.join(".stale.sav.s2mm-tmp-111"), b"stale-file");
+        write(&f.steam.join("nested/.nested.s2mm-tmp-222/inner"), b"stale-dir");
+        let outside = f.base.join("outside.txt");
+        write(&outside, b"outside");
+        std::os::unix::fs::symlink(&outside, f.steam.join(".link.s2mm-tmp-333")).unwrap();
+        let backup = backup_dir(&f.data, &f.null);
+        write(&backup.join(".backup.s2mm-tmp-444"), b"stale-backup");
+        write(&f.null.join("a.sav"), b"null-a");
+
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+
+        assert_eq!(read(&f.steam.join("keep.sav")), b"keep");
+        assert_eq!(read(&f.steam.join("a.sav")), b"null-a");
+        assert!(!f.steam.join(".stale.sav.s2mm-tmp-111").exists());
+        assert!(!f.steam.join("nested/.nested.s2mm-tmp-222").exists());
+        assert!(fs::symlink_metadata(f.steam.join(".link.s2mm-tmp-333"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&outside), b"outside");
+        assert!(!backup.join(".backup.s2mm-tmp-444").exists());
+
+        let g = fixture("stale-temp-no-null");
+        write(&g.steam.join(".stale.s2mm-tmp-1"), b"stale");
+        prepare_launch_saves(Platform::Steam, &g.prefix, &g.root, &g.data).unwrap();
+        assert!(!g.steam.join(".stale.s2mm-tmp-1").exists());
     }
 }

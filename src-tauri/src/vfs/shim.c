@@ -158,6 +158,8 @@ static int g_alias_count;
 #define S2MM_MAX_REDIRECTS 8
 static char g_redirect_from[S2MM_MAX_REDIRECTS][PMAX];
 static char g_redirect_to[S2MM_MAX_REDIRECTS][PMAX];
+static char g_redirect_from_real[S2MM_MAX_REDIRECTS][PMAX];
+static char g_redirect_to_real[S2MM_MAX_REDIRECTS][PMAX];
 static int g_redirect_count;
 static int g_log_fd = -1;
 static pthread_mutex_t g_wo_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -517,35 +519,63 @@ static int canonical_host_path(const char *path, char *out) {
         return 1;
     }
     char prefix[PMAX];
-    snprintf(prefix, sizeof prefix, "%s", norm);
+    size_t norm_len = strlen(norm);
+    if (norm_len >= PMAX) return 0;
+    memcpy(prefix, norm, norm_len + 1);
     char suffix[PMAX];
     suffix[0] = 0;
     for (;;) {
         char *slash = strrchr(prefix, '/');
-        if (!slash || slash == prefix) break;
-        char component[PMAX];
-        snprintf(component, sizeof component, "%s", slash + 1);
+        if (!slash) return 0;
+        size_t slash_idx = (size_t)(slash - prefix);
+        if (slash_idx == 0) {
+            size_t component_len = strlen(prefix + 1);
+            size_t suffix_len = strlen(suffix);
+            size_t total = component_len + (suffix_len ? 1 + suffix_len : 0);
+            if (1 + total >= PMAX) return 0;
+            out[0] = '/';
+            size_t pos = 1;
+            if (component_len) {
+                memcpy(out + pos, prefix + 1, component_len);
+                pos += component_len;
+            }
+            if (suffix_len) {
+                out[pos++] = '/';
+                memcpy(out + pos, suffix, suffix_len);
+                pos += suffix_len;
+            }
+            out[pos] = 0;
+            return 1;
+        }
+        const char *component = slash + 1;
+        size_t component_len = strlen(component);
         *slash = 0;
-        if (*component) {
+        if (component_len > 0) {
+            size_t suffix_len = strlen(suffix);
+            size_t combined_len = component_len + (suffix_len ? 1 + suffix_len : 0);
+            if (combined_len >= PMAX) return 0;
             char combined[PMAX];
-            if (suffix[0])
-                snprintf(combined, sizeof combined, "%s/%s", component, suffix);
-            else
-                snprintf(combined, sizeof combined, "%s", component);
-            snprintf(suffix, sizeof suffix, "%s", combined);
+            memcpy(combined, component, component_len);
+            if (suffix_len) {
+                combined[component_len] = '/';
+                memcpy(combined + component_len + 1, suffix, suffix_len);
+            }
+            combined[combined_len] = 0;
+            memcpy(suffix, combined, combined_len + 1);
         }
         if (r_realpath && r_realpath(prefix, out)) {
             strip_slash(out);
-            if (suffix[0]) {
-                size_t len = strlen(out);
-                if (len < PMAX - 1)
-                    snprintf(out + len, PMAX - len, "/%s", suffix);
+            size_t suffix_len = strlen(suffix);
+            if (suffix_len) {
+                size_t out_len = strlen(out);
+                if (out_len + 1 + suffix_len >= PMAX) return 0;
+                out[out_len] = '/';
+                memcpy(out + out_len + 1, suffix, suffix_len);
+                out[out_len + 1 + suffix_len] = 0;
             }
             return 1;
         }
     }
-    snprintf(out, PMAX, "%s", norm);
-    return 0;
 }
 
 // Parse the generic host path redirect map. Malformed entries disable the shim
@@ -573,19 +603,27 @@ static int parse_redirects(const char *value) {
             return 0;
         strip_slash(nf);
         strip_slash(nt);
+        if (!strcmp(nf, "/") || !strcmp(nt, "/")) return 0;
+        if (!strcmp(nf, nt)) return 0;
         char cf[PMAX], ct[PMAX];
-        canonical_host_path(nf, cf);
-        canonical_host_path(nt, ct);
+        if (!canonical_host_path(nf, cf) || !canonical_host_path(nt, ct))
+            return 0;
         strip_slash(cf);
         strip_slash(ct);
         if (!strcmp(cf, "/") || !strcmp(ct, "/")) return 0;
         if (!strcmp(cf, ct)) return 0;
         if (g_redirect_count >= S2MM_MAX_REDIRECTS) return 0;
         for (int i = 0; i < g_redirect_count; i++) {
-            if (!strcmp(g_redirect_from[i], cf)) return 0;
+            if (!strcmp(g_redirect_from[i], nf) ||
+                !strcmp(g_redirect_from[i], cf) ||
+                !strcmp(g_redirect_from_real[i], nf) ||
+                !strcmp(g_redirect_from_real[i], cf))
+                return 0;
         }
-        snprintf(g_redirect_from[g_redirect_count], PMAX, "%s", cf);
-        snprintf(g_redirect_to[g_redirect_count], PMAX, "%s", ct);
+        snprintf(g_redirect_from[g_redirect_count], PMAX, "%s", nf);
+        snprintf(g_redirect_to[g_redirect_count], PMAX, "%s", nt);
+        snprintf(g_redirect_from_real[g_redirect_count], PMAX, "%s", cf);
+        snprintf(g_redirect_to_real[g_redirect_count], PMAX, "%s", ct);
         g_redirect_count++;
     }
     return 1;
@@ -594,19 +632,30 @@ static int parse_redirects(const char *value) {
 static int redirect_match_norm(const char *norm, char *out) {
     for (int i = 0; i < g_redirect_count; i++) {
         const char *rel = NULL;
-        if (!match_prefix(norm, g_redirect_from[i], &rel)) continue;
-        join_path(out, g_redirect_to[i], rel);
-        return 1;
+        if (match_prefix(norm, g_redirect_from[i], &rel)) {
+            join_path(out, g_redirect_to[i], rel);
+            return 1;
+        }
+        if (match_prefix(norm, g_redirect_from_real[i], &rel)) {
+            join_path(out, g_redirect_to_real[i], rel);
+            return 1;
+        }
     }
     return 0;
 }
 
-static int redirect_match_path(const char *norm, char *out) {
-    if (redirect_match_norm(norm, out)) return 1;
-    char canon[PMAX];
-    if (canonical_host_path(norm, canon) && strcmp(canon, norm) != 0 &&
-        redirect_match_norm(canon, out))
-        return 1;
+// Hot paths inside the virtual filesystem cannot match host redirect entries
+// unless a lexical match already succeeded, so skip realpath resolution there.
+static int path_is_vfs_owned(const char *norm) {
+    const char *rel = NULL;
+    if (g_root[0] && match_prefix(norm, g_root, &rel)) return 1;
+    if (g_physical_root[0] && match_prefix(norm, g_physical_root, &rel)) return 1;
+    for (int i = 0; i < g_alias_count; i++)
+        if (match_prefix(norm, g_aliases[i], &rel)) return 1;
+    if (g_layer[0] && match_prefix(norm, g_layer, &rel)) return 1;
+    if (g_layer_real[0] && match_prefix(norm, g_layer_real, &rel)) return 1;
+    if (g_upper[0] && match_prefix(norm, g_upper, &rel)) return 1;
+    if (g_upper_real[0] && match_prefix(norm, g_upper_real, &rel)) return 1;
     return 0;
 }
 
@@ -616,14 +665,21 @@ static int redirect_host_path(const char *path, char *out) {
     if (!g_redirect_count || !path || path[0] != '/') return 0;
     char norm[PMAX];
     if (!normalize_path(path, norm, PMAX)) return 0;
-    if (redirect_match_path(norm, out)) {
+    if (redirect_match_norm(norm, out)) {
         vlog("R %s -> %s\n", path, out);
         return 1;
     }
     // Address the redirect source through a Wine drive mapping spelling.
     char resolved[PMAX];
     if (resolve_drive_alias(norm, resolved) &&
-        redirect_match_path(resolved, out)) {
+        redirect_match_norm(resolved, out)) {
+        vlog("R %s -> %s\n", path, out);
+        return 1;
+    }
+    if (path_is_vfs_owned(norm)) return 0;
+    char canon[PMAX];
+    if (canonical_host_path(norm, canon) && strcmp(canon, norm) != 0 &&
+        redirect_match_norm(canon, out)) {
         vlog("R %s -> %s\n", path, out);
         return 1;
     }
