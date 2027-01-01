@@ -3189,6 +3189,167 @@ try {
   );
   console.log("PASS options step headings and explicit checkbox label toggles");
 
+  // Steam settings, setup panel and launch dialogs.
+  const steamOfflineSelector = '[role="switch"][aria-label="Start Steam in offline mode"]';
+  const steamMinimizedSelector = '[role="switch"][aria-label="Start Steam minimized"]';
+  await open("lang=en&steamClient=stopped");
+  await clickNav("Settings");
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("main h2")].some((h) => h.textContent.trim() === "Steam"),
+  );
+  let steamMainText = await page.$eval("main", (el) => el.textContent);
+  assert.ok(steamMainText.includes("Steam is needed for mods"));
+  assert.ok(steamMainText.includes("To keep Steam from updating the game"));
+  await page.waitForSelector(steamOfflineSelector);
+  assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), false);
+  await page.click(steamOfflineSelector);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
+    {},
+    steamOfflineSelector,
+  );
+  await page.click(steamMinimizedSelector);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.getAttribute("aria-checked") === "true",
+    {},
+    steamMinimizedSelector,
+  );
+  console.log("PASS Steam settings section, warning, toggles and instructions");
+
+  await open("lang=en&steamClient=notFound");
+  await clickNav("Settings");
+  await page.waitForFunction(() => document.body.textContent.includes("Steam not found"));
+  assert.deepEqual(
+    await page.$$eval('[role="switch"]', (els) =>
+      els
+        .filter((el) =>
+          ["Start Steam in offline mode", "Start Steam minimized"].includes(el.getAttribute("aria-label")),
+        )
+        .map((el) => el.disabled),
+    ),
+    [true, true],
+    "Steam toggles must be disabled when Steam is not found",
+  );
+  steamMainText = await page.$eval("main", (el) => el.textContent);
+  assert.ok(steamMainText.includes("Unavailable: Steam not found."));
+  assert.ok(steamMainText.includes("You can still start the game without mods."));
+  console.log("PASS Settings shows the missing Steam state with disabled toggles");
+
+  await open("lang=en&lutris");
+  await clickNav("Settings");
+  assert.equal(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("main h2")].some((h) => h.textContent.trim() === "Steam"),
+    ),
+    false,
+    "Steam settings section must stay hidden for non-Steam games",
+  );
+  console.log("PASS Steam settings section stays hidden for non-Steam games");
+
+  const openSetup = async (query) => {
+    await page.goto(`http://127.0.0.1:${port}/?${query}`, { waitUntil: "networkidle0" });
+    await page.waitForFunction(() => document.body.textContent.includes("Choose language"));
+  };
+  const selectDetectedSteamGame = async () => {
+    await page.waitForFunction(() => document.body.textContent.includes("Game found"));
+    await page.evaluate(() =>
+      [...document.querySelectorAll("button")]
+        .find((button) => button.textContent.includes("S.T.A.L.K.E.R. 2"))
+        .click(),
+    );
+  };
+  await openSetup("setup=steam&lang=en&steamClient=stopped");
+  await clickButton("English");
+  await selectDetectedSteamGame();
+  await page.waitForFunction(() => document.body.textContent.includes("Steam is needed for mods"));
+  assert.ok((await page.$eval("body", (el) => el.textContent)).includes("To keep Steam from updating the game"));
+  await page.waitForSelector(steamOfflineSelector);
+  assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), false);
+  console.log("PASS Steam setup panel appears for a selected Steam install");
+
+  await openSetup("setup=steam&lang=en&steamClient=notFound");
+  await clickButton("English");
+  await selectDetectedSteamGame();
+  await page.waitForFunction(() => document.body.textContent.includes("Steam not found"));
+  await page.waitForSelector(steamOfflineSelector);
+  assert.equal(await page.$eval(steamOfflineSelector, (el) => el.disabled), true);
+  assert.ok((await page.$eval("body", (el) => el.textContent)).includes("You can still start the game without mods."));
+  console.log("PASS Steam setup panel shows the missing client state");
+
+  await open("lang=en&steamClient=runningOnline&steamOffline=1&steamDownloads=1");
+  await clickButton("Run");
+  await page.waitForSelector('[role="dialog"]');
+  let dialogSnapshot = await page.$eval('[role="dialog"]', (el) => ({
+    title: el.querySelector("h2")?.textContent.trim(),
+    text: el.textContent,
+    buttons: [...el.querySelectorAll("button")].map((button) => button.textContent.trim()),
+  }));
+  assert.equal(dialogSnapshot.title, "Steam is open in normal mode");
+  for (const label of ["Cancel", "Continue in normal mode", "Restart in offline mode"]) {
+    assert.ok(dialogSnapshot.buttons.includes(label), `online dialog missing ${label}`);
+  }
+  assert.ok(dialogSnapshot.text.includes("S2MM will close Steam and open it again in offline mode."));
+  await clickButton("Cancel");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  assert.equal(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("header button")].some((button) => button.textContent.trim() === "Stop"),
+    ),
+    false,
+    "Cancel must stop the launch flow",
+  );
+  await clickButton("Run");
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton("Continue in normal mode");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("header button")].some((button) => button.textContent.trim() === "Stop"),
+  );
+  console.log("PASS online Steam dialog cancel and continue choices");
+
+  await open("lang=en&steamClient=runningOnline&steamOffline=1&steamDownloads=1");
+  await clickButton("Run");
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton("Restart in offline mode");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="dialog"]')?.textContent.includes("Steam is downloading games right now"),
+  );
+  dialogSnapshot = await page.$eval('[role="dialog"]', (el) => ({
+    title: el.querySelector("h2")?.textContent.trim(),
+    text: el.textContent,
+    buttons: [...el.querySelectorAll("button")].map((button) => button.textContent.trim()),
+  }));
+  assert.equal(dialogSnapshot.title, "Steam is downloading games right now");
+  assert.ok(dialogSnapshot.text.includes("Steam is downloading or updating other games right now."));
+  assert.ok(dialogSnapshot.text.includes("Team Fortress 2"));
+  assert.ok(dialogSnapshot.text.includes("Updating, 73%, 1.5 GB of 2.0 GB"));
+  assert.ok(dialogSnapshot.text.includes("Counter-Strike 2"));
+  assert.ok(dialogSnapshot.text.includes("Queued, 4.0 GB"));
+  assert.ok(dialogSnapshot.text.includes("Downloading"));
+  assert.ok(dialogSnapshot.text.includes("Queued"));
+  assert.ok(dialogSnapshot.buttons.includes("Restart in offline mode"));
+  await clickButton("Cancel");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  assert.equal(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("header button")].some((button) => button.textContent.trim() === "Stop"),
+    ),
+    false,
+    "Cancelling the downloads warning must stop the launch flow",
+  );
+  await clickButton("Run");
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton("Restart in offline mode");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="dialog"]')?.textContent.includes("Steam is downloading games right now"),
+  );
+  await clickButton("Restart in offline mode");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("header button")].some((button) => button.textContent.trim() === "Stop"),
+  );
+  console.log("PASS active downloads warning, cancel and restart choices");
+
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();

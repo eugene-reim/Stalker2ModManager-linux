@@ -7,6 +7,7 @@ import { Button, Field, Input, Panel, PageHeader, SectionTitle, TextButton, Togg
 import { Select } from "../components/Select";
 import { AboutSection } from "../components/About";
 import { MangoHudPanel } from "../components/MangoHudPanel";
+import { SteamPanel, type SteamSettingField } from "../components/SteamPanel";
 import type { AppState, DetectedInstall, LaunchProfile, LutrisGame, Settings } from "../types";
 import { LANGUAGES, t } from "../i18n";
 import { createSettingsSaveQueue } from "./settings-save-queue.mjs";
@@ -322,6 +323,22 @@ export function SettingsPage() {
             </Field>
           </Panel>
         </section>
+
+        {game?.platform === "steam" && (
+          <section className="mt-8">
+            <SectionTitle>{t("settings.section.steam")}</SectionTitle>
+            <Panel className="space-y-5 px-5! py-5!">
+              <SteamPanel
+                variant="settings"
+                client={state.steamClient}
+                settings={s}
+                onToggle={(field: SteamSettingField, value) =>
+                  save(field === "steamAutoStartOffline" ? { steamAutoStartOffline: value } : { steamStartMinimized: value })
+                }
+              />
+            </Panel>
+          </section>
+        )}
 
         <section className="mt-8">
           <SectionTitle>{t("settings.section.mangohud")}</SectionTitle>
