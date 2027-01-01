@@ -315,10 +315,10 @@ Platform-aware save path redirection is recorded in `decision-26`.
   malformed value disables the shim): before normal VFS resolution, intercepted
   file operations rewrite paths under a redirect source to its target, honoring
   path-component boundaries and Wine drive alias spellings. Steam launches set
-  `Saved/NULL/SaveGames=<local app data>/Stalker2/Saved/STEAM/SaveGames`;
-  non-Steam game launches and tool launches have no redirect and remove any
-  inherited `S2MM_VFS_REDIRECTS`. Redirects use no prefix symlinks and leave
-  the physical `Saved/NULL` directory untouched.
+  `<local app data>/Stalker2/Saved/NULL/SaveGames=<local app data>/Stalker2/Saved/STEAM/SaveGames`;
+  non-Steam game launches, tool launches and `s2mm vfs run` have no redirect
+  and remove any inherited `S2MM_VFS_REDIRECTS`. Redirects use no prefix
+  symlinks and leave the physical `Saved/NULL` directory untouched.
 - Shared root mapping: `~mods` -> `Stalker2/Content/Paks/~mods`, `Win64` ->
   `Stalker2/Binaries/Win64`, and `GameRoot` -> game root (empty virtual prefix
   and fallback for all other game-relative paths). Matching is case-insensitive
@@ -473,14 +473,16 @@ Platform-aware save path redirection is recorded in `decision-26`.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; every installation includes VFS
   variables. For Steam the printed overrides include `S2MM_VFS_REDIRECTS`;
-  non-Steam game and tool specs remove `S2MM_VFS_REDIRECTS` and list it in
-  `removed_env`. Dry-run performs no filesystem writes, including no save folder
-  preparation. `s2mm vfs launch` uses the same VFS spec (`--dry-run` prints it).
+  non-Steam game, tool and `s2mm vfs run` specs remove `S2MM_VFS_REDIRECTS`
+  and list it in `removed_env`. Dry-run performs no filesystem writes,
+  including no save folder preparation. `s2mm vfs launch` uses the same VFS
+  spec (`--dry-run` prints it).
   `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
   native command against the current farm and Overwrite with `LD_PRELOAD` set
   to the host 64-bit shim and `S2MM_VFS_ROOT`, `S2MM_VFS_UPPER`,
   `S2MM_VFS_LAYER`, `S2MM_VFS_UPPER_ROOTS` and `S2MM_VFS_ALIAS` in the
-  environment; stdio stays
+  environment; it removes any inherited `S2MM_VFS_REDIRECTS` (listed in
+  `removed_env`); stdio stays
   visible, the command's exit status is propagated, and the VFS staging
   lock/session is cleaned up on success and error. On an interactive terminal,
   Ctrl-Z/SIGTSTP stops the child, restores the terminal foreground group to

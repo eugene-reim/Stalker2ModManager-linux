@@ -29,11 +29,11 @@ platform-aware save path behavior on 2027-01-01.
   rewrites matching host paths centrally across intercepted file operations
   before normal VFS resolution, honoring path-component boundaries and Wine
   drive alias spellings. Steam game launches set the map
-  `Saved/NULL/SaveGames=<local app data>/Stalker2/Saved/STEAM/SaveGames`;
-  non-Steam game launches and tool launches remove any inherited
-  `S2MM_VFS_REDIRECTS`. No prefix symlinks are created and the physical
-  `Saved/NULL` directory is never modified, deleted or replaced. Dry-run
-  prints the redirect environment without mutating the filesystem.
+  `<local app data>/Stalker2/Saved/NULL/SaveGames=<local app data>/Stalker2/Saved/STEAM/SaveGames`;
+  non-Steam game launches, tool launches and `s2mm vfs run` remove any
+  inherited `S2MM_VFS_REDIRECTS`. No prefix symlinks are created and the
+  physical `Saved/NULL` directory is never modified, deleted or replaced.
+  Dry-run prints the redirect environment without mutating the filesystem.
 - Before a real non-dry-run Steam game launch (GUI Run game and
   `s2mm vfs launch`, after launch eligibility, lock and run checks; not tools
   and not dry-run), S2MM ensures the canonical `Saved/STEAM/SaveGames` folder
