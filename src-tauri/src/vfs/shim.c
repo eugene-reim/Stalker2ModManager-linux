@@ -506,6 +506,48 @@ static void join_path(char *out, const char *base, const char *rel) {
         snprintf(out, PMAX, "%s", base);
 }
 
+// Resolve symlinks in the existing prefix of a host path while retaining any
+// missing trailing components. Redirect entries and incoming paths can then
+// match even when the prefix is reached through a symlinked path spelling.
+static int canonical_host_path(const char *path, char *out) {
+    char norm[PMAX];
+    if (!normalize_path(path, norm, PMAX)) return 0;
+    if (r_realpath && r_realpath(norm, out)) {
+        strip_slash(out);
+        return 1;
+    }
+    char prefix[PMAX];
+    snprintf(prefix, sizeof prefix, "%s", norm);
+    char suffix[PMAX];
+    suffix[0] = 0;
+    for (;;) {
+        char *slash = strrchr(prefix, '/');
+        if (!slash || slash == prefix) break;
+        char component[PMAX];
+        snprintf(component, sizeof component, "%s", slash + 1);
+        *slash = 0;
+        if (*component) {
+            char combined[PMAX];
+            if (suffix[0])
+                snprintf(combined, sizeof combined, "%s/%s", component, suffix);
+            else
+                snprintf(combined, sizeof combined, "%s", component);
+            snprintf(suffix, sizeof suffix, "%s", combined);
+        }
+        if (r_realpath && r_realpath(prefix, out)) {
+            strip_slash(out);
+            if (suffix[0]) {
+                size_t len = strlen(out);
+                if (len < PMAX - 1)
+                    snprintf(out + len, PMAX - len, "/%s", suffix);
+            }
+            return 1;
+        }
+    }
+    snprintf(out, PMAX, "%s", norm);
+    return 0;
+}
+
 // Parse the generic host path redirect map. Malformed entries disable the shim
 // (like malformed upper-root mappings) so no accidental global redirection can
 // happen. Entries are absolute host paths separated by '=' and '|'.
@@ -531,14 +573,19 @@ static int parse_redirects(const char *value) {
             return 0;
         strip_slash(nf);
         strip_slash(nt);
-        if (!strcmp(nf, "/") || !strcmp(nt, "/")) return 0;
-        if (!strcmp(nf, nt)) return 0;
+        char cf[PMAX], ct[PMAX];
+        canonical_host_path(nf, cf);
+        canonical_host_path(nt, ct);
+        strip_slash(cf);
+        strip_slash(ct);
+        if (!strcmp(cf, "/") || !strcmp(ct, "/")) return 0;
+        if (!strcmp(cf, ct)) return 0;
         if (g_redirect_count >= S2MM_MAX_REDIRECTS) return 0;
         for (int i = 0; i < g_redirect_count; i++) {
-            if (!strcmp(g_redirect_from[i], nf)) return 0;
+            if (!strcmp(g_redirect_from[i], cf)) return 0;
         }
-        snprintf(g_redirect_from[g_redirect_count], PMAX, "%s", nf);
-        snprintf(g_redirect_to[g_redirect_count], PMAX, "%s", nt);
+        snprintf(g_redirect_from[g_redirect_count], PMAX, "%s", cf);
+        snprintf(g_redirect_to[g_redirect_count], PMAX, "%s", ct);
         g_redirect_count++;
     }
     return 1;
@@ -554,20 +601,29 @@ static int redirect_match_norm(const char *norm, char *out) {
     return 0;
 }
 
+static int redirect_match_path(const char *norm, char *out) {
+    if (redirect_match_norm(norm, out)) return 1;
+    char canon[PMAX];
+    if (canonical_host_path(norm, canon) && strcmp(canon, norm) != 0 &&
+        redirect_match_norm(canon, out))
+        return 1;
+    return 0;
+}
+
 // Rewrite an absolute host path through the redirect map. Returns 1 when a
 // source prefix matched and `out` receives the mapped target path.
 static int redirect_host_path(const char *path, char *out) {
     if (!g_redirect_count || !path || path[0] != '/') return 0;
     char norm[PMAX];
     if (!normalize_path(path, norm, PMAX)) return 0;
-    if (redirect_match_norm(norm, out)) {
+    if (redirect_match_path(norm, out)) {
         vlog("R %s -> %s\n", path, out);
         return 1;
     }
     // Address the redirect source through a Wine drive mapping spelling.
     char resolved[PMAX];
     if (resolve_drive_alias(norm, resolved) &&
-        redirect_match_norm(resolved, out)) {
+        redirect_match_path(resolved, out)) {
         vlog("R %s -> %s\n", path, out);
         return 1;
     }

@@ -215,6 +215,15 @@ fn restore_location(location: Option<GameLocation>) {
     GAME_LOCATION.with(|current| *current.borrow_mut() = location);
 }
 
+#[cfg(test)]
+pub(crate) fn with_test_location<R>(root: &Path, settings: &Settings, f: impl FnOnce() -> R) -> R {
+    let previous = location_snapshot();
+    remember_location(root, settings);
+    let result = f();
+    restore_location(previous);
+    result
+}
+
 fn location_for(root: &Path, settings: &Settings) -> GameLocation {
     let prefix = settings.game_profile.as_ref()
         .filter(|profile| Path::new(&profile.root) == root)

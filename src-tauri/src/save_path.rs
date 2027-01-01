@@ -167,8 +167,30 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    fs::copy(src, dst).with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
-    Ok(())
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let name = dst
+        .file_name()
+        .ok_or_else(|| anyhow!("invalid destination {}", dst.display()))?
+        .to_string_lossy();
+    let tmp = parent.join(format!(".{name}.s2mm-tmp-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        fs::copy(src, &tmp)
+            .with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)
+            .with_context(|| format!("open {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("sync {}", tmp.display()))?;
+        drop(file);
+        fs::rename(&tmp, dst)
+            .with_context(|| format!("replace {}", dst.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn files_identical(a: &Path, b: &Path) -> Result<bool> {
@@ -486,5 +508,57 @@ mod tests {
         );
         assert_eq!(tree(&f.null), null_before);
         assert_eq!(read(&f.steam), b"foreign-file");
+    }
+
+    #[test]
+    fn steam_preparation_mid_merge_failure_preserves_null_backup_and_recoverable_files() {
+        let f = fixture("mid-merge-failure");
+        write(&f.null.join("a.sav"), b"null-a");
+        write(&f.null.join("nested/blocked.sav"), b"null-blocked");
+        // Obstruct the canonical parent directory with a regular file so the
+        // merge fails after the backup snapshot has been created.
+        write(&f.steam.join("nested"), b"canonical-obstruction");
+        let null_before = tree(&f.null);
+
+        let error = prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Could not prepare Steam saves"),
+            "expected localized error, got: {text}"
+        );
+        assert_eq!(tree(&f.null), null_before);
+        assert_eq!(
+            read(&f.steam.join("nested")),
+            b"canonical-obstruction",
+            "canonical obstruction must remain untouched"
+        );
+        let backups = backup_files(&f.data);
+        assert!(
+            backups
+                .iter()
+                .any(|(name, bytes)| name.ends_with("a.sav") && bytes == b"null-a"),
+            "backup must preserve NULL snapshot: {backups:?}"
+        );
+        assert!(
+            backups.iter().any(|(name, bytes)| {
+                name.ends_with("nested/blocked.sav") && bytes == b"null-blocked"
+            }),
+            "backup must preserve nested NULL file: {backups:?}"
+        );
+        assert!(
+            !backups.iter().any(|(name, _)| name.ends_with(".adopted")),
+            "failed adoption must not write the marker: {backups:?}"
+        );
+        // Files copied before the failure stay valid and recoverable.
+        if f.steam.join("a.sav").exists() {
+            assert_eq!(read(&f.steam.join("a.sav")), b"null-a");
+        }
+        let steam_files = tree(&f.steam);
+        assert!(
+            steam_files
+                .iter()
+                .all(|(name, _)| !name.contains(".s2mm-tmp-")),
+            "temporary files must be cleaned up: {steam_files:?}"
+        );
     }
 }

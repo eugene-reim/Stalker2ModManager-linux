@@ -5283,3 +5283,73 @@ R="$1"
         assert_success(&output);
     }
 }
+
+#[test]
+fn redirect_map_matches_symlinked_prefix_and_dosdevices_spelling() {
+    let dir = temp("redirect-symlink");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let real_prefix = dir.join("real/prefix");
+    let local = real_prefix.join("drive_c/users/steamuser/AppData/Local");
+    let saved = local.join("Stalker2/Saved");
+    let null = saved.join("NULL/SaveGames");
+    let steam = saved.join("STEAM/SaveGames");
+    fs::create_dir_all(&steam).unwrap();
+    fs::create_dir_all(&null).unwrap();
+    fs::create_dir_all(real_prefix.join("dosdevices")).unwrap();
+    std::os::unix::fs::symlink("../drive_c", real_prefix.join("dosdevices/c:")).unwrap();
+    write(&null.join("legacy.sav"), "legacy");
+    write(&steam.join("existing.sav"), "steam-existing");
+    let link_prefix = dir.join("prefix-link");
+    std::os::unix::fs::symlink(&real_prefix, &link_prefix).unwrap();
+    shim(&dir);
+
+    // Redirect entries use the symlinked prefix spelling, as a raw profile
+    // path would produce; the shim must match canonical and dosdevices paths.
+    let raw_saved = link_prefix.join("drive_c/users/steamuser/AppData/Local/Stalker2/Saved");
+    let raw_null = raw_saved.join("NULL/SaveGames");
+    let raw_steam = raw_saved.join("STEAM/SaveGames");
+    let redirects = format!("{}={}", raw_null.display(), raw_steam.display());
+    let dosdevices = link_prefix.join(
+        "dosdevices/c:/users/steamuser/AppData/Local/Stalker2/Saved/NULL/SaveGames",
+    );
+    let script = format!(
+        r#"
+set -eu
+N='{raw_null}'
+S='{raw_steam}'
+C='{canonical_null}'
+D='{dosdevices}'
+[ "$(cat "$N/existing.sav")" = "steam-existing" ]
+[ "$(cat "$C/existing.sav")" = "steam-existing" ]
+[ "$(cat "$D/existing.sav")" = "steam-existing" ]
+echo symlinked > "$D/created.sav"
+[ "$(cat "$S/created.sav")" = "symlinked" ]
+[ "$(cat "$C/created.sav")" = "symlinked" ]
+"#,
+        raw_null = raw_null.display(),
+        raw_steam = raw_steam.display(),
+        canonical_null = null.display(),
+        dosdevices = dosdevices.display()
+    );
+    let output = run_sh(
+        &script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_REDIRECTS", &redirects)],
+    );
+    assert_success(&output);
+    assert_eq!(fs::read_to_string(null.join("legacy.sav")).unwrap(), "legacy");
+    assert_eq!(
+        fs::read_to_string(steam.join("existing.sav")).unwrap(),
+        "steam-existing"
+    );
+    assert!(!null.join("created.sav").exists());
+    assert_eq!(
+        fs::read_to_string(steam.join("created.sav")).unwrap(),
+        "symlinked\n"
+    );
+}

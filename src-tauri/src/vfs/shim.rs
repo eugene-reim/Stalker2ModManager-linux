@@ -100,6 +100,29 @@ pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
     }
 }
 
+/// Resolves symlinks in the existing prefix of a path so redirect entries use
+/// the same real path the shim sees for dosdevices/realpath spellings.
+fn canonical_for_redirect(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut missing = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(mut canonical) = std::fs::canonicalize(parent) {
+            for component in missing.iter().rev() {
+                canonical.push(component);
+            }
+            return canonical;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
 /// Host save-path redirects for the VFS shim (`from=to` entries).
 ///
 /// Only Steam installs need a redirect so Steam-free Proton launches, which
@@ -108,7 +131,7 @@ pub fn redirects(prefix: &Path, game: &Path, platform: crate::model::Platform) -
     if platform != crate::model::Platform::Steam {
         return Vec::new();
     }
-    let local = crate::game::launch_local_appdata(prefix, game);
+    let local = canonical_for_redirect(&crate::game::launch_local_appdata(prefix, game));
     let saved = local.join("Stalker2/Saved");
     let from = saved.join("NULL/SaveGames");
     let to = saved.join("STEAM/SaveGames");
@@ -191,6 +214,30 @@ mod tests {
         assert!(
             aliases.iter().all(|alias| !alias.contains("/pfx/pfx/")),
             "duplicated pfx spelling: {aliases:?}"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn steam_redirects_resolve_symlinked_prefix_paths() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-vfs-redirects-link-{}", uuid::Uuid::new_v4()));
+        let real_prefix = base.join("real/compatdata/1643320");
+        let local = real_prefix.join("pfx/drive_c/users/steamuser/AppData/Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let real_local = std::fs::canonicalize(&local).unwrap();
+        let link_prefix = base.join("prefix-link");
+        std::os::unix::fs::symlink(&real_prefix, &link_prefix).unwrap();
+        let game = base.join("steamapps/common/Game");
+        let saved = real_local.join("Stalker2/Saved");
+        let expected = format!(
+            "{}={}",
+            saved.join("NULL/SaveGames").display(),
+            saved.join("STEAM/SaveGames").display()
+        );
+        assert_eq!(
+            redirects(&link_prefix, &game, crate::model::Platform::Steam),
+            vec![expected]
         );
         std::fs::remove_dir_all(&base).unwrap();
     }

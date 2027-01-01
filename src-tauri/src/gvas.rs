@@ -45,7 +45,7 @@ pub struct Edit {
     pub value: Value,
 }
 
-/// Platform save folder under `%LOCALAPPDATA%\Stalker2\Saved` — Steam uses
+/// Platform save folder under `%LOCALAPPDATA%\Stalker2\Saved` - Steam uses
 /// `STEAM/SaveGames`, other platforms the `NULL/SaveGames` fallback.
 pub fn save_dir() -> Option<PathBuf> {
     let local = crate::game::local_appdata()?;
@@ -263,6 +263,38 @@ mod tests {
     fn cleans_blueprint_names() {
         assert_eq!(clean_name("SettingName_12_4F3C8A9B0C1D2E3F4A5B6C7D8E9F0A1B_0"), "SettingName");
         assert_eq!(clean_name("VersionNumber_0"), "VersionNumber");
+    }
+
+    #[test]
+    fn save_dir_follows_platform_online_subsystem() {
+        let base = std::env::temp_dir().join(format!("s2mm-gvas-save-dir-{}", uuid::Uuid::new_v4()));
+        let prefix = base.join("wineprefix");
+        let local = prefix.join("drive_c/users/steamuser/AppData/Local");
+        std::fs::create_dir_all(&local).unwrap();
+        let root = base.join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut settings = crate::model::Settings::default();
+        settings.game_profile = Some(crate::model::GameProfile {
+            root: root.to_string_lossy().into_owned(),
+            prefix: prefix.to_string_lossy().into_owned(),
+            ..crate::model::GameProfile::default()
+        });
+        for (platform, subsystem) in [
+            (crate::model::Platform::Steam, "STEAM"),
+            (crate::model::Platform::Gog, "NULL"),
+            (crate::model::Platform::Unknown, "NULL"),
+            (crate::model::Platform::Epic, "NULL"),
+            (crate::model::Platform::GamePass, "NULL"),
+        ] {
+            settings.platform = platform;
+            let dir = crate::game::with_test_location(&root, &settings, || save_dir());
+            assert_eq!(
+                dir,
+                Some(local.join("Stalker2/Saved").join(subsystem).join("SaveGames")),
+                "{platform:?}"
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
