@@ -4976,10 +4976,7 @@ R="$1"
 
 #[test]
 fn malformed_or_reserved_upper_roots_env_disables_shim() {
-    let too_long_phys = format!(
-        "Stalker2/Content/Paks/~mods={}|=GameRoot",
-        "a".repeat(200)
-    );
+    let too_long_phys = format!("Stalker2/Content/Paks/~mods={}|=GameRoot", "a".repeat(200));
     let too_long_value = format!("Stalker2/Content/Paks/~mods={}", "a".repeat(18000));
     let too_many = format!(
         "{}|=GameRoot",
@@ -4998,10 +4995,7 @@ fn malformed_or_reserved_upper_roots_env_disables_shim() {
             "reserved-physical-case",
             "Stalker2/Content/Paks/~mods=.S2MM-root|=GameRoot",
         ),
-        (
-            "reserved-virtual",
-            "Stalker2/.s2mm-root=~mods|=GameRoot",
-        ),
+        ("reserved-virtual", "Stalker2/.s2mm-root=~mods|=GameRoot"),
         (
             "nested-physical",
             "Stalker2/Content/Paks/~mods=a/b|=GameRoot",
@@ -5135,6 +5129,157 @@ int main(int argc, char **argv) {
             .env("S2MM_VFS_UPPER_ROOTS", UPPER_ROOTS)
             .output()
             .unwrap();
+        assert_success(&output);
+    }
+}
+
+#[test]
+fn redirect_map_rewrites_host_save_paths_for_all_intercepted_operations() {
+    let dir = temp("redirect");
+    let root = dir.join("root");
+    let layer = dir.join("layer");
+    let upper = dir.join("upper");
+    let saved = dir.join("prefix/drive_c/users/steamuser/AppData/Local/Stalker2/Saved");
+    let null = saved.join("NULL/SaveGames");
+    let null_parent = saved.join("NULL");
+    let steam = saved.join("STEAM/SaveGames");
+    let outside = dir.join("outside");
+    let dosdevices = dir
+        .join("prefix/dosdevices/c:/users/steamuser/AppData/Local/Stalker2/Saved/NULL/SaveGames");
+    fs::create_dir_all(&steam).unwrap();
+    fs::create_dir_all(&null).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(dir.join("prefix/dosdevices")).unwrap();
+    std::os::unix::fs::symlink("../drive_c", dir.join("prefix/dosdevices/c:")).unwrap();
+    write(&null.join("legacy.sav"), "legacy");
+    write(&steam.join("existing.sav"), "steam-existing");
+    write(&outside.join("plain.txt"), "outside");
+    shim(&dir);
+
+    let redirects = format!("{}={}", null.display(), steam.display());
+    let script = format!(
+        r#"
+set -eu
+N='{null}'
+P='{null_parent}'
+S='{steam}'
+O='{outside}'
+D='{dosdevices}'
+[ -f "$N/existing.sav" ]
+[ "$(cat "$N/existing.sav")" = "steam-existing" ]
+[ "$(cat "$D/existing.sav")" = "steam-existing" ]
+if [ -e "$N/legacy.sav" ]; then exit 1; fi
+
+# writes through the redirected path land in the target, never the physical source
+echo save-data > "$N/created.sav"
+[ "$(cat "$S/created.sav")" = "save-data" ]
+[ "$(cat "$N/created.sav")" = "save-data" ]
+
+# openat relative to the source directory resolves through the redirect map
+( cd "$P" && cat SaveGames/existing.sav ) | grep -q steam-existing
+
+# mkdir through the redirected path creates the target directory
+mkdir "$N/NewDir"
+[ -d "$S/NewDir" ]
+
+# rename within the redirected path
+mv "$N/created.sav" "$N/renamed.sav"
+[ ! -e "$S/created.sav" ]
+[ "$(cat "$S/renamed.sav")" = "save-data" ]
+
+# stat/lstat/access through the redirected path
+[ -f "$N/renamed.sav" ]
+[ ! -L "$N/renamed.sav" ]
+[ -r "$N/renamed.sav" ]
+
+# readdir/opendir sees the target listing, not the source listing
+[ "$(ls -A "$N" | LC_ALL=C sort | tr '\n' ' ')" = "NewDir existing.sav renamed.sav " ]
+[ "$(ls -A "$S" | LC_ALL=C sort | tr '\n' ' ')" = "NewDir existing.sav renamed.sav " ]
+
+# unlink and rmdir through the redirected path
+rm "$N/renamed.sav"
+[ ! -e "$S/renamed.sav" ]
+rmdir "$N/NewDir"
+[ ! -d "$S/NewDir" ]
+
+# paths outside the redirect source are unaffected
+echo plain-changed > "$O/plain.txt"
+[ "$(cat "$O/plain.txt")" = "plain-changed" ]
+"#,
+        null = null.display(),
+        null_parent = null_parent.display(),
+        steam = steam.display(),
+        outside = outside.display(),
+        dosdevices = dosdevices.display()
+    );
+    let output = run_sh(
+        &script,
+        &dir,
+        &root,
+        &upper,
+        &layer,
+        &[("S2MM_VFS_REDIRECTS", &redirects)],
+    );
+    assert_success(&output);
+
+    assert_eq!(
+        fs::read_to_string(null.join("legacy.sav")).unwrap(),
+        "legacy"
+    );
+    assert_eq!(
+        fs::read_to_string(steam.join("existing.sav")).unwrap(),
+        "steam-existing"
+    );
+    assert!(!null.join("created.sav").exists());
+    assert!(!null.join("renamed.sav").exists());
+    assert!(!null.join("NewDir").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("plain.txt")).unwrap(),
+        "plain-changed\n"
+    );
+}
+
+#[test]
+fn malformed_redirect_env_disables_shim() {
+    let too_many = (0..9)
+        .map(|i| format!("/tmp/from{i}=/tmp/to{i}"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let duplicate = "/tmp/a=/tmp/b|/tmp/a=/tmp/c";
+    for (label, value) in [
+        ("no-source-slash", "relative=/tmp/b"),
+        ("no-target-slash", "/tmp/a=relative"),
+        ("empty-source", "=/tmp/b"),
+        ("empty-target", "/tmp/a="),
+        ("missing-equals", "/tmp/a"),
+        ("extra-equals", "/tmp/a=/tmp/b=/tmp/c"),
+        ("root-source", "/=/tmp/b"),
+        ("root-target", "/tmp/a=/"),
+        ("self-map", "/tmp/a=/tmp/a"),
+        ("duplicate-source", duplicate),
+        ("too-many", too_many.as_str()),
+        ("valid-plus-malformed", "/tmp/a=/tmp/b|broken"),
+    ] {
+        let dir = temp(&format!("bad-redirect-{label}"));
+        let root = dir.join("root");
+        let layer = dir.join("layer");
+        let upper = dir.join("upper");
+        write(&root.join("dir/real.txt"), "base");
+        write(&upper.join("GameRoot/dir/real.txt"), "upper");
+        shim(&dir);
+        let script = r#"
+set -eu
+R="$1"
+[ "$(cat "$R/dir/real.txt")" = base ]
+"#;
+        let output = run_sh(
+            script,
+            &dir,
+            &root,
+            &upper,
+            &layer,
+            &[("S2MM_VFS_REDIRECTS", value)],
+        );
         assert_success(&output);
     }
 }

@@ -1,0 +1,490 @@
+//! Platform-aware save path preparation for real game launches.
+//!
+//! Steam installs redirect `Saved/NULL/SaveGames` to `Saved/STEAM/SaveGames`
+//! through the VFS shim. Before a real Steam launch, S2MM ensures the canonical
+//! STEAM folder exists and performs a one-time safe adoption of legacy NULL
+//! saves into it without modifying or deleting the original NULL directory.
+
+use crate::model::Platform;
+use crate::tr;
+use anyhow::{anyhow, Context, Result};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Prepares save directories before a real non-dry-run game launch.
+///
+/// Non-Steam platforms are left untouched. For Steam, ensures the canonical
+/// `Saved/STEAM/SaveGames` folder exists and adopts legacy NULL saves once.
+pub fn prepare_launch_saves(
+    platform: Platform,
+    prefix: &Path,
+    game_root: &Path,
+    data: &Path,
+) -> Result<()> {
+    if platform != Platform::Steam {
+        return Ok(());
+    }
+    prepare_steam(prefix, game_root, data).map_err(|error| {
+        let detail = format!("{error:#}");
+        anyhow!(tr!(
+            "Could not prepare Steam saves: {detail}",
+            "Не удалось подготовить сохранения Steam: {detail}",
+            detail = detail
+        ))
+    })
+}
+
+fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
+    let local = crate::game::launch_local_appdata(prefix, game_root);
+    let saved = local.join("Stalker2/Saved");
+    let null_parent = saved.join("NULL");
+    let null_saves = null_parent.join("SaveGames");
+    let steam_parent = saved.join("STEAM");
+    let steam_saves = steam_parent.join("SaveGames");
+    for existing in [&steam_parent, &steam_saves] {
+        if let Ok(metadata) = fs::symlink_metadata(existing) {
+            if !metadata.file_type().is_dir() {
+                anyhow::bail!("{} is not a real directory", existing.display());
+            }
+        }
+    }
+    fs::create_dir_all(&steam_saves)
+        .with_context(|| format!("create {}", steam_saves.display()))?;
+
+    // Only adopt a real NULL directory tree; foreign symlinks are never
+    // followed, replaced or removed.
+    if !is_real_dir(&null_parent) || !is_real_dir(&null_saves) {
+        return Ok(());
+    }
+    let files = collect_regular_files(&null_saves)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let backup = backup_dir(data, &null_saves);
+    if backup.join(".adopted").exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&backup).with_context(|| format!("create backup {}", backup.display()))?;
+
+    // Snapshot the original NULL files before changing anything else.
+    for rel in &files {
+        copy_file(&null_saves.join(rel), &backup.join("NULL").join(rel))?;
+    }
+
+    for rel in &files {
+        let src = null_saves.join(rel);
+        let dst = steam_saves.join(rel);
+        let metadata = match fs::symlink_metadata(&dst) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                copy_file(&src, &dst)?;
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", dst.display()));
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            // Preserve foreign symlinks/directories in the canonical folder;
+            // the NULL snapshot already keeps the source copy safely.
+            continue;
+        }
+        if files_identical(&src, &dst)? {
+            continue;
+        }
+        let src_time = modified(&src)?;
+        let dst_time = modified(&dst)?;
+        if src_time > dst_time {
+            // NULL is newer: keep it in canonical and preserve the overwritten
+            // canonical copy in the backup.
+            copy_file(&dst, &backup.join("conflict/STEAM").join(rel))?;
+            copy_file(&src, &dst)?;
+        } else {
+            // Canonical is newer or tied: leave it and preserve the older or
+            // conflicting NULL copy in the backup.
+            copy_file(&src, &backup.join("conflict/NULL").join(rel))?;
+        }
+    }
+
+    let marker = backup.join(".adopted");
+    fs::write(&marker, b"adopted\n").with_context(|| format!("write {}", marker.display()))?;
+    Ok(())
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+fn backup_dir(data: &Path, null_saves: &Path) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in null_saves.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    data.join("save-backups")
+        .join(format!("steam-null-{hash:016x}"))
+}
+
+fn collect_regular_files(root: &Path) -> Result<Vec<PathBuf>> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .with_context(|| format!("read {}", dir.display()))?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .with_context(|| format!("list {}", dir.display()))?;
+        entries.sort();
+        for path in entries {
+            let metadata = fs::symlink_metadata(&path)
+                .with_context(|| format!("inspect {}", path.display()))?;
+            if metadata.file_type().is_dir() {
+                walk(base, &path, out)?;
+            } else if metadata.file_type().is_file() {
+                if let Ok(rel) = path.strip_prefix(base) {
+                    out.push(rel.to_path_buf());
+                }
+            }
+            // Symlinks and special files stay untouched and are not adopted.
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files)?;
+    Ok(files)
+}
+
+fn modified(path: &Path) -> Result<SystemTime> {
+    Ok(fs::metadata(path)
+        .with_context(|| format!("inspect {}", path.display()))?
+        .modified()
+        .unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+fn copy_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    fs::copy(src, dst).with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
+    Ok(())
+}
+
+fn files_identical(a: &Path, b: &Path) -> Result<bool> {
+    let mut file_a = fs::File::open(a).with_context(|| format!("open {}", a.display()))?;
+    let mut file_b = fs::File::open(b).with_context(|| format!("open {}", b.display()))?;
+    if file_a.metadata()?.len() != file_b.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut buf_a = [0u8; 8192];
+    let mut buf_b = [0u8; 8192];
+    loop {
+        let len_a = read_block(&mut file_a, &mut buf_a)?;
+        let len_b = read_block(&mut file_b, &mut buf_b)?;
+        if len_a != len_b || buf_a[..len_a] != buf_b[..len_b] {
+            return Ok(false);
+        }
+        if len_a == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_block(file: &mut fs::File, buf: &mut [u8]) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let read = file.read(&mut buf[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Platform;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    struct Fixture {
+        base: PathBuf,
+        prefix: PathBuf,
+        root: PathBuf,
+        data: PathBuf,
+        null: PathBuf,
+        steam: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn fixture(name: &str) -> Fixture {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-save-path-{name}-{}", uuid::Uuid::new_v4()));
+        let prefix = base.join("steamapps/compatdata/1643320");
+        let root = base.join("steamapps/common/Game");
+        let data = base.join("data");
+        let local = prefix.join("pfx/drive_c/users/steamuser/AppData/Local");
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let saved = local.join("Stalker2/Saved");
+        let null = saved.join("NULL/SaveGames");
+        let steam = saved.join("STEAM/SaveGames");
+        Fixture {
+            base,
+            prefix,
+            root,
+            data,
+            null,
+            steam,
+        }
+    }
+
+    fn write(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    }
+
+    fn set_mtime(path: &Path, secs: u64) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        file.set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+
+    fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                if meta.file_type().is_dir() {
+                    walk(base, &path, out);
+                } else if meta.file_type().is_symlink() {
+                    let target = fs::read_link(&path).unwrap();
+                    out.push((rel, target.to_string_lossy().as_bytes().to_vec()));
+                } else {
+                    out.push((rel, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if root.exists() {
+            walk(root, root, &mut out);
+        }
+        out
+    }
+
+    fn backup_files(data: &Path) -> Vec<(String, Vec<u8>)> {
+        tree(&data.join("save-backups"))
+    }
+
+    #[test]
+    fn steam_preparation_creates_canonical_dir_and_merges_null_with_backup() {
+        let f = fixture("merge");
+        fs::create_dir_all(&f.null).unwrap();
+        fs::create_dir_all(&f.steam).unwrap();
+        write(&f.steam.join("same.sav"), b"same");
+        write(&f.null.join("same.sav"), b"same");
+        write(&f.null.join("missing.sav"), b"from-null");
+        write(&f.null.join("nested/inner.sav"), b"nested");
+        write(&f.steam.join("newer-steam.sav"), b"steam-new");
+        write(&f.null.join("newer-steam.sav"), b"null-old");
+        write(&f.steam.join("newer-null.sav"), b"steam-old");
+        write(&f.null.join("newer-null.sav"), b"null-new");
+        set_mtime(&f.steam.join("newer-steam.sav"), 2_000);
+        set_mtime(&f.null.join("newer-steam.sav"), 1_000);
+        set_mtime(&f.steam.join("newer-null.sav"), 1_000);
+        set_mtime(&f.null.join("newer-null.sav"), 2_000);
+        let null_before = tree(&f.null);
+
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+
+        assert_eq!(read(&f.steam.join("same.sav")), b"same");
+        assert_eq!(read(&f.steam.join("missing.sav")), b"from-null");
+        assert_eq!(read(&f.steam.join("nested/inner.sav")), b"nested");
+        assert_eq!(read(&f.steam.join("newer-steam.sav")), b"steam-new");
+        assert_eq!(read(&f.steam.join("newer-null.sav")), b"null-new");
+
+        let backups = backup_files(&f.data);
+        assert!(
+            backups.iter().any(|(_, bytes)| bytes == b"from-null"),
+            "backup must snapshot original NULL files: {backups:?}"
+        );
+        assert!(
+            backups
+                .iter()
+                .any(|(name, bytes)| name.ends_with("newer-null.sav") && bytes == b"steam-old"),
+            "backup must preserve the overwritten canonical copy: {backups:?}"
+        );
+        assert!(
+            backups
+                .iter()
+                .any(|(name, bytes)| name.ends_with("newer-steam.sav") && bytes == b"null-old"),
+            "backup must preserve the older conflicting copy: {backups:?}"
+        );
+
+        assert_eq!(
+            tree(&f.null),
+            null_before,
+            "physical NULL save directory must remain untouched"
+        );
+        assert!(
+            !fs::symlink_metadata(&f.null)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "preparation must not create symlinks"
+        );
+    }
+
+    #[test]
+    fn steam_preparation_is_idempotent_and_backups_once() {
+        let f = fixture("idempotent");
+        write(&f.null.join("a.sav"), b"null-a");
+        write(&f.steam.join("b.sav"), b"steam-b");
+
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+        let steam_after_first = tree(&f.steam);
+        let null_after_first = tree(&f.null);
+        let backup_after_first = backup_files(&f.data);
+        assert!(!backup_after_first.is_empty());
+        assert_eq!(read(&f.steam.join("a.sav")), b"null-a");
+
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+        assert_eq!(tree(&f.steam), steam_after_first);
+        assert_eq!(tree(&f.null), null_after_first);
+        assert_eq!(backup_files(&f.data), backup_after_first);
+    }
+
+    #[test]
+    fn non_steam_platforms_are_noop() {
+        for platform in [
+            Platform::Gog,
+            Platform::GamePass,
+            Platform::Epic,
+            Platform::Unknown,
+        ] {
+            let f = fixture(&format!("noop-{platform:?}"));
+            write(&f.null.join("legacy.sav"), b"legacy");
+            prepare_launch_saves(platform, &f.prefix, &f.root, &f.data).unwrap();
+            assert!(
+                !f.steam.exists(),
+                "{platform:?} must not create the Steam save directory"
+            );
+            assert!(
+                !f.data.join("save-backups").exists(),
+                "{platform:?} must not create save backups"
+            );
+            assert_eq!(read(&f.null.join("legacy.sav")), b"legacy");
+            assert!(!f.null.parent().unwrap().join("STEAM").exists());
+        }
+    }
+
+    #[test]
+    fn steam_preparation_handles_missing_directories() {
+        let f = fixture("missing");
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+        assert!(f.steam.is_dir());
+        assert!(!f.null.exists());
+        assert!(!f.data.join("save-backups").exists());
+    }
+
+    #[test]
+    fn steam_preparation_preserves_foreign_symlinks() {
+        let f = fixture("symlink");
+        let external = f.base.join("external-saves");
+        fs::create_dir_all(&external).unwrap();
+        write(&external.join("foreign.sav"), b"foreign");
+        fs::create_dir_all(f.null.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&external, &f.null).unwrap();
+
+        prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap();
+        assert!(f.steam.is_dir());
+        assert!(fs::symlink_metadata(&f.null)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_link(&f.null).unwrap(), external);
+        assert_eq!(read(&external.join("foreign.sav")), b"foreign");
+        assert!(!f.steam.join("foreign.sav").exists());
+        assert!(!f.data.join("save-backups").exists());
+
+        let g = fixture("symlink-entry");
+        let external_file = g.base.join("outside.sav");
+        write(&external_file, b"outside");
+        write(&g.null.join("real.sav"), b"real");
+        std::os::unix::fs::symlink(&external_file, g.null.join("link.sav")).unwrap();
+        prepare_launch_saves(Platform::Steam, &g.prefix, &g.root, &g.data).unwrap();
+        assert_eq!(read(&g.steam.join("real.sav")), b"real");
+        assert!(!g.steam.join("link.sav").exists());
+        assert!(fs::symlink_metadata(g.null.join("link.sav"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&external_file), b"outside");
+        assert_eq!(
+            fs::read_link(g.null.join("link.sav")).unwrap(),
+            external_file
+        );
+    }
+
+    #[test]
+    fn steam_preparation_failure_leaves_originals_intact_with_localized_error() {
+        let f = fixture("failure");
+        write(&f.null.join("a.sav"), b"null-a");
+        write(&f.steam.join("a.sav"), b"steam-a");
+        // Force backup creation to fail before any merge happens.
+        write(&f.data.join("save-backups"), b"not-a-directory");
+        let null_before = tree(&f.null);
+        let steam_before = tree(&f.steam);
+        let error = prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Could not prepare Steam saves"),
+            "expected localized error, got: {text}"
+        );
+        assert_eq!(tree(&f.null), null_before);
+        assert_eq!(tree(&f.steam), steam_before);
+    }
+
+    #[test]
+    fn steam_preparation_fails_when_canonical_path_is_not_a_directory() {
+        let f = fixture("canonical-file");
+        write(&f.steam, b"foreign-file");
+        write(&f.null.join("a.sav"), b"null-a");
+        let null_before = tree(&f.null);
+        let error = prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Could not prepare Steam saves"),
+            "expected localized error, got: {text}"
+        );
+        assert_eq!(tree(&f.null), null_before);
+        assert_eq!(read(&f.steam), b"foreign-file");
+    }
+}

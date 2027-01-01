@@ -100,6 +100,21 @@ pub fn windows_exe(prefix: &Path, exe: &Path) -> String {
     }
 }
 
+/// Host save-path redirects for the VFS shim (`from=to` entries).
+///
+/// Only Steam installs need a redirect so Steam-free Proton launches, which
+/// write to `Saved/NULL/SaveGames`, land in the canonical Steam save folder.
+pub fn redirects(prefix: &Path, game: &Path, platform: crate::model::Platform) -> Vec<String> {
+    if platform != crate::model::Platform::Steam {
+        return Vec::new();
+    }
+    let local = crate::game::launch_local_appdata(prefix, game);
+    let saved = local.join("Stalker2/Saved");
+    let from = saved.join("NULL/SaveGames");
+    let to = saved.join("STEAM/SaveGames");
+    vec![format!("{}={}", from.display(), to.display())]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +210,41 @@ mod tests {
             windows_exe(prefix, Path::new("/mnt/data/STALKER2/Stalker2.exe")),
             "Z:\\mnt\\data\\STALKER2\\Stalker2.exe"
         );
+    }
+
+    #[test]
+    fn steam_redirects_null_save_games_to_steam_using_resolved_prefix() {
+        let base =
+            std::env::temp_dir().join(format!("s2mm-vfs-redirects-{}", uuid::Uuid::new_v4()));
+        let compat = base.join("steamapps/compatdata/1643320");
+        let local = compat.join("pfx/drive_c/users/steamuser/AppData/Local");
+        let game = base.join("steamapps/common/S.T.A.L.K.E.R. 2 Heart of Chornobyl");
+        std::fs::create_dir_all(&local).unwrap();
+        let saved = local.join("Stalker2/Saved");
+        let expected = format!(
+            "{}={}",
+            saved.join("NULL/SaveGames").display(),
+            saved.join("STEAM/SaveGames").display()
+        );
+        assert_eq!(
+            redirects(&compat, &game, crate::model::Platform::Steam),
+            vec![expected]
+        );
+        assert!(
+            !saved.exists(),
+            "redirect computation must not create directories"
+        );
+        for platform in [
+            crate::model::Platform::Gog,
+            crate::model::Platform::GamePass,
+            crate::model::Platform::Epic,
+            crate::model::Platform::Unknown,
+        ] {
+            assert!(
+                redirects(&compat, &game, platform).is_empty(),
+                "non-Steam platform {platform:?} must have no save redirects"
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

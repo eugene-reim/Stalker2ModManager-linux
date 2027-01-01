@@ -23,6 +23,7 @@ mod pak;
 mod persistence;
 mod plan;
 mod profiles;
+mod save_path;
 mod separators;
 mod library;
 pub mod roots;
@@ -1027,6 +1028,7 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let spec = game_launch_spec(c, &g, &plan)?;
+        prepare_game_saves(&spec, &g, &c.paths.data)?;
         mangohud::write_config_if_enabled(&c.paths.data, &c.db.settings.mangohud)?;
         game::require_scope_manager()?;
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
@@ -1069,6 +1071,15 @@ fn spawn_staged_game(
         let _ = staging.finish_run_locked(&game.root());
     }
     result
+}
+
+fn prepare_game_saves(spec: &launcher::LaunchSpec, game: &GameInfo, data: &Path) -> Result<()> {
+    let prefix = spec
+        .env
+        .get("WINEPREFIX")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| game.root());
+    save_path::prepare_launch_saves(game.platform, &prefix, &game.root(), data)
 }
 
 fn game_launch_spec(c: &Core, game: &GameInfo, plan: &plan::Plan) -> Result<launcher::LaunchSpec> {
@@ -4814,6 +4825,7 @@ pub fn run_cli() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&spec)?);
                     return Ok(());
                 }
+                prepare_game_saves(&spec, &game, &core.paths.data)?;
                 mangohud::write_config_if_enabled(&core.paths.data, &core.db.settings.mangohud)?;
                 game::require_scope_manager()?;
                 let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);

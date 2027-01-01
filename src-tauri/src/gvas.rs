@@ -45,9 +45,12 @@ pub struct Edit {
     pub value: Value,
 }
 
-/// `%LOCALAPPDATA%\Stalker2\Saved\SaveGames` — where MCM and other mods keep their saves.
+/// Platform save folder under `%LOCALAPPDATA%\Stalker2\Saved` — Steam uses
+/// `STEAM/SaveGames`, other platforms the `NULL/SaveGames` fallback.
 pub fn save_dir() -> Option<PathBuf> {
-    Some(crate::game::local_appdata()?.join("Stalker2/Saved/SaveGames"))
+    let local = crate::game::local_appdata()?;
+    let platform = crate::game::active_platform().unwrap_or_default();
+    Some(crate::game::save_games_at(&local, platform))
 }
 
 /// Unreal SaveGames start with this magic. Campaign saves and GOG analytics files
