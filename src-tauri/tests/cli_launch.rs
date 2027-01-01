@@ -113,6 +113,17 @@ fn spec_json(fixture: &LaunchFixture) -> serde_json::Value {
     serde_json::from_str(&stdout).unwrap()
 }
 
+fn assert_no_steam_save_dir(fixture: &LaunchFixture, label: &str) {
+    let steam_saves = fixture
+        .wine_prefix
+        .join("drive_c/users/steamuser/AppData/Local/Stalker2/Saved/STEAM/SaveGames");
+    assert!(
+        !steam_saves.exists(),
+        "{label}: dry-run must not create {}",
+        steam_saves.display()
+    );
+}
+
 fn preload(data: &Path) -> String {
     format!(
         "{}:{}",
@@ -218,6 +229,7 @@ fn steam_explicit_proton_dry_run_adds_umu_app_id_context_and_keeps_vfs() {
     for key in ["SteamClientLaunch", "SteamAppId", "SteamGameId"] {
         assert!(env.get(key).is_none(), "{key} must not be injected");
     }
+    assert_no_steam_save_dir(&fixture, "steam explicit proton");
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
 
@@ -238,6 +250,7 @@ fn stale_launch_methods_do_not_affect_vfs_dry_run() {
         assert!(vfs_success, "{method} vfs launch --dry-run failed: {vfs_stderr}");
         let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
         assert_eq!(vfs_spec, spec, "{method} dry-run launch specs must match");
+        assert_no_steam_save_dir(&fixture, method);
         std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }
@@ -293,6 +306,7 @@ fn launch_and_vfs_launch_dry_runs_use_vfs_for_steam_gog_and_lutris_settings() {
             );
             let vfs_spec: serde_json::Value = serde_json::from_str(&vfs_stdout).unwrap();
             assert_eq!(vfs_spec, spec, "{label} launch and vfs launch must match");
+            assert_no_steam_save_dir(&fixture, &label);
             std::fs::remove_dir_all(&fixture.root).unwrap();
         }
     }
@@ -315,6 +329,7 @@ fn steam_missing_profile_dry_run_is_actionable_and_never_opens_steam() {
         );
         assert!(!combined.contains("steam://"), "Steam URL must never be produced: {combined}");
         assert!(!combined.contains("xdg-open"), "Steam dispatch must never be produced: {combined}");
+        assert_no_steam_save_dir(&fixture, method);
         std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }
@@ -840,6 +855,15 @@ fn vfs_run_dry_run_prints_command_cwd_and_vfs_env_without_staging() {
             .as_str()
             .is_some_and(|value| !value.is_empty()),
         "S2MM_VFS_ALIAS must be present and non-empty with a saved profile"
+    );
+    assert!(
+        env.get("S2MM_VFS_REDIRECTS").is_none(),
+        "vfs run must not set S2MM_VFS_REDIRECTS"
+    );
+    assert_eq!(
+        spec["removed_env"],
+        serde_json::json!(["S2MM_VFS_REDIRECTS"]),
+        "vfs run must list inherited S2MM_VFS_REDIRECTS in removed_env"
     );
     for dir in ["staging", "vfs", "overwrite"] {
         assert!(

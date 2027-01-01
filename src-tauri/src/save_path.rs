@@ -38,11 +38,16 @@ pub fn prepare_launch_saves(
 
 fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
     let local = crate::game::launch_local_appdata(prefix, game_root);
-    let saved = local.join("Stalker2/Saved");
-    let null_parent = saved.join("NULL");
-    let null_saves = null_parent.join("SaveGames");
-    let steam_parent = saved.join("STEAM");
-    let steam_saves = steam_parent.join("SaveGames");
+    let null_saves = crate::game::null_save_games(&local);
+    let steam_saves = crate::game::steam_save_games(&local);
+    let null_parent = null_saves
+        .parent()
+        .ok_or_else(|| anyhow!("invalid NULL save path {}", null_saves.display()))?
+        .to_path_buf();
+    let steam_parent = steam_saves
+        .parent()
+        .ok_or_else(|| anyhow!("invalid Steam save path {}", steam_saves.display()))?
+        .to_path_buf();
     for existing in [&steam_parent, &steam_saves] {
         if let Ok(metadata) = fs::symlink_metadata(existing) {
             if !metadata.file_type().is_dir() {
@@ -72,10 +77,21 @@ fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
 
     // Snapshot the original NULL files before changing anything else.
     for rel in &files {
-        copy_file(&null_saves.join(rel), &backup.join("NULL").join(rel))?;
+        copy_into_safe_root(
+            &backup,
+            &Path::new("NULL").join(rel),
+            &null_saves.join(rel),
+        )?;
     }
 
     for rel in &files {
+        if !ensure_safe_parents(&steam_saves, rel)? {
+            anyhow::bail!(
+                "{} is not a safe directory under {}",
+                rel.parent().unwrap_or(rel).display(),
+                steam_saves.display()
+            );
+        }
         let src = null_saves.join(rel);
         let dst = steam_saves.join(rel);
         let metadata = match fs::symlink_metadata(&dst) {
@@ -101,12 +117,20 @@ fn prepare_steam(prefix: &Path, game_root: &Path, data: &Path) -> Result<()> {
         if src_time > dst_time {
             // NULL is newer: keep it in canonical and preserve the overwritten
             // canonical copy in the backup.
-            copy_file(&dst, &backup.join("conflict/STEAM").join(rel))?;
+            copy_into_safe_root(
+                &backup,
+                &Path::new("conflict/STEAM").join(rel),
+                &dst,
+            )?;
             copy_file(&src, &dst)?;
         } else {
             // Canonical is newer or tied: leave it and preserve the older or
             // conflicting NULL copy in the backup.
-            copy_file(&src, &backup.join("conflict/NULL").join(rel))?;
+            copy_into_safe_root(
+                &backup,
+                &Path::new("conflict/NULL").join(rel),
+                &src,
+            )?;
         }
     }
 
@@ -119,6 +143,65 @@ fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|metadata| metadata.file_type().is_dir())
         .unwrap_or(false)
+}
+
+/// Creates missing parent directories below `root` one component at a time
+/// without following symlinks. Returns Ok(false) when an existing intermediate
+/// component is a symlink or non-directory.
+fn ensure_safe_parents(root: &Path, relative: &Path) -> Result<bool> {
+    if !is_real_dir(root) {
+        return Ok(false);
+    }
+    let Some(parent) = relative.parent() else {
+        return Ok(true);
+    };
+    let mut current = root.to_path_buf();
+    for component in parent.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Ok(false);
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+                    return Ok(false);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let metadata = fs::symlink_metadata(&current)
+                            .with_context(|| format!("inspect {}", current.display()))?;
+                        if metadata.file_type().is_symlink()
+                            || !metadata.file_type().is_dir()
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("create {}", current.display()));
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", current.display()));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn copy_into_safe_root(root: &Path, relative: &Path, src: &Path) -> Result<()> {
+    if !ensure_safe_parents(root, relative)? {
+        anyhow::bail!(
+            "{} is not a safe directory under {}",
+            relative.parent().unwrap_or(relative).display(),
+            root.display()
+        );
+    }
+    copy_file(src, &root.join(relative))
 }
 
 fn backup_dir(data: &Path, null_saves: &Path) -> PathBuf {
@@ -166,10 +249,12 @@ fn modified(path: &Path) -> Result<SystemTime> {
 }
 
 fn copy_file(src: &Path, dst: &Path) -> Result<()> {
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow!("invalid destination {}", dst.display()))?;
+    if !is_real_dir(parent) {
+        return Err(anyhow!("{} is not a real directory", parent.display()));
     }
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
     if dst.file_name().is_none() {
         return Err(anyhow!("invalid destination {}", dst.display()));
     }
@@ -321,9 +406,8 @@ mod tests {
         fs::create_dir_all(&local).unwrap();
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&data).unwrap();
-        let saved = local.join("Stalker2/Saved");
-        let null = saved.join("NULL/SaveGames");
-        let steam = saved.join("STEAM/SaveGames");
+        let null = crate::game::null_save_games(&local);
+        let steam = crate::game::steam_save_games(&local);
         Fixture {
             base,
             prefix,
@@ -634,6 +718,7 @@ mod tests {
         write(&src, b"readonly-content");
         fs::set_permissions(&src, fs::Permissions::from_mode(0o444)).unwrap();
         let dst = f.steam.join("readonly.sav");
+        fs::create_dir_all(&f.steam).unwrap();
         copy_file(&src, &dst).unwrap();
         assert_eq!(read(&dst), b"readonly-content");
         let mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
@@ -679,5 +764,77 @@ mod tests {
         write(&g.steam.join(&g_stale), b"stale");
         prepare_launch_saves(Platform::Steam, &g.prefix, &g.root, &g.data).unwrap();
         assert!(!g.steam.join(&g_stale).exists());
+    }
+
+    #[test]
+    fn steam_preparation_rejects_top_level_steam_symlinks_without_writes() {
+        // STEAM directory itself is a symlink to a real directory.
+        let f = fixture("steam-parent-symlink");
+        let external = f.base.join("external-steam");
+        fs::create_dir_all(&external).unwrap();
+        write(&external.join("sentinel.sav"), b"sentinel");
+        write(&f.null.join("a.sav"), b"null-a");
+        let saved = f.steam.parent().unwrap().parent().unwrap().to_path_buf();
+        std::os::unix::fs::symlink(&external, saved.join("STEAM")).unwrap();
+        let null_before = tree(&f.null);
+        let error = prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap_err();
+        assert!(format!("{error:#}").contains("Could not prepare Steam saves"));
+        assert!(fs::symlink_metadata(saved.join("STEAM"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&external.join("sentinel.sav")), b"sentinel");
+        assert!(!external.join("SaveGames").exists());
+        assert_eq!(tree(&f.null), null_before);
+        assert!(!f.data.join("save-backups").exists());
+
+        // STEAM/SaveGames is a symlink to a real directory.
+        let g = fixture("steam-savegames-symlink");
+        let external = g.base.join("external-savegames");
+        fs::create_dir_all(&external).unwrap();
+        write(&external.join("sentinel.sav"), b"sentinel");
+        write(&g.null.join("a.sav"), b"null-a");
+        let saved = g.steam.parent().unwrap().parent().unwrap().to_path_buf();
+        fs::create_dir_all(saved.join("STEAM")).unwrap();
+        std::os::unix::fs::symlink(&external, saved.join("STEAM/SaveGames")).unwrap();
+        let null_before = tree(&g.null);
+        let error = prepare_launch_saves(Platform::Steam, &g.prefix, &g.root, &g.data).unwrap_err();
+        assert!(format!("{error:#}").contains("Could not prepare Steam saves"));
+        assert!(fs::symlink_metadata(saved.join("STEAM/SaveGames"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(read(&external.join("sentinel.sav")), b"sentinel");
+        assert!(!external.join("a.sav").exists());
+        assert_eq!(tree(&g.null), null_before);
+        assert!(!g.data.join("save-backups").exists());
+    }
+
+    #[test]
+    fn steam_preparation_refuses_symlinked_nested_directory_without_writes() {
+        let f = fixture("nested-symlink");
+        let external = f.base.join("external-nested");
+        fs::create_dir_all(&external).unwrap();
+        write(&external.join("sentinel.sav"), b"sentinel");
+        fs::create_dir_all(&f.steam).unwrap();
+        std::os::unix::fs::symlink(&external, f.steam.join("nested")).unwrap();
+        write(&f.null.join("a.sav"), b"null-a");
+        write(&f.null.join("nested/evil.sav"), b"evil");
+        let null_before = tree(&f.null);
+
+        let error = prepare_launch_saves(Platform::Steam, &f.prefix, &f.root, &f.data).unwrap_err();
+        assert!(format!("{error:#}").contains("Could not prepare Steam saves"));
+        assert!(!external.join("evil.sav").exists());
+        assert_eq!(read(&external.join("sentinel.sav")), b"sentinel");
+        assert!(fs::symlink_metadata(f.steam.join("nested"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(tree(&f.null), null_before);
+        let backups = backup_files(&f.data);
+        assert!(backups.iter().any(|(name, bytes)| {
+            name.ends_with("nested/evil.sav") && bytes == b"evil"
+        }));
+        assert!(!backups.iter().any(|(name, _)| name.ends_with(".adopted")));
     }
 }

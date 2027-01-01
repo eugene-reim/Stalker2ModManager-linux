@@ -320,7 +320,7 @@ fn launch_spec_with_client_root(
     let game = Path::new(&profile.root);
     let exe = Path::new(&profile.exe);
     let (prefix, mut env) = profile_env(profile, platform, steam_client_root, dll_overrides);
-    let save_redirects = vfs::shim::redirects(&prefix, game, platform);
+    let save_redirects = vfs::shim::redirects(&prefix, game, platform)?;
     let mut removed_env = Vec::new();
     apply_vfs_env(&mut env, profile, &prefix, game, &vfs_paths, &[], &save_redirects, &mut removed_env)?;
     if let Some((settings, data)) = mangohud {
@@ -1002,6 +1002,48 @@ mod tests {
     }
 
     #[test]
+    fn steam_launch_spec_rejects_redirect_separators_in_prefix() {
+        for (label, token) in [("equals", "="), ("pipe", "|")] {
+            let base = std::env::temp_dir().join(format!(
+                "s2mm-launch-redirect-sep-{label}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let prefix = base.join(format!("prefix{token}bad"));
+            std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+            let game_root = base.join("game");
+            std::fs::create_dir_all(&game_root).unwrap();
+            let profile = GameProfile {
+                root: game_root.to_string_lossy().into_owned(),
+                exe: game_root.join("Stalker2.exe").to_string_lossy().into_owned(),
+                prefix: prefix.to_string_lossy().into_owned(),
+                runner: "/home/player/proton".into(),
+                ..GameProfile::default()
+            };
+            let error = launch_spec_with_client_root(
+                Path::new("/usr/bin/umu-run"),
+                &profile,
+                Platform::Steam,
+                None,
+                "",
+                BTreeMap::new(),
+                VfsPaths {
+                    data: Path::new("/data"),
+                    upper: Path::new("/data/overwrite"),
+                    layer: Path::new("/data/merged"),
+                },
+                None,
+            )
+            .unwrap_err();
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("Cannot prepare Steam save redirect"),
+                "{label}: expected localized redirect error, got: {text}"
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    #[test]
     fn tool_launch_spec_for_steam_uses_saved_profile_env_and_vfs() {
         let profile = GameProfile {
             root: "/games/Stalker 2".into(),
@@ -1545,15 +1587,14 @@ mod tests {
             None,
         )
         .unwrap();
-        let saved = local.join("Stalker2/Saved");
         let expected = format!(
             "{}={}",
-            saved.join("NULL/SaveGames").display(),
-            saved.join("STEAM/SaveGames").display()
+            crate::game::null_save_games(&local).display(),
+            crate::game::steam_save_games(&local).display()
         );
         assert_eq!(spec.env.get("S2MM_VFS_REDIRECTS"), Some(&expected));
         assert!(
-            !saved.exists(),
+            !crate::game::saved_dir_at(&local).exists(),
             "launch spec must not create save directories"
         );
         std::fs::remove_dir_all(&base).unwrap();

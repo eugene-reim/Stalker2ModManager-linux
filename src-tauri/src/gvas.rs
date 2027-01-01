@@ -290,7 +290,7 @@ mod tests {
             let dir = crate::game::with_test_location(&root, &settings, || save_dir());
             assert_eq!(
                 dir,
-                Some(local.join("Stalker2/Saved").join(subsystem).join("SaveGames")),
+                Some(crate::game::save_games_for_subsystem(&local, subsystem)),
                 "{platform:?}"
             );
         }

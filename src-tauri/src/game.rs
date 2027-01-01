@@ -287,20 +287,38 @@ pub fn launch_local_appdata(prefix: &Path, root: &Path) -> PathBuf {
         .unwrap_or_else(|| prefix.join("drive_c/users/steamuser/AppData/Local"))
 }
 
+/// Host `Saved` root for a local appdata folder.
+pub fn saved_dir_at(local_appdata: &Path) -> PathBuf {
+    local_appdata.join("Stalker2/Saved")
+}
+
+/// Host save folder for a given Unreal online subsystem name.
+pub fn save_games_for_subsystem(local_appdata: &Path, subsystem: &str) -> PathBuf {
+    saved_dir_at(local_appdata)
+        .join(subsystem)
+        .join("SaveGames")
+}
+
+/// Canonical Steam save folder (`Saved/STEAM/SaveGames`).
+pub fn steam_save_games(local_appdata: &Path) -> PathBuf {
+    save_games_for_subsystem(local_appdata, "STEAM")
+}
+
+/// Canonical Steam-free fallback save folder (`Saved/NULL/SaveGames`).
+pub fn null_save_games(local_appdata: &Path) -> PathBuf {
+    save_games_for_subsystem(local_appdata, "NULL")
+}
+
 /// Host save folder for the platform's Unreal online subsystem.
 ///
 /// Steam launches use `Saved/STEAM/SaveGames`; other platforms stay on the
 /// `Saved/NULL/SaveGames` fallback.
 pub fn save_games_at(local_appdata: &Path, platform: Platform) -> PathBuf {
-    let subsystem = if platform == Platform::Steam {
-        "STEAM"
+    if platform == Platform::Steam {
+        steam_save_games(local_appdata)
     } else {
-        "NULL"
-    };
-    local_appdata
-        .join("Stalker2/Saved")
-        .join(subsystem)
-        .join("SaveGames")
+        null_save_games(local_appdata)
+    }
 }
 
 fn local_appdata_at(location: &GameLocation) -> Option<PathBuf> {
