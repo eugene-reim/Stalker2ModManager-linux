@@ -1952,4 +1952,27 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    #[test]
+    fn old_state_without_steam_settings_loads_defaults() {
+        let data = temp();
+        let library = data.join("mods");
+        std::fs::create_dir_all(&library).unwrap();
+        let state = serde_json::json!({
+            "version": 2,
+            "settings": { "platform": "steam", "language": "en" },
+            "mods": [],
+            "activeProfile": "Default",
+            "tools": []
+        });
+        std::fs::write(
+            data.join("state.json"),
+            serde_json::to_vec_pretty(&state).unwrap(),
+        )
+        .unwrap();
+        let (loaded, _) = load(&data, &library).unwrap();
+        let saved = serde_json::to_value(&loaded.settings).unwrap();
+        assert_eq!(saved.get("steamAutoStartOffline"), Some(&serde_json::json!(false)));
+        assert_eq!(saved.get("steamStartMinimized"), Some(&serde_json::json!(false)));
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

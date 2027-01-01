@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -41,7 +41,15 @@ import {
 import { confirmDialog } from "./ConfirmDialog";
 import { Dropdown, type DropdownItem } from "./Dropdown";
 import { LaunchSettingsDialog } from "./LaunchSettingsDialog";
+import { SteamDownloadsDialog, SteamOnlineDialog } from "./SteamDialogs";
 import { buildLaunchTargets, resolveLaunchTarget, orderedMenuTargets, type LaunchTarget } from "./launch-targets.mjs";
+import {
+  steamLaunchStep,
+  steamPreflightNeeded,
+  type DownloadsSteamChoice,
+  type OnlineSteamChoice,
+} from "./steam-flow.mjs";
+import type { SteamDownload, SteamLaunchChoice } from "../types";
 import { t } from "../i18n";
 
 export function Logo() {
@@ -271,6 +279,12 @@ export function TopBar() {
   const [selectedTarget, setSelectedTarget] = useState<string | null>("game");
   const [icons, setIcons] = useState<Record<string, string>>({});
   const [launchSettingsOpen, setLaunchSettingsOpen] = useState(false);
+  const [steamDialog, setSteamDialog] = useState<
+    | { kind: "online"; resolve: (choice: OnlineSteamChoice) => void }
+    | { kind: "downloads"; downloads: SteamDownload[]; resolve: (choice: DownloadsSteamChoice) => void }
+    | null
+  >(null);
+  const launchPending = useRef(false);
   const iconPaths = state
     ? `${state.settings.gameProfile?.exe ?? ""}|${state.externalTools
         .map((tool) => `${tool.id}:${tool.path}`)
@@ -318,15 +332,76 @@ export function TopBar() {
     return confirmDialog(t("shell.topbar.dllConflictConfirm", { files: files.join(", ") }), t("shell.topbar.dllConflictContinue"));
   };
 
-  const start = async (target: LaunchTarget | null) => {
-    if (!target) return;
-    if (target.kind === "game" && launchIssue) return;
-    if (!(await confirmConflicts())) return;
-    const next = await run(() => (target.kind === "game" ? api.runGame() : api.runTool(target.id)), {
-      busy: target.kind === "game" ? t("common.state.startingGame") : t("common.state.startingTool"),
+  const askSteamOnline = () =>
+    new Promise<OnlineSteamChoice>((resolve) => {
+      setSteamDialog({ kind: "online", resolve });
     });
-    if (next) setState(next);
-    else await refresh();
+
+  const askSteamDownloads = (downloads: SteamDownload[]) =>
+    new Promise<DownloadsSteamChoice>((resolve) => {
+      setSteamDialog({ kind: "downloads", downloads, resolve });
+    });
+
+  const finishSteamDialog = (online: OnlineSteamChoice, downloads: DownloadsSteamChoice) => {
+    const dialog = steamDialog;
+    if (!dialog) return;
+    setSteamDialog(null);
+    if (dialog.kind === "online") dialog.resolve(online);
+    else dialog.resolve(downloads);
+  };
+
+  const askSteamChoice = async (): Promise<SteamLaunchChoice | null> => {
+    if (!steamPreflightNeeded(state.game?.platform, state.settings.steamAutoStartOffline)) {
+      return "auto";
+    }
+    const check = await run(() => api.steamLaunchCheck());
+    if (!check) return null;
+    let onlineChoice: OnlineSteamChoice | null = null;
+    let downloadsChoice: DownloadsSteamChoice | null = null;
+    for (;;) {
+      const step = steamLaunchStep({
+        platform: state.game?.platform,
+        autoStartOffline: state.settings.steamAutoStartOffline,
+        check,
+        onlineChoice,
+        downloadsChoice,
+      });
+      if (step.kind === "askOnline") {
+        onlineChoice = await askSteamOnline();
+        continue;
+      }
+      if (step.kind === "askDownloads") {
+        downloadsChoice = await askSteamDownloads(check.downloads);
+        continue;
+      }
+      if (step.kind === "cancel") return null;
+      return step.choice;
+    }
+  };
+
+  const start = async (target: LaunchTarget | null) => {
+    if (!target || launchPending.current) return;
+    if (target.kind === "game" && launchIssue) return;
+    launchPending.current = true;
+    try {
+      if (!(await confirmConflicts())) return;
+      let steamChoice: SteamLaunchChoice = "auto";
+      if (target.kind === "game") {
+        const choice = await askSteamChoice();
+        if (!choice) return;
+        steamChoice = choice;
+      }
+      const next = await run(
+        () => (target.kind === "game" ? api.runGame(steamChoice) : api.runTool(target.id)),
+        {
+          busy: target.kind === "game" ? t("common.state.startingGame") : t("common.state.startingTool"),
+        },
+      );
+      if (next) setState(next);
+      else await refresh();
+    } finally {
+      launchPending.current = false;
+    }
   };
 
   const stop = async () => {
@@ -442,6 +517,20 @@ export function TopBar() {
         </div>
       </header>
       <LaunchSettingsDialog open={launchSettingsOpen} onClose={() => setLaunchSettingsOpen(false)} />
+      {steamDialog?.kind === "online" && (
+        <SteamOnlineDialog
+          onCancel={() => finishSteamDialog("cancel", "cancel")}
+          onContinueOnline={() => finishSteamDialog("continueOnline", "cancel")}
+          onRestartOffline={() => finishSteamDialog("restartOffline", "confirm")}
+        />
+      )}
+      {steamDialog?.kind === "downloads" && (
+        <SteamDownloadsDialog
+          downloads={steamDialog.downloads}
+          onCancel={() => finishSteamDialog("cancel", "cancel")}
+          onRestartOffline={() => finishSteamDialog("restartOffline", "confirm")}
+        />
+      )}
     </>
   );
 }

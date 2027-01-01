@@ -1,6 +1,8 @@
 // Browser-only preview of the UI with fake backend data (`npm run dev` outside Tauri).
 // Also used to render the screenshots in docs/ (see scripts/screenshots.mjs).
 // URL parameters: ?lang=en|ru  ?lutris  ?setup=steam|fail|fail-setup
+// ?steamClient=notFound|stopped|runningOffline|runningOnline  ?steamDownloads
+// ?steamOffline  ?steamMinimized
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
   AppState,
@@ -13,12 +15,33 @@ import type {
   RunView,
   SaveView,
   Settings,
+  SteamClientState,
+  SteamDownload,
+  SteamLaunchChoice,
   Tool,
   TweakState,
 } from "./types";
 
 const params = new URLSearchParams(location.search);
 const setupFixture = params.get("setup");
+const steamClientParam = params.get("steamClient");
+const mockSteamClient: SteamClientState = ["notFound", "stopped", "runningOffline", "runningOnline"].includes(
+  steamClientParam ?? "",
+)
+  ? (steamClientParam as SteamClientState)
+  : "stopped";
+const mockSteamDownloads: SteamDownload[] = params.has("steamDownloads")
+  ? [
+      {
+        appId: 440,
+        name: "Team Fortress 2",
+        state: "downloading",
+        downloadedBytes: 1_572_864_000,
+        totalBytes: 2_147_483_648,
+      },
+      { appId: 730, name: "Counter-Strike 2", state: "queued", downloadedBytes: 0, totalBytes: 4_294_967_296 },
+    ]
+  : [];
 const langParam = (params.get("lang") ?? "").trim().toLowerCase();
 const requestedLanguage = ["auto", "en", "ru"].includes(langParam) ? langParam : langParam ? "en" : null;
 // Mirrors `persistence::normalize_language_value`: unknown values become English,
@@ -361,6 +384,7 @@ const state = (): AppState => {
     recoveryWarnings: params.has("recovery")
       ? [mockUiLanguage() === "ru" ? "Мод восстановлен из библиотеки (отключён)." : "Mod recovered from the library (disabled)."]
       : [],
+    steamClient: mockSteamClient,
     settings: {
       gamePath: waiting ? null : activePath,
       platform,
@@ -425,6 +449,8 @@ const state = (): AppState => {
       modScrollbarMarks: overrideSettings.modScrollbarMarks ?? true,
       lastSeparatorColor,
       protectEngineIni,
+      steamAutoStartOffline: overrideSettings.steamAutoStartOffline ?? params.has("steamOffline"),
+      steamStartMinimized: overrideSettings.steamStartMinimized ?? params.has("steamMinimized"),
     },
     game: waiting
       ? null
@@ -754,7 +780,29 @@ export function install() {
       case "remove_tool":
         externalTools = externalTools.filter((entry) => entry.id !== a.id);
         return state();
-      case "run_game":
+      case "steam_launch_check":
+        return {
+          client: mockSteamClient,
+          downloads:
+            mockSteamClient === "runningOnline" || mockSteamClient === "runningOffline"
+              ? mockSteamDownloads
+              : [],
+        };
+      case "run_game": {
+        const steamChoice = (a.steamChoice as SteamLaunchChoice | null) ?? "auto";
+        const current = state();
+        if (
+          current.game?.platform === "steam" &&
+          current.settings.steamAutoStartOffline &&
+          current.steamClient === "runningOnline" &&
+          steamChoice === "auto"
+        ) {
+          throw new Error(
+            mockUiLanguage() === "ru"
+              ? "Steam запущен в обычном режиме. Закройте Steam, чтобы S2MM запустил его в офлайн-режиме, или отключите автозапуск Steam в офлайн-режиме."
+              : "Steam is running online. Close Steam to let S2MM start it offline, or disable Steam auto offline mode.",
+          );
+        }
         mockRun = {
           kind: "owned",
           label: "Stalker 2",
@@ -766,6 +814,7 @@ export function install() {
           alive: true,
         };
         return state();
+      }
       case "run_tool": {
         const tool = externalTools.find((entry) => entry.id === a.id);
         mockRun = {

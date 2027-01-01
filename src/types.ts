@@ -38,6 +38,8 @@ export interface Settings {
   modScrollbarMarks: boolean;
   lastSeparatorColor: string | null;
   mangohud: MangoHudSettings;
+  steamAutoStartOffline: boolean;
+  steamStartMinimized: boolean;
 }
 
 export type ListEntry =
@@ -294,10 +296,30 @@ export interface DllConflict {
   loser: string;
 }
 
+export type SteamClientState = "notFound" | "stopped" | "runningOffline" | "runningOnline";
+
+export type SteamLaunchChoice = "auto" | "restartOffline" | "continueOnline";
+
+export type SteamDownloadState = "downloading" | "queued";
+
+export interface SteamDownload {
+  appId: number;
+  name: string;
+  state: SteamDownloadState;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+export interface SteamLaunchCheck {
+  client: SteamClientState;
+  downloads: SteamDownload[];
+}
+
 export interface AppState {
   launchIssue: string | null;
   recoveryWarnings: string[];
   settings: Settings;
+  steamClient: SteamClientState;
   game: GameInfo | null;
   detected: DetectedInstall[];
   mods: ModView[];

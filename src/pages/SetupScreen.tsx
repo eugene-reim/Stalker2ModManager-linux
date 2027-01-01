@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderSearch, HardDrive } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Logo } from "../components/Shell";
+import { SteamPanel, type SteamSettingField } from "../components/SteamPanel";
 import { Button, CardButton, PageHeader, Panel, platformLabel } from "../components/ui";
 import { LANGUAGES, t, type Lang } from "../i18n";
-import type { DetectedInstall, Platform } from "../types";
+import type { AppState, DetectedInstall, Platform, Settings } from "../types";
+import { createSettingsSaveQueue } from "./settings-save-queue.mjs";
 
 /** Mirrors the backend guess for a manually chosen Steam library folder. */
 function looksLikeSteam(path: string) {
@@ -28,19 +30,39 @@ export function SetupScreen() {
   const { state, run, setState } = useStore();
   const [selected, setSelected] = useState<Selection | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const saveQueue = useRef<ReturnType<typeof createSettingsSaveQueue<Settings, AppState>> | null>(null);
+  if (!saveQueue.current) {
+    saveQueue.current = createSettingsSaveQueue<Settings, AppState>({
+      initialSettings: state?.settings ?? null,
+      save: (nextSettings) => api.saveSettings(nextSettings),
+      onSaved: (next) => setState(next),
+    });
+  }
+  const queue = saveQueue.current;
+  const pendingSettings = useRef<Promise<boolean>>(Promise.resolve(true));
+  useEffect(() => {
+    if (state) queue.setLatest(state.settings);
+  }, [state, queue]);
   if (!state) return null;
+
+  const saveSettings = (patch: Partial<Settings> | ((base: Settings) => Settings)) => {
+    const task = queue.save(patch, state.settings);
+    pendingSettings.current = task;
+    return task;
+  };
 
   const chooseLanguage = async (language: Lang) => {
     setError(null);
-    const s = await run(async () => {
-      try {
-        return await api.saveSettings({ ...state.settings, language });
-      } catch {
-        setError(t("common.state.error"));
-        return undefined;
-      }
-    });
-    if (s) setState(s);
+    const saved = await saveSettings({ language });
+    if (!saved) setError(t("common.state.error"));
+  };
+
+  const updateSteamSetting = async (field: SteamSettingField, value: boolean) => {
+    setError(null);
+    const patch: Partial<Settings> =
+      field === "steamAutoStartOffline" ? { steamAutoStartOffline: value } : { steamStartMinimized: value };
+    const saved = await saveSettings(patch);
+    if (!saved) setError(t("common.state.error"));
   };
 
   const selectedPlatform: Platform | undefined = selected
@@ -50,6 +72,11 @@ export function SetupScreen() {
   const confirm = async () => {
     if (!selected) return;
     setError(null);
+    const saved = await pendingSettings.current;
+    if (!saved) {
+      setError(t("common.state.error"));
+      return;
+    }
     if (selectedPlatform === "steam") {
       const s = await run(async () => {
         try {
@@ -95,8 +122,8 @@ export function SetupScreen() {
   );
 
   return (
-    <div className="pda-texture flex h-full items-center justify-center bg-canvas p-8 text-text-primary">
-      <div className="w-full max-w-xl">
+    <div className="pda-texture flex h-full items-start justify-center overflow-y-auto bg-canvas p-8 text-text-primary">
+      <div className="my-auto w-full max-w-xl">
         <div className="mb-8 flex items-center gap-3 text-accent">
           <Logo />
           <span className="type-ui-page-title text-text-primary">S2MM</span>
@@ -166,6 +193,16 @@ export function SetupScreen() {
                 </Panel>
               )}
             </div>
+            {selectedPlatform === "steam" && (
+              <Panel className="mt-5 space-y-5 px-5! py-5!">
+                <SteamPanel
+                  variant="setup"
+                  client={state.steamClient}
+                  settings={state.settings}
+                  onToggle={updateSteamSetting}
+                />
+              </Panel>
+            )}
             <div className="mt-5 flex flex-wrap gap-2">
               <Button variant="primary" disabled={!selected} onClick={confirm}>
                 {t("setup.continue")}

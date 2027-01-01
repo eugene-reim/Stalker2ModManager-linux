@@ -31,6 +31,7 @@ pub mod roots;
 pub mod staging;
 #[doc(hidden)]
 pub use staging::scope::{exec_payload, PAYLOAD_ARG};
+pub mod steam;
 mod tools;
 mod tweaks;
 mod util;
@@ -359,6 +360,7 @@ impl Core {
                 game::detect_installs()
             },
             settings: self.db.settings.clone(),
+            steam_client: steam::client_state(),
             game,
             mods,
             entries,
@@ -512,6 +514,7 @@ pub enum ListEntry {
 #[serde(rename_all = "camelCase")]
 struct StateView {
     settings: Settings,
+    steam_client: steam::SteamClientState,
     game: Option<GameInfo>,
     detected: Vec<DetectedInstall>,
     mods: Vec<ModView>,
@@ -1022,9 +1025,21 @@ async fn save_settings(app: AppHandle, core: State<'_, AppCore>, settings: Setti
 }
 
 #[tauri::command]
-async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
+async fn steam_launch_check() -> Res<steam::SteamLaunchCheck> {
+    tauri::async_runtime::spawn_blocking(steam::launch_check)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn run_game(
+    app: AppHandle,
+    core: State<'_, AppCore>,
+    steam_choice: Option<steam::SteamLaunchChoice>,
+) -> Res<StateView> {
     let app_core = core.inner().clone();
-    with_core(&core, move |c| {
+    let gate_core = app_core.clone();
+    let prepared = with_core(&core, move |c| {
         let g = c.require_game()?;
         let plan = plan::build_with_overwrite(&c.db, &c.profile, &g, &c.mods_dir(), Some(&c.paths.overwrite));
         let spec = game_launch_spec(c, &g, &plan)?;
@@ -1033,29 +1048,137 @@ async fn run_game(app: AppHandle, core: State<'_, AppCore>) -> Res<StateView> {
         let staging = staging::state::Staging::new(&c.paths.data, &c.paths.overwrite);
         let operation = staging.lock_operation()?;
         staging.ensure_run_stopped()?;
-        if !staging::launch::try_begin_run(&app_core.staging_watch) {
+        if !staging::launch::try_begin_run(&gate_core.staging_watch) {
             bail!(tr!(
                 "An S2MM-owned process is already running. Stop it first.",
                 "Уже запущен процесс S2MM. Сначала остановите его."
             ));
         }
-        let result = (|| -> Result<StateView> {
+        if let Err(error) = (|| -> Result<()> {
             vfs::shim::ensure_shim(&c.paths.data)?;
             prepare_game_saves(&spec, &g, &c.paths.data)?;
+            Ok(())
+        })() {
+            staging::launch::end_run(&gate_core.staging_watch);
+            return Err(error);
+        }
+        Ok((
+            g.platform,
+            c.db.settings.steam_auto_start_offline,
+            c.db.settings.steam_start_minimized,
+            g,
+            spec,
+            staging,
+            operation,
+        ))
+    })
+    .await?;
+    let (platform, auto_start_offline, start_minimized, g, spec, staging, operation) = prepared;
+    let steam_restore = match tauri::async_runtime::spawn_blocking(move || {
+        steam::prepare_launch(platform, auto_start_offline, start_minimized, steam_choice)
+    })
+    .await
+    {
+        Ok(Ok(record)) => record,
+        Ok(Err(error)) => {
+            drop(operation);
+            drop(staging);
+            staging::launch::end_run(&app_core.staging_watch);
+            return Err(format!("{error:#}"));
+        }
+        Err(error) => {
+            drop(operation);
+            drop(staging);
+            staging::launch::end_run(&app_core.staging_watch);
+            return Err(error.to_string());
+        }
+    };
+    let watcher_app_core = app_core.clone();
+    let watcher_restore = steam_restore.clone();
+    let launch_result = with_core(&core, move |c| {
+        let result = (|| -> Result<StateView> {
             begin_vfs_run(c, &g, &staging)?;
             let watched = std::fs::File::open(&staging.paths.lock)?;
             let child = spawn_staged_game(&g, &staging, &spec)?;
             drop(operation);
             let state = c.state_view();
-            spawn_process_watcher(app.clone(), app_core.clone(), g.root(), staging, watched, child);
+            spawn_process_watcher(
+                app.clone(),
+                watcher_app_core,
+                g.root(),
+                staging,
+                watched,
+                child,
+                watcher_restore,
+            );
             Ok(state)
         })();
-        if result.is_err() {
-            staging::launch::end_run(&app_core.staging_watch);
-        }
         result
     })
+    .await;
+    match launch_result {
+        Ok(state) => Ok(state),
+        Err(error) => {
+            let staging =
+                staging::state::Staging::new(&app_core.paths.data, &app_core.paths.overwrite);
+            let error = rollback_steam_launch(staging, steam_restore, error).await;
+            staging::launch::end_run(&app_core.staging_watch);
+            Err(error)
+        }
+    }
+}
+
+fn restore_steam_with_operation_lock(
+    staging: &staging::state::Staging,
+    restore: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _operation = staging.lock_operation()?;
+    restore()
+}
+
+fn rollback_error_message(error: String, restore_error: String) -> String {
+    let combined = anyhow::anyhow!("{error}").context(tr!(
+        "Steam rollback after the failed launch also failed: {restore}",
+        "Не удалось откатить изменения Steam после ошибки запуска: {restore}",
+        restore = restore_error
+    ));
+    format!("{combined:#}")
+}
+
+fn rollback_steam_launch_locked(
+    staging: &staging::state::Staging,
+    record: &steam::SteamRunRestore,
+    error: String,
+    restore: impl FnOnce() -> Result<()>,
+) -> String {
+    if !record.managed {
+        return error;
+    }
+    match restore_steam_with_operation_lock(staging, restore)
+        .map_err(|restore| format!("{restore:#}"))
+    {
+        Ok(()) => error,
+        Err(restore_error) => rollback_error_message(error, restore_error),
+    }
+}
+
+async fn rollback_steam_launch(
+    staging: staging::state::Staging,
+    record: steam::SteamRunRestore,
+    error: String,
+) -> String {
+    if !record.managed {
+        return error;
+    }
+    let original_error = error.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        rollback_steam_launch_locked(&staging, &record, error, || steam::restore_after_game(&record))
+    })
     .await
+    {
+        Ok(result) => result,
+        Err(join) => rollback_error_message(original_error, join.to_string()),
+    }
 }
 
 fn spawn_staged_game(
@@ -1282,7 +1405,15 @@ async fn run_tool(app: AppHandle, core: State<'_, AppCore>, id: String) -> Res<S
             let (watched, child) = launch_tool_run(c, &game, &staging, &tool, command)?;
             drop(operation);
             let state = c.state_view();
-            spawn_process_watcher(app.clone(), app_core.clone(), game.root(), staging, watched, child);
+            spawn_process_watcher(
+                app.clone(),
+                app_core.clone(),
+                game.root(),
+                staging,
+                watched,
+                child,
+                steam::SteamRunRestore::unmanaged(),
+            );
             Ok(state)
         })();
         if result.is_err() {
@@ -1365,18 +1496,39 @@ impl Drop for StagingWatchGuard {
     }
 }
 
+fn steam_not_restored_message() -> String {
+    tr!(
+        "Steam was not restored. Check Steam and its offline mode manually.",
+        "Steam не восстановлен. Проверьте офлайн-режим Steam вручную."
+    )
+}
+
+fn with_steam_not_restored(message: String, steam_managed: bool) -> String {
+    if steam_managed {
+        format!("{message} {}", steam_not_restored_message())
+    } else {
+        message
+    }
+}
+
+fn steam_not_restored_error(error: anyhow::Error, steam_managed: bool) -> anyhow::Error {
+    if steam_managed {
+        error.context(steam_not_restored_message())
+    } else {
+        error
+    }
+}
+
 fn finish_and_clear(
     staging: &staging::state::Staging,
     game_path: &Path,
     watched: &std::fs::File,
     failed_exit: Option<ExitStatus>,
+    steam_managed: bool,
     notify: impl FnOnce(&str, String),
-) {
-    let finished = staging
-        .lock_operation()
-        .and_then(|_operation| staging.finish_watched_run_locked(game_path, watched));
-    match finished {
-        Ok(false) => {}
+) -> bool {
+    match staging.finish_watched_run_locked(game_path, watched) {
+        Ok(false) => false,
         Ok(true) => {
             eprintln!("staging: VFS run finished");
             if let Some(status) = failed_exit {
@@ -1389,7 +1541,7 @@ fn finish_and_clear(
                         status = status
                     ),
                 );
-                return;
+                return true;
             }
             notify(
                 "success",
@@ -1398,24 +1550,32 @@ fn finish_and_clear(
                     "VFS-запуск завершён. Изменения сохранены в Overwrite."
                 ),
             );
+            true
         }
         Err(error) => {
             eprintln!("staging: VFS finish failed: {error:#}");
-            let message = if let Some(status) = failed_exit {
-                tr!(
-                    "The launched process exited unsuccessfully ({status}) and VFS cleanup failed: {error:#}. The run is kept for recovery.",
-                    "Запущенный процесс завершился с ошибкой ({status}), и не удалось очистить VFS: {error:#}. Запуск сохранён для восстановления.",
-                    status = status, error = error
-                )
-            } else {
-                tr!(
-                    "VFS cleanup after process exit failed: {error:#}. The run is kept for recovery.",
-                    "Очистка VFS после завершения процесса не удалась: {error:#}. Запуск сохранён для восстановления.",
-                    error = error
-                )
-            };
-            notify("error", message);
+            notify(
+                "error",
+                with_steam_not_restored(finish_cleanup_error(failed_exit, &error), steam_managed),
+            );
+            false
         }
+    }
+}
+
+fn finish_cleanup_error(failed_exit: Option<ExitStatus>, error: &anyhow::Error) -> String {
+    if let Some(status) = failed_exit {
+        tr!(
+            "The launched process exited unsuccessfully ({status}) and VFS cleanup failed: {error:#}. The run is kept for recovery.",
+            "Запущенный процесс завершился с ошибкой ({status}), и не удалось очистить VFS: {error:#}. Запуск сохранён для восстановления.",
+            status = status, error = error
+        )
+    } else {
+        tr!(
+            "VFS cleanup after process exit failed: {error:#}. The run is kept for recovery.",
+            "Очистка VFS после завершения процесса не удалась: {error:#}. Запуск сохранён для восстановления.",
+            error = error
+        )
     }
 }
 
@@ -1465,15 +1625,30 @@ fn spawn_process_watcher(
     staging: staging::state::Staging,
     watched: std::fs::File,
     child: Child,
+    steam_restore: steam::SteamRunRestore,
 ) {
     let process = WatchedProcess::register(&app_core, watched, child);
     std::thread::spawn(move || {
         let _guard = StagingWatchGuard(app_core.staging_watch.clone());
-        finish_owned_process(
+        let restore_error = finish_owned_process(
             &staging, &game_path, &process,
             || wait_for_owned_shutdown(&staging),
             |kind, message| notice(&app, kind, message),
+            steam_restore.managed,
+            || steam::restore_after_game(&steam_restore),
         );
+        if let Some(error) = restore_error {
+            eprintln!("steam: restore failed: {error:#}");
+            notice(
+                &app,
+                "error",
+                tr!(
+                    "Could not restore Steam after the game exited: {error:#}",
+                    "Не удалось восстановить Steam после выхода из игры: {error:#}",
+                    error = error
+                ),
+            );
+        }
         let _ = app.emit("state-changed", ());
     });
 }
@@ -1484,22 +1659,55 @@ fn finish_owned_process(
     process: &WatchedProcess,
     wait_for_shutdown: impl FnOnce(),
     notify: impl FnOnce(&str, String),
-) {
+    steam_managed: bool,
+    restore: impl FnOnce() -> Result<()>,
+) -> Option<anyhow::Error> {
     match process.wait_for_failure() {
         Ok(failed_exit) => {
             wait_for_shutdown();
-            finish_and_clear(staging, game_path, &process.watched, failed_exit, notify);
+            let operation = match staging.lock_operation() {
+                Ok(operation) => operation,
+                Err(error) => {
+                    eprintln!("staging: VFS finish failed: {error:#}");
+                    notify(
+                        "error",
+                        with_steam_not_restored(
+                            finish_cleanup_error(failed_exit, &error),
+                            steam_managed,
+                        ),
+                    );
+                    return None;
+                }
+            };
+            if !finish_and_clear(
+                staging,
+                game_path,
+                &process.watched,
+                failed_exit,
+                steam_managed,
+                notify,
+            ) {
+                drop(operation);
+                return None;
+            }
+            let restore = restore();
+            drop(operation);
+            restore.err()
         }
         Err(error) => {
             eprintln!("staging: process wait failed: {error:#}");
             notify(
                 "error",
-                tr!(
-                    "Could not wait for the process: {error:#}. The run is kept for recovery.",
-                    "Не удалось дождаться завершения процесса: {error:#}. Запуск сохранён для восстановления.",
-                    error = error
+                with_steam_not_restored(
+                    tr!(
+                        "Could not wait for the process: {error:#}. The run is kept for recovery.",
+                        "Не удалось дождаться завершения процесса: {error:#}. Запуск сохранён для восстановления.",
+                        error = error
+                    ),
+                    steam_managed,
                 ),
             );
+            None
         }
     }
 }
@@ -4455,6 +4663,75 @@ fn run_vfs_command(core: &mut Core, game: &GameInfo, spec: &launcher::LaunchSpec
     Ok(())
 }
 
+fn finish_cli_launch(
+    staging: &staging::state::Staging,
+    game_path: &Path,
+    watched: &std::fs::File,
+    wait_result: std::io::Result<ExitStatus>,
+    steam_managed: bool,
+    wait_for_shutdown: impl FnOnce(),
+    restore: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let status = wait_result.map_err(|error| {
+        steam_not_restored_error(anyhow::Error::from(error), steam_managed)
+    })?;
+    wait_for_shutdown();
+    let operation = staging
+        .lock_operation()
+        .map_err(|error| steam_not_restored_error(error, steam_managed))?;
+    match staging.finish_watched_run_locked(game_path, watched) {
+        Ok(true) => {
+            let restore = restore();
+            drop(operation);
+            combine_cli_launch_restore(status, restore)
+        }
+        Ok(false) => {
+            drop(operation);
+            bail!(if steam_managed {
+                tr!(
+                    "The VFS run was already cleared; Steam was not restored.",
+                    "VFS-запуск уже был очищен; Steam не восстановлен."
+                )
+            } else {
+                tr!(
+                    "The VFS run was already cleared.",
+                    "VFS-запуск уже был очищен."
+                )
+            })
+        }
+        Err(error) => {
+            drop(operation);
+            Err(steam_not_restored_error(error, steam_managed))
+        }
+    }
+}
+
+fn combine_cli_launch_restore(status: ExitStatus, restore: Result<()>) -> Result<()> {
+    match restore {
+        Ok(()) => {
+            if !status.success() {
+                bail!("The Proton launch did not exit successfully");
+            }
+            Ok(())
+        }
+        Err(restore_error) => {
+            let context = if status.success() {
+                tr!(
+                    "Steam restore failed after the game exited.",
+                    "Не удалось восстановить Steam после выхода из игры."
+                )
+            } else {
+                tr!(
+                    "The Proton launch did not exit successfully ({status}) and Steam restore also failed.",
+                    "Запуск Proton завершился с ошибкой ({status}), и не удалось восстановить Steam.",
+                    status = status
+                )
+            };
+            Err(restore_error.context(context))
+        }
+    }
+}
+
 fn json_or<F>(json: bool, value: serde_json::Value, text: F)
 where
     F: FnOnce(),
@@ -4843,17 +5120,45 @@ pub fn run_cli() -> Result<()> {
                 staging.ensure_run_stopped()?;
                 vfs::shim::ensure_shim(&core.paths.data)?;
                 prepare_game_saves(&spec, &game, &core.paths.data)?;
-                begin_vfs_run(&mut core, &game, &staging)?;
-                let watched = std::fs::File::open(&staging.paths.lock)?;
-                let mut child = spawn_staged_game(&game, &staging, &spec)?;
-                drop(operation);
-                let status = child.wait()?;
-                wait_for_owned_shutdown(&staging);
-                let _operation = staging.lock_operation()?;
-                staging.finish_watched_run_locked(&game.root(), &watched)?;
-                if !status.success() {
-                    bail!("The Proton launch did not exit successfully");
-                }
+                let steam_restore = steam::prepare_launch(
+                    game.platform,
+                    core.db.settings.steam_auto_start_offline,
+                    core.db.settings.steam_start_minimized,
+                    None,
+                )?;
+                let launched = (|| -> Result<(std::fs::File, Child)> {
+                    begin_vfs_run(&mut core, &game, &staging)?;
+                    let watched = std::fs::File::open(&staging.paths.lock)?;
+                    let child = spawn_staged_game(&game, &staging, &spec)?;
+                    Ok((watched, child))
+                })();
+                let (watched, mut child) = match launched {
+                    Ok(launched) => {
+                        drop(operation);
+                        launched
+                    }
+                    Err(error) => {
+                        let restore = steam::restore_after_game(&steam_restore);
+                        drop(operation);
+                        return match restore {
+                            Ok(()) => Err(error),
+                            Err(restore_error) => Err(error.context(tr!(
+                                "Steam restore after the failed launch also failed: {restore}",
+                                "Не удалось восстановить Steam после ошибки запуска: {restore}",
+                                restore = format!("{restore_error:#}")
+                            ))),
+                        };
+                    }
+                };
+                finish_cli_launch(
+                    &staging,
+                    &game.root(),
+                    &watched,
+                    child.wait(),
+                    steam_restore.managed,
+                    || wait_for_owned_shutdown(&staging),
+                    || steam::restore_after_game(&steam_restore),
+                )?;
                 return Ok(());
             }
             let staging = staging::state::Staging::new(&core.paths.data, &core.paths.overwrite);
@@ -5138,6 +5443,7 @@ pub fn run() {
             set_game_path,
             save_settings,
             set_mod_library,
+            steam_launch_check,
             run_game,
             run_tool,
             stop_run,
@@ -5235,6 +5541,25 @@ mod library_tests {
             recovery_warnings: Vec::new(),
             downloads: Default::default(),
         }
+    }
+
+    #[test]
+    fn cli_launch_result_reports_exit_failure_and_restore_failure() {
+        use std::os::unix::process::ExitStatusExt;
+        let success = ExitStatus::from_raw(0);
+        let failure = ExitStatus::from_raw(1 << 8);
+        assert!(combine_cli_launch_restore(success, Ok(())).is_ok());
+        let error = combine_cli_launch_restore(failure, Ok(())).unwrap_err();
+        assert!(format!("{error:#}").contains("did not exit successfully"));
+        let error = combine_cli_launch_restore(success, Err(anyhow!("restore failed"))).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Steam restore failed"), "{message}");
+        assert!(message.contains("restore failed"), "{message}");
+        let error =
+            combine_cli_launch_restore(failure, Err(anyhow!("restore failed"))).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("did not exit successfully"), "{message}");
+        assert!(message.contains("restore failed"), "{message}");
     }
 
     #[test]
@@ -5532,12 +5857,24 @@ mod library_tests {
         }
 
         fn finish(&self, process: &WatchedProcess, wait: impl FnOnce()) -> Vec<(String, String)> {
+            self.finish_with_restore(process, wait, false, || Ok(())).0
+        }
+
+        fn finish_with_restore(
+            &self,
+            process: &WatchedProcess,
+            wait: impl FnOnce(),
+            steam_managed: bool,
+            restore: impl FnOnce() -> Result<()>,
+        ) -> (Vec<(String, String)>, Option<anyhow::Error>) {
             let mut notices = Vec::new();
-            finish_owned_process(
+            let restore_error = finish_owned_process(
                 &self.staging, &self.game, process, wait,
                 |kind, message| notices.push((kind.to_owned(), message)),
+                steam_managed,
+                restore,
             );
-            notices
+            (notices, restore_error)
         }
 
         fn assert_cleaned(&self) {
@@ -5765,11 +6102,307 @@ esac
         let session = vfs::session::VfsSession::path(&run.app_core.paths.data);
         std::fs::create_dir_all(session.parent().unwrap()).unwrap();
         std::fs::write(&session, b"{not json").unwrap();
-        let notices = run.finish(&process, || {});
+        let restored = std::cell::Cell::new(false);
+        let (notices, restore_error) = run.finish_with_restore(&process, || {}, true, || {
+            restored.set(true);
+            Ok(())
+        });
+        assert!(!restored.get(), "failed VFS cleanup must leave Steam untouched");
+        assert!(restore_error.is_none());
         WatchTestRun::assert_failed_exit(&notices);
         assert!(notices[0].1.contains("VFS cleanup failed"));
+        assert!(
+            notices[0].1.contains("Steam was not restored"),
+            "skipped managed restore must be reported: {}",
+            notices[0].1
+        );
         assert!(run.staging.paths.run.exists());
         assert!(run.staging.paths.lock.exists());
+    }
+
+    #[test]
+    fn watcher_restore_runs_under_the_operation_lock() {
+        let run = WatchTestRun::new();
+        let process = run.track(failing_test_launcher());
+        let restored = std::cell::Cell::new(false);
+        let lock_busy = std::cell::Cell::new(false);
+        let (notices, restore_error) = run.finish_with_restore(&process, || {}, true, || {
+            restored.set(true);
+            lock_busy.set(run.staging.lock_operation().is_err());
+            Ok(())
+        });
+        assert!(restored.get(), "confirmed exit must restore Steam");
+        assert!(lock_busy.get(), "restore must run while the operation lock is held");
+        assert!(restore_error.is_none());
+        WatchTestRun::assert_failed_exit(&notices);
+        run.assert_cleaned();
+        assert!(
+            run.staging.lock_operation().is_ok(),
+            "operation lock must be released after restore"
+        );
+    }
+
+    #[test]
+    fn watcher_restore_failure_is_returned_after_cleanup() {
+        let run = WatchTestRun::new();
+        let process = run.track(failing_test_launcher());
+        let (notices, restore_error) = run.finish_with_restore(
+            &process,
+            || {},
+            true,
+            || Err(anyhow!("restore boom")),
+        );
+        let error = restore_error.expect("restore failure must be returned");
+        assert!(format!("{error:#}").contains("restore boom"));
+        WatchTestRun::assert_failed_exit(&notices);
+        run.assert_cleaned();
+        assert!(run.staging.lock_operation().is_ok());
+    }
+
+    #[test]
+    fn steam_restore_is_skipped_while_a_session_process_is_alive() {
+        let run = WatchTestRun::new();
+        let token = run.legacy_token();
+        let member = TestChild(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .env(game::RUN_TOKEN_ENV, &token)
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_session_pid(&token, member.0.id());
+        let process = run.track(failing_test_launcher());
+        let restored = std::cell::Cell::new(false);
+        let (notices, restore_error) = run.finish_with_restore(&process, || {}, true, || {
+            restored.set(true);
+            Ok(())
+        });
+        assert!(!restored.get(), "uncertain game stop must leave Steam untouched");
+        assert!(restore_error.is_none());
+        assert!(notices.iter().any(|(kind, message)| kind == "error"
+            && message.contains("VFS cleanup failed")
+            && message.contains("Steam was not restored")));
+        assert!(run.staging.paths.run.exists(), "run must be kept for recovery");
+        assert!(run.staging.lock_operation().is_ok(), "operation lock must be released");
+        drop(member);
+    }
+
+    #[test]
+    fn rollback_restore_requires_the_operation_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-steam-rollback-lock-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        let staging = staging::state::Staging::new(&data, &overwrite);
+        let held = staging.lock_operation().unwrap();
+        let ran = std::cell::Cell::new(false);
+        let error = restore_steam_with_operation_lock(&staging, || {
+            ran.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!ran.get(), "restore must not run without the operation lock");
+        assert!(format!("{error:#}").contains("Another S2MM operation"));
+        drop(held);
+        let error = restore_steam_with_operation_lock(&staging, || {
+            assert!(
+                staging.lock_operation().is_err(),
+                "restore must hold the operation lock"
+            );
+            ran.set(true);
+            Err(anyhow!("restore failed"))
+        })
+        .unwrap_err();
+        assert!(ran.get());
+        assert!(format!("{error:#}").contains("restore failed"));
+        assert!(staging.lock_operation().is_ok(), "operation lock must be released");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rollback_steam_launch_skips_lock_and_restore_for_unmanaged() {
+        let root = std::env::temp_dir().join(format!(
+            "s2mm-steam-rollback-unmanaged-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let data = root.join("data");
+        let overwrite = data.join("overwrite");
+        let staging = staging::state::Staging::new(&data, &overwrite);
+        let held = staging.lock_operation().unwrap();
+        let ran = std::cell::Cell::new(false);
+        let error = rollback_steam_launch_locked(
+            &staging,
+            &steam::SteamRunRestore::unmanaged(),
+            "launch failed".into(),
+            || {
+                ran.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(error, "launch failed", "unmanaged rollback must keep the original error");
+        assert!(!ran.get(), "unmanaged rollback must not restore Steam or touch the lock");
+        let managed = steam::SteamRunRestore {
+            managed: true,
+            original_wants_offline: Some(false),
+            was_running_before: false,
+            minimized: false,
+        };
+        let busy = rollback_steam_launch_locked(&staging, &managed, "launch failed".into(), || {
+            ran.set(true);
+            Ok(())
+        });
+        assert!(!ran.get(), "busy lock must skip managed restore");
+        assert!(busy.contains("launch failed"));
+        assert!(busy.contains("Steam rollback after the failed launch also failed"));
+        drop(held);
+        let restored = std::cell::Cell::new(false);
+        let error = rollback_steam_launch_locked(&staging, &managed, "launch failed".into(), || {
+            restored.set(true);
+            Ok(())
+        });
+        assert_eq!(error, "launch failed");
+        assert!(restored.get(), "managed rollback must restore under the lock");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn skipped_restore_notice_is_added_only_for_managed_steam() {
+        let managed = with_steam_not_restored("VFS cleanup failed".into(), true);
+        assert!(managed.contains("VFS cleanup failed"));
+        assert!(managed.contains("Steam was not restored"));
+        assert_eq!(
+            with_steam_not_restored("VFS cleanup failed".into(), false),
+            "VFS cleanup failed"
+        );
+        let text = format!("{:#}", steam_not_restored_error(anyhow!("wait failed"), true));
+        assert!(text.contains("wait failed"));
+        assert!(text.contains("Steam was not restored"));
+        let text = format!("{:#}", steam_not_restored_error(anyhow!("wait failed"), false));
+        assert_eq!(text, "wait failed");
+    }
+
+    #[test]
+    fn cli_finish_restores_steam_under_lock_only_after_confirmed_stop() {
+        use std::os::unix::process::ExitStatusExt;
+        let run = WatchTestRun::new();
+        let restored = std::cell::Cell::new(false);
+        let lock_busy = std::cell::Cell::new(false);
+        finish_cli_launch(
+            &run.staging,
+            &run.game,
+            &run.watched,
+            Ok(ExitStatus::from_raw(0)),
+            true,
+            || {},
+            || {
+                restored.set(true);
+                lock_busy.set(run.staging.lock_operation().is_err());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(restored.get());
+        assert!(lock_busy.get(), "CLI restore must run under the operation lock");
+        run.assert_cleaned();
+        assert!(run.staging.lock_operation().is_ok());
+    }
+
+    #[test]
+    fn cli_finish_restores_steam_after_failed_game_exit() {
+        use std::os::unix::process::ExitStatusExt;
+        let run = WatchTestRun::new();
+        let restored = std::cell::Cell::new(false);
+        let error = finish_cli_launch(
+            &run.staging,
+            &run.game,
+            &run.watched,
+            Ok(ExitStatus::from_raw(1 << 8)),
+            true,
+            || {},
+            || {
+                restored.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(restored.get(), "confirmed exit must still restore Steam");
+        assert!(format!("{error:#}").contains("did not exit successfully"));
+        run.assert_cleaned();
+    }
+
+    #[test]
+    fn cli_finish_skips_steam_on_wait_failure_or_unclean_stop() {
+        use std::os::unix::process::ExitStatusExt;
+        let run = WatchTestRun::new();
+        let restored = std::cell::Cell::new(false);
+        let waited = std::cell::Cell::new(false);
+        let error = finish_cli_launch(
+            &run.staging,
+            &run.game,
+            &run.watched,
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "wait failed")),
+            true,
+            || waited.set(true),
+            || {
+                restored.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("wait failed"));
+        assert!(text.contains("Steam was not restored"), "{text}");
+        assert!(!restored.get(), "wait error must leave Steam untouched");
+        assert!(!waited.get(), "wait error must keep the run for recovery");
+        assert!(run.staging.paths.run.exists());
+        assert!(run.staging.lock_operation().is_ok());
+
+        let unmanaged_run = WatchTestRun::new();
+        let unmanaged_error = finish_cli_launch(
+            &unmanaged_run.staging,
+            &unmanaged_run.game,
+            &unmanaged_run.watched,
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "wait failed")),
+            false,
+            || {},
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(!format!("{unmanaged_error:#}").contains("Steam was not restored"));
+
+        let run2 = WatchTestRun::new();
+        let token = run2.legacy_token();
+        let member = TestChild(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .env(game::RUN_TOKEN_ENV, &token)
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_session_pid(&token, member.0.id());
+        let restored2 = std::cell::Cell::new(false);
+        let error = finish_cli_launch(
+            &run2.staging,
+            &run2.game,
+            &run2.watched,
+            Ok(ExitStatus::from_raw(0)),
+            true,
+            || {},
+            || {
+                restored2.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("staging session still has running processes"), "{text}");
+        assert!(text.contains("Steam was not restored"), "{text}");
+        assert!(!restored2.get(), "running session must leave Steam untouched");
+        assert!(run2.staging.paths.run.exists(), "run must be kept for recovery");
+        assert!(run2.staging.lock_operation().is_ok());
+        drop(member);
     }
 
     #[test]

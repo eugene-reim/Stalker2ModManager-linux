@@ -13,6 +13,8 @@ import type {
   ModDetails,
   Platform,
   Settings,
+  SteamLaunchCheck,
+  SteamLaunchChoice,
   TweakState,
   Tool,
 } from "./types";
@@ -42,7 +44,9 @@ export const api = {
   setGamePath: (path: string, platform?: Platform) => invoke<AppState>("set_game_path", { path, platform: platform ?? null }),
   saveSettings: (settings: Settings) => invoke<AppState>("save_settings", { settings }),
   setModLibrary: (path: string | null) => invoke<AppState>("set_mod_library", { path }),
-  runGame: () => invoke<AppState>("run_game"),
+  steamLaunchCheck: () => invoke<SteamLaunchCheck>("steam_launch_check"),
+  runGame: (steamChoice?: SteamLaunchChoice | null) =>
+    invoke<AppState>("run_game", { steamChoice: steamChoice ?? null }),
   runTool: (id: string) => invoke<AppState>("run_tool", { id }),
   stopRun: () => invoke<AppState>("stop_run"),
   checkMangoHud: () => invoke<boolean>("mangohud_installed"),

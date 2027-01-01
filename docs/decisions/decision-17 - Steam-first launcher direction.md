@@ -30,3 +30,10 @@ been removed. See docs/BEHAVIOR.md for the implemented behavior.
 Amended by #105: VFS is the only launch mode for Steam, GOG and Lutris game and
 tool launches. The legacy non-VFS deploy/apply path and the VFS mode setting are
 removed; decision-7 records Amendment #105.
+
+Amended by #172: optional native Steam client automation may start or restart
+Steam in offline mode around a Steam game launch and restore it after the game,
+as recorded in decision-27. The game launch itself still uses the S2MM-owned
+Proton/umu path with the VFS and never dispatches through the Steam client;
+VFS-only, clean game folder, no DRM bypass and no automatic game update rules
+remain.
