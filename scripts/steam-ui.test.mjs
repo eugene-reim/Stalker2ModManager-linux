@@ -131,7 +131,14 @@ test("Steam docs keep add-on terminology and current settings order", () => {
     /Restore is attempted only after the game process is confirmed stopped and the VFS run finishes under the staging operation lock/,
   );
   assert.match(steamDecisionText, /Steam is left as-is/);
-  assert.match(steamDecisionText, /"Steam was not restored" error/);
+  assert.match(
+    steamDecisionText,
+    /Where an error is reported, the localized message says "Steam was not restored" and preserves the original cause/,
+  );
+  assert.match(
+    steamDecisionText,
+    /GUI watchers whose watched run was already replaced stay silent, while the CLI reports the error/,
+  );
   assert.match(steamDecisionText, /S2MM never closes a Steam client it did not start or modify/);
 });
 
