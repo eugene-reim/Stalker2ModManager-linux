@@ -1112,6 +1112,12 @@ fn restore_internal(
     if !record.managed {
         return Ok(());
     }
+    if !config_changed && !record.was_running_before {
+        // S2MM neither edited the preference nor started Steam (for example
+        // the preference write failed because Steam started concurrently).
+        // Leave the user's client alone.
+        return Ok(());
+    }
     let original = record.original_wants_offline.unwrap_or(false);
     let current = runtime.client_state();
     if matches!(
@@ -1596,6 +1602,7 @@ mod tests {
         fail_set: Cell<u8>,
         shutdown_noop: Cell<bool>,
         start_noop: Cell<bool>,
+        start_before_set: Cell<bool>,
         start_override: RefCell<Option<SteamClientState>>,
         wait_timeout: Cell<Duration>,
     }
@@ -1611,6 +1618,7 @@ mod tests {
                 fail_set: Cell::new(0),
                 shutdown_noop: Cell::new(false),
                 start_noop: Cell::new(false),
+                start_before_set: Cell::new(false),
                 start_override: RefCell::new(None),
                 wait_timeout: Cell::new(Duration::from_millis(10)),
             }
@@ -1652,6 +1660,10 @@ mod tests {
 
         fn set_wants_offline(&self, value: bool) -> Result<()> {
             self.calls.borrow_mut().push(format!("set:{value}"));
+            if self.start_before_set.replace(false) {
+                *self.state.borrow_mut() = SteamClientState::RunningOnline;
+                bail!("Close Steam before changing the offline mode.");
+            }
             if self.fail_set.get() > 0 {
                 self.fail_set.set(self.fail_set.get() - 1);
                 bail!("set failed");
@@ -2092,6 +2104,20 @@ mod tests {
         assert_eq!(fake.state(), SteamClientState::Stopped);
         assert_eq!(fake.wants(), Some(false));
         assert_eq!(fake.calls(), vec!["set:true", "start:false", "set:false"]);
+    }
+
+    #[test]
+    fn prepare_launch_leaves_concurrently_started_steam_untouched_when_set_fails() {
+        let fake = FakeSteam::new(SteamClientState::Stopped, Some(false));
+        fake.start_before_set.set(true);
+        let error = prepare_launch_with(&fake, Platform::Steam, true, false, None).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Close Steam before changing the offline mode"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fake.state(), SteamClientState::RunningOnline);
+        assert_eq!(fake.wants(), Some(false));
+        assert_eq!(fake.calls(), vec!["set:true"]);
     }
 
     #[test]

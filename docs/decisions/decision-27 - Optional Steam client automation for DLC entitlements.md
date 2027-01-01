@@ -47,9 +47,14 @@ Doop prototype review.
   restart is not implemented.
 - Post-game restore shuts down a running Steam client for a managed launch,
   restores the previous `WantsOfflineMode`, and restarts Steam only if it was
-  running before the launch. Launch errors roll back the same state. The CLI
-  uses automatic behavior and fails rather than silently switching an online
-  client.
+  running before the launch. Restore is attempted only after the game process
+  is confirmed stopped and the VFS run finishes under the staging operation
+  lock; if stop or cleanup is not confirmed (wait, lock or finish failure, or
+  an already-cleared run), Steam is left as-is and the run is kept for recovery
+  where still present, with a localized "Steam was not restored" error that
+  preserves the original cause. S2MM never closes a Steam client it did not
+  start or modify. Launch errors roll back the same state. The CLI uses
+  automatic behavior and fails rather than silently switching an online client.
 - S2MM does not edit Steam `AutoUpdateBehavior` or `appmanifest` files,
   automatically update games, replace Steam with emulators or DLLs, bypass
   DRM, modify game files, or change the clean-game-folder and VFS-only rules.

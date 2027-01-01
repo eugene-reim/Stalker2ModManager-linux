@@ -120,6 +120,19 @@ test("Steam docs keep add-on terminology and current settings order", () => {
     /Settings -> MangoHud \(follows Launch, or Settings -> Steam when that section is shown\)/,
   );
   assert.match(behaviorText, /Settings -> Steam follows Launch and is visible only when/);
+  assert.match(
+    behaviorText,
+    /Post-game restore is attempted only after the game process is confirmed stopped and the VFS run finishes under the staging operation lock/,
+  );
+  assert.match(behaviorText, /Steam is left as it is \(not restored\)/);
+  assert.match(behaviorText, /the localized message says Steam was not restored without hiding the original error/);
+  assert.match(
+    steamDecisionText,
+    /Restore is attempted only after the game process is confirmed stopped and the VFS run finishes under the staging operation lock/,
+  );
+  assert.match(steamDecisionText, /Steam is left as-is/);
+  assert.match(steamDecisionText, /"Steam was not restored" error/);
+  assert.match(steamDecisionText, /S2MM never closes a Steam client it did not start or modify/);
 });
 
 test("Setup and Settings render the shared Steam panel only for Steam games", () => {

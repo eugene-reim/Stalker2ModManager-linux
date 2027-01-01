@@ -524,10 +524,17 @@ Platform-aware save path redirection is recorded in `decision-26`.
   rollback), a managed launch shuts down the running Steam client if needed,
   restores the original `WantsOfflineMode`, restarts Steam only when it was
   running before the launch (online or offline as originally, with `-silent`
-  when the setting is enabled) and otherwise leaves Steam stopped. Any failure
-  before or during launch rolls back the Steam preference and client state
-  and reports a localized error; rollback or restore failures are reported
-  without hiding the original error. The CLI `s2mm vfs launch` uses the same
+  when the setting is enabled) and otherwise leaves Steam stopped. Post-game
+  restore is attempted only after the game process is confirmed stopped and
+  the VFS run finishes under the staging operation lock; when that stop or
+  cleanup cannot be confirmed (for example a process wait, operation lock or
+  VFS cleanup error) or the watched VFS run is already cleared, Steam is left
+  as it is (not restored), the run is kept for recovery where still present,
+  and, where an error is reported, the localized message says Steam was not
+  restored without hiding the original error. Any failure before or during
+  launch rolls back the Steam preference and client state and reports a
+  localized error; rollback or restore failures are reported without hiding
+  the original error. The CLI `s2mm vfs launch` uses the same
   settings with automatic choice: `stopped` starts Steam offline,
   `runningOffline` is unchanged, and `runningOnline` fails with a clear error
   instead of silently changing Steam; tools and `s2mm vfs run` never automate
