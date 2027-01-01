@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderSearch, HardDrive } from "lucide-react";
 import { api } from "../api";
@@ -7,7 +7,8 @@ import { Logo } from "../components/Shell";
 import { SteamPanel, type SteamSettingField } from "../components/SteamPanel";
 import { Button, CardButton, PageHeader, Panel, platformLabel } from "../components/ui";
 import { LANGUAGES, t, type Lang } from "../i18n";
-import type { DetectedInstall, Platform } from "../types";
+import type { AppState, DetectedInstall, Platform, Settings } from "../types";
+import { createSettingsSaveQueue } from "./settings-save-queue.mjs";
 
 /** Mirrors the backend guess for a manually chosen Steam library folder. */
 function looksLikeSteam(path: string) {
@@ -29,32 +30,39 @@ export function SetupScreen() {
   const { state, run, setState } = useStore();
   const [selected, setSelected] = useState<Selection | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const saveQueue = useRef<ReturnType<typeof createSettingsSaveQueue<Settings, AppState>> | null>(null);
+  if (!saveQueue.current) {
+    saveQueue.current = createSettingsSaveQueue<Settings, AppState>({
+      initialSettings: state?.settings ?? null,
+      save: (nextSettings) => api.saveSettings(nextSettings),
+      onSaved: (next) => setState(next),
+    });
+  }
+  const queue = saveQueue.current;
+  const pendingSettings = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    if (state) queue.setLatest(state.settings);
+  }, [state, queue]);
   if (!state) return null;
+
+  const saveSettings = (patch: Partial<Settings> | ((base: Settings) => Settings)) => {
+    const task = queue.save(patch, state.settings);
+    pendingSettings.current = task;
+    return task;
+  };
 
   const chooseLanguage = async (language: Lang) => {
     setError(null);
-    const s = await run(async () => {
-      try {
-        return await api.saveSettings({ ...state.settings, language });
-      } catch {
-        setError(t("common.state.error"));
-        return undefined;
-      }
-    });
-    if (s) setState(s);
+    const saved = await saveSettings({ language });
+    if (!saved) setError(t("common.state.error"));
   };
 
   const updateSteamSetting = async (field: SteamSettingField, value: boolean) => {
     setError(null);
-    const s = await run(async () => {
-      try {
-        return await api.saveSettings({ ...state.settings, [field]: value });
-      } catch {
-        setError(t("common.state.error"));
-        return undefined;
-      }
-    });
-    if (s) setState(s);
+    const patch: Partial<Settings> =
+      field === "steamAutoStartOffline" ? { steamAutoStartOffline: value } : { steamStartMinimized: value };
+    const saved = await saveSettings(patch);
+    if (!saved) setError(t("common.state.error"));
   };
 
   const selectedPlatform: Platform | undefined = selected
@@ -64,6 +72,7 @@ export function SetupScreen() {
   const confirm = async () => {
     if (!selected) return;
     setError(null);
+    await pendingSettings.current;
     if (selectedPlatform === "steam") {
       const s = await run(async () => {
         try {

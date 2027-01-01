@@ -129,6 +129,35 @@ test("Setup and Settings render the shared Steam panel only for Steam games", ()
   assert.ok(launchIndex >= 0 && launchIndex < steamIndex && steamIndex < mangohudIndex, "Steam section must follow Launch and precede MangoHud");
 });
 
+test("SetupScreen serializes settings saves and waits before Continue", () => {
+  assert.ok(setup.includes('from "./settings-save-queue.mjs"'), "SetupScreen must use the shared settings save queue");
+  assert.ok(setup.includes("createSettingsSaveQueue"), "SetupScreen must create a serialized settings save queue");
+  assert.ok(setup.includes("queue.setLatest(state.settings)"), "external state updates must sync into the queue");
+  assert.ok(setup.includes("pendingSettings"), "SetupScreen must track pending settings saves");
+  assert.match(setup, /await pendingSettings\.current/, "Continue must wait for pending settings saves");
+  assert.match(setup, /queue\.save\(/, "settings changes must go through the serialized queue");
+  assert.equal(
+    (setup.match(/api\.saveSettings/g) ?? []).length,
+    1,
+    "only the settings queue may call api.saveSettings directly in SetupScreen",
+  );
+  assert.ok(
+    !setup.includes("{ ...state.settings,"),
+    "SetupScreen must not save stale render-time full settings snapshots",
+  );
+  assert.match(setup, /saveSettings\(\s*\{\s*language\b/, "language choice must use the serialized queue helper");
+  const pendingIndex = setup.indexOf("await pendingSettings.current");
+  assert.ok(pendingIndex >= 0, "Continue must wait for pending settings saves");
+  assert.ok(
+    pendingIndex < setup.indexOf("api.setupSteamProfile"),
+    "Continue must wait for settings saves before setup_steam_profile",
+  );
+  assert.ok(
+    pendingIndex < setup.indexOf("api.setGamePath"),
+    "Continue must wait for settings saves before set_game_path",
+  );
+});
+
 test("Shell runs the Steam preflight, prompts, and passes the chosen mode to run_game", () => {
   for (const token of [
     "confirmConflicts",

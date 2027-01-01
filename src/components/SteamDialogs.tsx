@@ -33,7 +33,7 @@ export function SteamOnlineDialog({
       onClose={onCancel}
       width="max-w-xl"
       footer={
-        <>
+        <div className="flex min-w-0 flex-1 flex-wrap justify-end gap-2">
           <Button variant="ghost" autoFocus onClick={onCancel}>
             {t("common.action.cancel")}
           </Button>
@@ -43,7 +43,7 @@ export function SteamOnlineDialog({
           <Button variant="primary" onClick={onRestartOffline}>
             {t("steam.action.restartOffline")}
           </Button>
-        </>
+        </div>
       }
     >
       <p id={descriptionId} className="type-ui-body text-text-secondary">

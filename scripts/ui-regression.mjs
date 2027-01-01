@@ -3350,6 +3350,76 @@ try {
   );
   console.log("PASS active downloads warning, cancel and restart choices");
 
+  // The Russian three-button online dialog must keep every action visible at
+  // the minimum window width (980px).
+  await page.setViewport({ width: 980, height: 620 });
+  await open("lang=ru&steamClient=runningOnline&steamOffline=1");
+  await clickButton("Запустить");
+  await page.waitForSelector('[role="dialog"]');
+  const russianDialog = await page.$eval('[role="dialog"]', (el) => {
+    const dialogRect = el.getBoundingClientRect();
+    const labels = ["Отмена", "Продолжить в обычном режиме", "Перезапустить в офлайн-режиме"];
+    return {
+      dialog: {
+        left: dialogRect.left,
+        right: dialogRect.right,
+        top: dialogRect.top,
+        bottom: dialogRect.bottom,
+      },
+      buttons: labels.map((label) => {
+        const button = [...el.querySelectorAll("button")].find(
+          (node) => node.textContent.trim() === label,
+        );
+        if (!button) return { label, missing: true };
+        const rect = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        return {
+          label,
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+          visible:
+            style.visibility !== "hidden" &&
+            style.display !== "none" &&
+            rect.width > 0 &&
+            rect.height > 0,
+          insideDialog:
+            rect.left >= dialogRect.left &&
+            rect.right <= dialogRect.right &&
+            rect.top >= dialogRect.top &&
+            rect.bottom <= dialogRect.bottom,
+          insideViewport:
+            rect.left >= 0 &&
+            rect.right <= window.innerWidth &&
+            rect.top >= 0 &&
+            rect.bottom <= window.innerHeight,
+        };
+      }),
+    };
+  });
+  assert.ok(
+    russianDialog.buttons.every((button) => !button.missing),
+    `Russian dialog buttons missing: ${JSON.stringify(russianDialog.buttons)}`,
+  );
+  for (const button of russianDialog.buttons) {
+    assert.ok(button.visible, `${button.label} must be visible: ${JSON.stringify(button)}`);
+    assert.ok(
+      button.insideDialog,
+      `${button.label} must stay inside the dialog: ${JSON.stringify(button)} vs ${JSON.stringify(russianDialog.dialog)}`,
+    );
+    assert.ok(
+      button.insideViewport,
+      `${button.label} must stay inside the viewport: ${JSON.stringify(button)}`,
+    );
+  }
+  await clickButton("Отмена");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  await page.setViewport({ width: 1320, height: 840 });
+  console.log("PASS Russian online Steam dialog actions stay visible at minimum window width");
+
   assert.deepEqual(errors, [], "Unexpected page errors");
 } finally {
   if (browser) await browser.close();

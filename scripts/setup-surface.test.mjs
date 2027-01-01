@@ -227,8 +227,8 @@ test("SetupScreen asks for interface language before the game screen when langua
   assert.ok(screen.includes("LANGUAGES"), "SetupScreen must render choices from LANGUAGES");
   assert.ok(screen.includes("api." + "saveSettings"), "language choice must persist through api.saveSettings");
   assert.ok(
-    /saveSettings\(\s*\{\s*\.\.\.state\.settings,\s*language\b/.test(screen),
-    "language choice must save the current settings with the chosen language",
+    /saveSettings\(\s*\{\s*language\b/.test(screen),
+    "language choice must save the chosen language through the serialized settings helper",
   );
   assert.ok(
     screen.includes("setup.language.title") && screen.includes("setup.language.hint"),
