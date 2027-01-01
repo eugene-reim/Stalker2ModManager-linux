@@ -32,6 +32,7 @@ S2MM data directory:
   vfs/session.json        # active VFS session
   save-backups/steam-null-<hash>/ # one-time Steam NULL save adoption backup
                                   # (.adopted, NULL/, conflict/STEAM/, conflict/NULL/)
+  steam-backups/loginusers.vdf # first Steam loginusers.vdf backup before edits
   overwrite/.s2mm-layout  # Overwrite layout marker (`v2`)
   overwrite/~mods/<rel>   # Overwrite files for Stalker2/Content/Paks/~mods
   overwrite/Win64/<rel>   # Overwrite files for Stalker2/Binaries/Win64
@@ -276,7 +277,11 @@ Platform-aware save path redirection is recorded in `decision-26`.
   folders call `set_game_path`, and a missing launch profile keeps the
   existing launch issue in the main UI. Setup failures render plain localized
   messages inline and keep the setup screen open; raw backend error text is
-  not shown in first-run.
+  not shown in first-run. For a selected Steam install the setup screen also
+  shows the Steam panel (warning, the two Steam toggles and the manual
+  auto-update instructions described under Steam client automation); setup
+  language and Steam toggle saves are serialized and awaited before profile
+  setup runs.
 - VFS is the only launch mode for game and tool runs on Steam, GOG and Lutris.
   Run game and Run tool use a per-process `LD_PRELOAD` VFS on every platform;
   the former VFS mode setting was removed and old settings files load safely
@@ -432,7 +437,9 @@ Platform-aware save path redirection is recorded in `decision-26`.
   example asking to set up a Proton profile or select a compatible Proton
   installation). Steam-client dispatch is removed (no `steam://`,
   `steam -applaunch`, `xdg-open` to Steam, `uses_steam` or `Target::Steam`) and
-  every launch uses the mandatory VFS. For Steam, the launch environment sets
+  every launch uses the mandatory VFS. Optional native Steam client
+  automation around a launch never dispatches the game through Steam. For
+  Steam, the launch environment sets
   `GAMEID=umu-1643320` and, when discoverable,
   `STEAM_COMPAT_CLIENT_INSTALL_PATH`; `SteamClientLaunch`, `SteamAppId` and
   `SteamGameId` are not injected. Set the profile up manually or explicitly
@@ -470,12 +477,71 @@ Platform-aware save path redirection is recorded in `decision-26`.
   original physical NULL directory is never written, deleted or replaced.
   The redirect mechanism is the intended basis for future per-profile saves;
   per-profile save paths are not implemented yet.
+- Steam client automation (optional, Steam installs only, #172): S2MM can
+  manage the native Steam client around a game launch so owned DLC stays
+  available and the game does not update in the background. Settings
+  `steamAutoStartOffline` and `steamStartMinimized` default to `false`; older
+  `state.json` files load with these defaults. `StateView.steamClient` reports
+  `notFound`, `stopped`, `runningOffline` or `runningOnline`. Only the native
+  client roots `~/.steam/steam`, `~/.local/share/Steam` and `~/.steam/root`
+  are checked (a root needs `steamapps/libraryfolders.vdf`, or `steam.sh` and
+  `steamapps`); any path under `.var/app/com.valvesoftware.Steam` (Flatpak) is
+  ignored, including canonicalized paths, so Flatpak-only Steam is treated as
+  `notFound` and has no automation. A live client requires `~/.steam/steam.pid`
+  with a live non-zombie PID and an open `steam.pipe` descriptor in
+  `/proc/<pid>/fd`; otherwise an installed client is `stopped`. A live client
+  is `runningOffline` when the active account in `config/loginusers.vdf` has
+  `WantsOfflineMode` true and `runningOnline` when it is false or unreadable.
+  Missing or malformed `loginusers.vdf` behaves as online. Both the Setup
+  Steam panel and the Settings Steam section show the warning, the toggles
+  `Start Steam in offline mode` (`steamAutoStartOffline`) and `Start Steam
+  minimized` (`steamStartMinimized`), and the manual instructions to disable
+  Steam self-updates (`Properties -> Updates -> Wait until I launch the
+  game`, or globally `Settings -> Downloads -> Only update at game launch`).
+  S2MM never changes Steam update settings or `appmanifest` files. When no
+  native Steam is found, the panel shows a not-found warning, disables both
+  toggles and still allows continuing or playing without mods. With
+  `steamAutoStartOffline` enabled, a GUI game launch queries the current
+  client state; `stopped` starts Steam offline, `runningOffline` and `notFound`
+  leave Steam unchanged, and `runningOnline` opens a dialog offering Cancel,
+  `Continue in normal mode` (`continueOnline`, no Steam changes) or
+  `Restart in offline mode` (`restartOffline`). Choosing `restartOffline`
+  shows a warning listing active or queued Steam downloads (from
+  `logs/content_log.txt`, `steamapps/downloading` and appmanifest flags;
+  user-paused items are excluded); confirming proceeds and cancelling aborts
+  the launch. The downloads warning appears only on that branch, never on
+  `continueOnline` or when Steam was stopped. Starting or restarting Steam
+  offline uses the native `steam.sh` script (with `-silent` when
+  `steamStartMinimized` is enabled) and never `-offline`, `-offlinemode` or
+  `steam://`; before starting, S2MM writes `WantsOfflineMode=true` for the
+  active account only in `config/loginusers.vdf` (atomic write, adding the
+  key when missing, original file backed up once to
+  `<data>/steam-backups/loginusers.vdf` and an existing backup preserved)
+  while Steam is stopped, then waits up to 60 seconds for the expected running
+  mode. `Restart in offline mode` first stops Steam with `steam.sh -shutdown`
+  and waits for it to stop. After the game exits (or on launch/transition
+  rollback), a managed launch shuts down the running Steam client if needed,
+  restores the original `WantsOfflineMode`, restarts Steam only when it was
+  running before the launch (online or offline as originally, with `-silent`
+  when the setting is enabled) and otherwise leaves Steam stopped. Any failure
+  before or during launch rolls back the Steam preference and client state
+  and reports a localized error; rollback or restore failures are reported
+  without hiding the original error. The CLI `s2mm vfs launch` uses the same
+  settings with automatic choice: `stopped` starts Steam offline,
+  `runningOffline` is unchanged, and `runningOnline` fails with a clear error
+  instead of silently changing Steam; tools and `s2mm vfs run` never automate
+  Steam. `s2mm launch --dry-run` and `s2mm vfs launch --dry-run` perform no
+  Steam checks, start/stop actions or `loginusers.vdf` writes. Steam
+  automation does not change launch mode: VFS remains mandatory, the game
+  folder stays clean and original game files are never modified, and no DRM
+  bypass, Steam emulator, DLL replacement or automatic game update is added.
 - `s2mm launch --dry-run` prints the Run command's arguments, working directory
   and environment overrides without staging; every installation includes VFS
   variables. For Steam the printed overrides include `S2MM_VFS_REDIRECTS`;
   non-Steam game, tool and `s2mm vfs run` specs remove `S2MM_VFS_REDIRECTS`
   and list it in `removed_env`. Dry-run performs no filesystem writes,
-  including no save folder preparation. `s2mm vfs launch` uses the same VFS
+  including no save folder preparation, and no Steam client checks, starts,
+  stops or `loginusers.vdf` edits. `s2mm vfs launch` uses the same VFS
   spec (`--dry-run` prints it).
   `s2mm vfs run [--dry-run] -- <program> [args...]` starts a
   native command against the current farm and Overwrite with `LD_PRELOAD` set
@@ -509,6 +575,12 @@ Platform-aware save path redirection is recorded in `decision-26`.
   disabled launches add no MangoHud env and write no file; dry-run prints the
   env without writing the file; host detection shows a non-blocking hint;
   external tools and `s2mm vfs run` are unaffected.
+- Settings -> Steam is visible only when the configured game platform is
+  Steam, and the Setup Steam panel only for a selected Steam install. It
+  contains the Steam warning, the `steamAutoStartOffline` and
+  `steamStartMinimized` toggles and the manual auto-update instructions; see
+  Steam client automation above for client states, missing-Steam handling and
+  launch rules.
 - The top bar has a launch-target selector and a separate Run button; an owned
   run replaces them with Stop. The selector trigger shows the selected target's
   icon and label (`No targets` / `Нет целей` when every target is hidden). Its
